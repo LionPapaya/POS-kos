@@ -268,6 +268,7 @@ function setup_reentry_script{
     set Lastest_status to "Inizializing Script".
     set deorbit_start to false.
     set deorbit_calc to false.
+    global duna_auto_site_selected is false.
     if not preserve_propulsion { dap:setup(). }
 
     if Location_ = "" or runway_nr_ = ""{
@@ -522,15 +523,19 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
     set location_popup:style:width to 230.
 
     // Add unique locations to the popup menu
+    local location_option_index is 0.
+    local preferred_location_index is 0.
     for loc in location_to_runways:keys {
         location_popup:addoption(loc).
+        if defined landing_preferred_site and loc = landing_preferred_site {
+            set preferred_location_index to location_option_index.
+        }
+        set location_option_index to location_option_index + 1.
     }
     // kOS popup menus can begin without a selected value. Select a valid
     // entry before the runway callback indexes the location table.
-    if defined landing_preferred_site and location_to_runways:haskey(landing_preferred_site) {
-        set location_popup:value to landing_preferred_site.
-    } else if location_to_runways:keys:length > 0 {
-        set location_popup:index to 0.
+    if location_option_index > 0 {
+        set location_popup:index to preferred_location_index.
     }
     location_box:show().
 
@@ -586,9 +591,6 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
         ascent_display_label_style(hdg_label, 12).
         set hdg_field to coordinate_row:addtextfield("90").
         set hdg_field:style:width to 70.
-        local coordinate_help is reentry_gui:addlabel("Edit lat/lng/heading and press OK to survey that spot. Presets are already surveyed.").
-        set coordinate_help:style:wordwrap to true.
-        set coordinate_help:style:width to 640.
     }
 
     // Trigger runway update when the location is changed
@@ -621,7 +623,16 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
                     if lng_gap > 180 { set lng_gap to lng_gap - 360. }
                     if lng_gap < -180 { set lng_gap to lng_gap + 360. }
                 }
-                if abs(lat_ - record["lat"]) < 0.02 and abs(lng_gap) < 0.02 and abs(hdg_ - record["heading"]) < 8 {
+                local coordinate_tolerance is 0.02.
+                local heading_tolerance is 8.
+                if landing_uses_duna_profile() {
+                    // Match the displayed precision so small edits still
+                    // select the actual touchdown point the pilot entered.
+                    set coordinate_tolerance to 0.00006.
+                    set heading_tolerance to 0.06.
+                }
+                if abs(lat_ - record["lat"]) < coordinate_tolerance and abs(lng_gap) < coordinate_tolerance and
+                   abs(hdg_ - record["heading"]) < heading_tolerance {
                     set use_surveyed to true.
                 }
             }
@@ -644,6 +655,18 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
     }
     set ok_button:onclick to confirm_inputs@.
 
+    local auto_site_requested is false.
+    function auto_site_keep_searching {
+        return auto_site_requested and not confirm_in and step <> "end" and not abort_flag and
+            dap["dap_mode"] = "auto" and landing_duna_auto_eligible() and alt:radar > 3500.
+    }
+    if wait_for_confirm and landing_uses_duna_profile() {
+        local auto_site_button is ok_box:addbutton("Auto site").
+        set auto_site_button:onclick to {
+            if not confirm_in { set auto_site_requested to not auto_site_requested. }
+        }.
+    }
+
   create_reentry_gui().
     
 
@@ -652,11 +675,71 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
     until confirm_in or step = "end" or not(wait_for_confirm) {
         wait 0.0001.
         update_reentry_gui().
+
+        if auto_site_requested and not confirm_in {
+            local search_reason is "no_atmospheric_trajectory".
+            if landing_duna_auto_eligible() {
+                set search_reason to "altitude_or_dap_unavailable".
+                if auto_site_keep_searching() {
+                    if ADDONS:TR:available and ADDONS:TR:isvertwofour { ADDONS:TR:resetdescentprofile(20). }
+                    local seed is landing_duna_impact_seed().
+                    set search_reason to "no_impact_prediction".
+                    if seed["valid"] {
+                        set Lastest_status to "Surveying Duna pads near predicted impact".
+                        local footprint is seed["site"].
+                        local inbound_heading is compass_for_prograde().
+                        if calcdistance_m(ship:geoposition,footprint) > 1000 {
+                            set inbound_heading to heading_between(ship:geoposition,footprint).
+                        }
+                        local survey is landing_duna_survey_impact(footprint,inbound_heading,alt:radar,auto_site_keep_searching@).
+                        if not survey["valid"] and auto_site_keep_searching() and alt:radar > 15000 {
+                            set Lastest_status to "Extending Duna pad survey".
+                            local searched is survey["surveyed"].
+                            set survey to landing_duna_survey_impact(footprint,inbound_heading,alt:radar,auto_site_keep_searching@,true).
+                            set survey["surveyed"] to survey["surveyed"] + searched.
+                        }
+                        set search_reason to "no_suitable_pad".
+                        if not auto_site_keep_searching() { set search_reason to "search_interrupted". }
+                        else if survey["valid"] {
+                            local record is landing_install_strip("AutoPad", survey["strip"]).
+                            local auto_site_index is location_to_runways:keys:length.
+                            location_to_runways:add(record["name"],list(record["runway"])).
+                            location_popup:addoption(record["name"]).
+                            set location_popup:index to auto_site_index.
+                            update_runway_options().
+                            set Location to record["name"].
+                            set runway_nr to record["runway"].
+                            set Reentry_mode_menu:index to 0.
+                            set Reentry_mode to "Auto".
+                            set duna_auto_site_selected to true.
+                            set confirm_in to true.
+                            set Lastest_status to "Duna pad selected".
+                            flight_log_event("duna_auto_site","result=selected|source="+seed["source"]+
+                                "|surveyed="+survey["surveyed"]+"|offset_m="+round(survey["footprint_miss"])+
+                                "|seed_lat="+footprint:lat+"|seed_lng="+footprint:lng+
+                                "|site_lat="+record["lat"]+"|site_lng="+record["lng"]+
+                                "|heading="+record["heading"]+"|slope="+round(record["slope"],2)+
+                                "|roughness="+round(record["roughness"],2)+
+                                "|pad_length="+record["length"]+"|pad_half_width="+record["half_width"]).
+                        } else {
+                            flight_log_event("duna_pad_survey_failed","source="+seed["source"]+
+                                "|surveyed="+survey["surveyed"]+"|seed_lat="+footprint:lat+"|seed_lng="+footprint:lng).
+                        }
+                    }
+                }
+            }
+            if not confirm_in {
+                set Lastest_status to "Duna auto site: " + search_reason.
+                print Lastest_status.
+                flight_log_event("duna_auto_site","result=unavailable|reason="+search_reason+"|agl="+round(alt:radar)).
+            }
+            set auto_site_requested to false.
+        }
         
         // A late start must enter the control loop even while TR has no impact.
         local auto_target_altitude is 72000.
         if defined body_environment_loaded { set auto_target_altitude to body_entry_gate("auto_target"). }
-        if ship:altitude < auto_target_altitude {
+        if not confirm_in and ship:altitude < auto_target_altitude and not landing_duna_auto_eligible() {
             local initial_reference is ship:geoposition.
             local initial_reason is "position_without_impact".
             if ADDONS:TR:available and ADDONS:TR:hasimpact {

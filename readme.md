@@ -34,7 +34,13 @@ The return program plans and executes a deorbit maneuver and guides the Poseidon
 
 On Kerbin the runway database is unchanged. The program can use a selected runway or pick a reachable one. Entry guidance controls angle of attack and bank to manage energy and range. It transitions into terminal-area energy management (TEAM), builds a route to the runway, aligns the approach, and manages airbrakes, landing gear, flare, and rollout.
 
-On any other atmosphere the return GUI offers surveyed strips for that body, and it accepts a latitude, longitude, and approach heading. The program measures slope, roughness, and water before committing to the deorbit. Where the air and the terrain can support an aircraft approach, as on Laythe, it uses the same wheeled TEAM, flare, and rollout path. Where the air is too thin for that, as on Duna, it bleeds energy in the atmosphere and finishes with a wings-level powered landing onto the gear. It does not use the vacuum tail-sit. Admission estimates stopping room from the touchdown aim point, speed, local gravity and surveyed slope. The powered option also checks projected vertical thrust and reserves liquid fuel and oxidizer for descent and final arrest. The friction and engine burn-time assumptions are planning estimates awaiting flight validation.
+On other atmospheric bodies the return GUI offers surveyed strips and accepts a latitude, longitude, and approach heading. POS measures slope, roughness, and water before committing to the deorbit. Where the air and terrain can support a runway approach, as on Laythe, it uses the same wheeled TEAM, flare, and rollout path.
+
+From Laythe orbit, run `RUNPATH("0:/POS_Laythe_Survey.ks").` to search the whole moon on an 8 km grid with 15° heading spacing. The optional arguments are grid spacing in km and heading spacing in degrees. The script leaves flight controls alone, writes a CSV to `0:/POS_surveys/`, and saves up to six dry strips as **Survey1** through **Survey6**. POS3 loads those saved sites without surveying them again and still checks lift and orbital reach before committing to a landing.
+
+On Duna, POS glides to shed speed before using NERVs and closed-cycle RAPIERs to brake, settle tail-first, and pitch onto the gear. Braking starts based on terrain clearance, speed, sink rate, and available thrust. The fuel check reserves liquid fuel and oxidizer for the powered portion using conservative estimates based on manual flight 556. The automated approach still needs in-game flight validation.
+
+On a Duna trajectory that already enters the atmosphere, open POS3 and select **Auto site** with DAP in AUTO. POS searches near the predicted impact for a level touchdown point with room to pitch onto the gear. It surveys a 60 m by 24 m footprint, allowing up to 5° of combined slope and 1.5 m of unevenness relative to the sloped surface. The search needs more than 3.5 km of terrain clearance and uses Trajectories when it has an impact prediction, otherwise a terrain-intersecting orbit estimate. To fly to a specific site, choose a preset or enter touchdown coordinates and a pitch-over heading, then press **OK**. POS checks the same small footprint at custom coordinates.
 
 Terrain protection monitors the projected flight path and can command a recovery pull-up. The return GUI combines flight data, guidance status, energy-versus-range charts, predicted trajectory markers, and terminal-area approach displays. The chart pages change with the entry and approach phase.
 
@@ -64,7 +70,7 @@ Vacuum landing uses NERV propulsion for deorbit and powered descent, keeping the
 
 **Vacuum Landing (Suborbital)** accepts a latitude and longitude. **Vacuum Landing (Convenient)** derives a nearby site from the planned deorbit path. Required inclination and deorbit nodes are shown for review, with execute, replan, and cancel controls.
 
-Begin from a stable orbit with sufficient NERV thrust and fuel. The program requires a thrust-to-weight ratio above 1.10 for its braking reserve. The coordinate target does not include steep-slope screening.
+Begin from a stable orbit with sufficient NERV thrust and fuel. The program requires a thrust-to-weight ratio above 1.10 for its braking reserve. The coordinate target samples a short landing pad and rejects water, slope above 6 degrees, or roughness above 8 metres before the deorbit burn or the landing commit.
 
 ### Ascent
 
