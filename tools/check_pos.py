@@ -96,8 +96,12 @@ def check_brake_factor():
     body = function_body(read_text(SCRIPT / "Libraries/lib_landing_sites.ks"), "landing_admit_site")
     if body is None:
         fail("landing_admit_site is missing")
-    if not re.search(r"brake_accel\s+is\s+gravity\s*\*\s*\(\s*0\.4\s*-", body):
-        fail("landing_admit_site missing unvalidated brake factor 0.4")
+    powered_model = read_text(SCRIPT / "Libraries/Poseidon_SSTO/atm_powered_landing.ks")
+    for source in (body, powered_model):
+        if not re.search(r'"brake_mu"\s*,\s*0\.4\b', source):
+            fail("landing estimates missing unvalidated brake factor 0.4")
+    if not re.search(r'brake_specific\s+is\s+est\["brake_mu"\]\s*-\s*sin\(', body):
+        fail("landing_admit_site does not use the named brake estimate")
 
 
 def main():

@@ -42,7 +42,7 @@ function landing_offset_meters {
 // One centerline. Positive slope is absolute degrees. Roughness is the largest
 // deviation from the straight line between the threshold and the far end.
 function landing_measure_strip {
-    parameter origin, heading_deg, length_m.
+    parameter origin, heading_deg, length_m, station_spacing is 200.
     local far_end is get_geoposition_along_heading(origin, heading_deg, length_m).
     local start_h is origin:terrainheight.
     local end_h is far_end:terrainheight.
@@ -51,7 +51,7 @@ function landing_measure_strip {
     local max_h is max(start_h, end_h).
     local wet is false.
     if ship:body:hasocean and min_h < 1 { set wet to true. }
-    local intervals is max(16, ceiling(length_m / 200)).
+    local intervals is max(16, ceiling(length_m / station_spacing)).
     local station is 0.
     until station > intervals {
         local along is length_m * station / intervals.
@@ -141,14 +141,6 @@ function landing_atmosphere_rejects_guess {
 
 function landing_preset_seeds {
     local name is ship:body:name.
-    if name = "Laythe" {
-        // Lyra, KSP forums topic 228110 (15 Jun 2025): lagoon 5 N, 173.9 W,
-        // then the island south coast 0.8 S, 110 E. Survey picks the alignment.
-        return list(
-            lex("name", "Lagoon", "lat", 5.0, "lng", -173.9, "heading", 90, "length", 2400),
-            lex("name", "Island", "lat", -0.8, "lng", 110.0, "heading", 90, "length", 2200)
-        ).
-    }
     if name = "Duna" {
         return list(
             lex("name", "Lowlands", "lat", 0.4, "lng", -30.5, "heading", 90, "length", 2000),
@@ -183,11 +175,13 @@ function landing_install_strip {
     else { set landing_active_sites[reverse_end] to strip["start"]. }
     if not landing_active_altitudes:haskey(alt_key) { landing_active_altitudes:add(alt_key, strip["elevation"]). }
     else { set landing_active_altitudes[alt_key] to strip["elevation"]. }
+    local selected_point is strip["start"].
+    if strip:haskey("touchdown") { set selected_point to strip["touchdown"]. }
     local record is lex(
         "name", site_name,
         "runway", runway_id,
-        "lat", strip["start"]:lat,
-        "lng", strip["start"]:lng,
+        "lat", selected_point:lat,
+        "lng", selected_point:lng,
         "heading", strip["heading"],
         "elevation", strip["elevation"],
         "slope", strip["slope"],
@@ -195,20 +189,79 @@ function landing_install_strip {
         "wet", strip["wet"],
         "length", strip["length"]
     ).
+    if strip:haskey("half_width") { record:add("half_width", strip["half_width"]). }
     if landing_catalog:haskey(site_name) { set landing_catalog[site_name] to record. }
     else { landing_catalog:add(site_name, record). }
     return record.
 }
 
 function landing_approach_speed {
-    parameter altitude_asl.
-    local reference is 125.
-    if defined AVES { set reference to AVES["TerminalRoute"]["ApproachSpeed"]["target_speed"]. }
+    parameter altitude_asl, reference is 0.
+    if reference <= 0 {
+        set reference to 125.
+        if defined AVES { set reference to AVES["TerminalRoute"]["ApproachSpeed"]["target_speed"]. }
+    }
     if body_is_kerbin() { return reference. }
     local pressure is 1.
     if body_has_atmosphere() { set pressure to max(0.000001, ship:body:atm:altitudepressure(altitude_asl)). }
     local gravity_ratio is body_local_gravity(altitude_asl) / 9.80665.
     return reference * sqrt(max(0.15, gravity_ratio) / pressure).
+}
+
+// The survey and admission both include the touchdown run-in and a 20%
+// braking margin. The absolute terrain grade is treated as downhill.
+function landing_wheeled_required_length {
+    parameter approach_speed, gravity, grade_deg, touchdown_distance, brake_mu, rollout_margin.
+    local braking_accel is gravity * (brake_mu - sin(grade_deg)).
+    if braking_accel <= 0 { return 1e12. }
+    return touchdown_distance + rollout_margin * approach_speed^2 / (2 * braking_accel).
+}
+
+function landing_laythe_scan_path {
+    return "0:/POS_surveys/Laythe_sites.json".
+}
+
+function landing_laythe_wheeled_fit {
+    parameter strip, reference_speed.
+    local approach_speed is landing_approach_speed(strip["elevation"],reference_speed).
+    local touchdown_distance is 350.
+    if defined AVES { set touchdown_distance to AVES["Landing"]["runway_touchdown_distance"]. }
+    local required_length is landing_wheeled_required_length(approach_speed,body_local_gravity(strip["elevation"]),
+        strip["slope"],min(touchdown_distance,strip["length"] * 0.3),0.4,1.2).
+    return lex("valid",not strip["wet"] and strip["slope"] <= 2.5 and strip["roughness"] <= 12 and
+        approach_speed <= 165 and strip["length"] >= required_length,
+        "approach",approach_speed,"required",required_length).
+}
+
+// Saved Laythe strips already passed the survey. Admission still checks
+// performance for the current craft and reach from its orbital plane.
+function landing_load_laythe_scan {
+    local scan_path is landing_laythe_scan_path().
+    if not exists(scan_path) { return "". }
+    local survey is readjson(scan_path).
+    if not survey:haskey("schema") or survey["schema"] <> 2 or not survey:haskey("sites") { return "". }
+    local preferred is "".
+    local site_number is 0.
+    for entry in survey["sites"] {
+        local origin is ship:body:geopositionlatlng(entry["lat"],entry["lng"]).
+        local far_end is get_geoposition_along_heading(origin,entry["heading"],entry["length"]).
+        local elevation is 0.
+        if entry:haskey("elevation") { set elevation to entry["elevation"]. }
+        else { set elevation to origin:terrainheight. }
+        local strip is lex("start",origin,"end",far_end,"heading",entry["heading"],"length",entry["length"],
+            "slope",entry["slope"],"roughness",entry["roughness"],"elevation",elevation,"wet",false).
+        local fit is landing_laythe_wheeled_fit(strip,0).
+        if fit["valid"] {
+            set site_number to site_number + 1.
+            local site_name is "Survey" + site_number.
+            landing_install_strip(site_name,strip).
+            print "  " + site_name + ": " + round(entry["lat"],5) + ", " + round(entry["lng"],5) +
+                " hdg " + round(entry["heading"]) + " (" + round(entry["length"]) + " m)".
+            if preferred = "" { set preferred to site_name. }
+        }
+        if site_number >= 6 { break. }
+    }
+    return preferred.
 }
 
 // Estimate the terminal rocket configuration without starting engines. Restore
@@ -235,6 +288,21 @@ function landing_rocket_budget {
         }
     }
     return lex("nerv", nerv, "rocket", rocket, "nerv_flow", nerv_flow, "rocket_flow", rocket_flow).
+}
+
+function landing_uses_duna_profile {
+    return ship:body:name = "Duna" and not (defined abort_state and abort_state:haskey("managed") and abort_state["managed"]).
+}
+
+// Conservative full-flow windows covering the powered part of flight 556.
+// Scale the allowance up for a heavier craft. Deorbit fuel is reserved separately.
+function landing_duna_reserve {
+    parameter nerv_flow, rapier_flow, craft_mass, estimates.
+    local mass_scale is max(1, craft_mass / 49.84).
+    local reserve_scale is mass_scale * estimates["propellant_margin"].
+    local rocket_units is rapier_flow * 22 * reserve_scale.
+    return lex("lf", nerv_flow * 55 * reserve_scale + rocket_units * estimates["lf_mixture_fraction"],
+        "ox", rocket_units * estimates["ox_mixture_fraction"]).
 }
 
 // Upward aerodynamic force, or -1 when FAR cannot answer. A weak sample is
@@ -374,7 +442,8 @@ function landing_admit_site {
     local wheeled_roll_fits is false.
     if brake_specific > 0 {
         set brake_accel to gravity * brake_specific.
-        set wheeled_roll_fits to aim + approach^2 / (2 * brake_accel) * est["rollout_margin"] <= site["length"].
+        set wheeled_roll_fits to landing_wheeled_required_length(approach,gravity,site["slope"],
+            aim,est["brake_mu"],est["rollout_margin"]) <= site["length"].
     }
     local wheeled is not site_is_wet and site["slope"] <= est["wheeled_max_slope_deg"] and site["roughness"] <= est["wheeled_max_roughness_m"] and approach <= est["wheeled_max_approach_mps"].
     if not wheeled_roll_fits { set wheeled to false. }
@@ -405,6 +474,18 @@ function landing_admit_site {
     if brake_specific > 0 {
         set powered_roll_fits to aim + touchdown^2 / (2 * brake_accel) * est["rollout_margin"] <= site["length"].
     }
+    local duna_profile is landing_uses_duna_profile().
+    local duna_thrust_ok is landing_powered_axial >= 1.35 * weight and engines["rocket"] > 0 and engines["nerv"] > 0.
+    if duna_profile {
+        local propellant_reserve is landing_duna_reserve(engines["nerv_flow"], engines["rocket_flow"], ship:mass, est).
+        set lf_budget to propellant_reserve["lf"].
+        set ox_budget to propellant_reserve["ox"].
+        set rocket_units to ox_budget / est["ox_mixture_fraction"].
+        set touchdown to 2.
+        set powered_roll_fits to true.
+        set powered to duna_thrust_ok and not site_is_wet and site["slope"] <= est["powered_max_slope_deg"] and site["roughness"] <= est["powered_max_roughness_m"].
+        set wheeled to false.
+    }
     global landing_powered_lf is lf_budget.
     global landing_powered_ox is ox_budget.
     if not powered_roll_fits or ship:liquidfuel < lf_budget or ship:oxidizer < ox_budget { set powered to false. }
@@ -425,6 +506,7 @@ function landing_admit_site {
         local why is "site_not_landable".
         if site_is_wet { set why to "landing_site_is_water". }
         else if site["slope"] > est["powered_max_slope_deg"] or site["roughness"] > est["powered_max_roughness_m"] { set why to "landing_terrain_too_rough". }
+        else if duna_profile and not duna_thrust_ok { set why to "insufficient_duna_landing_thrust". }
         else if ship:oxidizer < ox_budget or ship:liquidfuel < lf_budget {
             set why to "insufficient_powered_landing_propellant".
         } else if touchdown <= est["powered_max_touchdown_mps"] and not powered_roll_fits {
@@ -439,7 +521,7 @@ function landing_admit_site {
     }
     local log_key is ship:body:name.
     if defined Location { set log_key to log_key + "|" + Location. }
-    local log_estimates is defined flight_log_event.
+    local log_estimates is defined flight_log_event@.
     if log_estimates and defined landing_model_logged and landing_model_logged = log_key { set log_estimates to false. }
     if log_estimates {
         if defined landing_model_logged { set landing_model_logged to log_key. }
@@ -448,15 +530,20 @@ function landing_admit_site {
         if site_is_wet { set wet_bit to 1. }
         local detail is "body=" + ship:body:name + "|method=" + landing_method + "|reason=" + result["reason"] + "|wet=" + wet_bit.
         set detail to detail + "|brake_specific=" + brake_specific + "|brake_accel=" + brake_accel.
-        set detail to detail + "|nerv_only_s=" + nerv_only_seconds + "|terminal_s=" + terminal_seconds + "|descent_s=" + descent_seconds.
+        if duna_profile {
+            set detail to detail + "|profile=duna_556|nerv_full_flow_s=55|rapier_full_flow_s=22".
+        } else {
+            set detail to detail + "|nerv_only_s=" + nerv_only_seconds + "|terminal_s=" + terminal_seconds + "|descent_s=" + descent_seconds.
+        }
         set detail to detail + "|lf_budget=" + lf_budget + "|ox_budget=" + ox_budget + "|rocket_units=" + rocket_units.
+        set detail to detail + "|lf_available=" + ship:liquidfuel + "|ox_available=" + ship:oxidizer.
         set detail to detail + "|approach=" + approach + "|touchdown=" + touchdown + "|thrust=" + thrust + "|weight=" + weight.
         local logged is est.
         if defined landing_model_estimates { set logged to landing_model_estimates. }
         for logged_key in logged:keys {
             set detail to detail + "|" + logged_key + "=" + logged[logged_key].
         }
-        if defined deorbit_config { deorbit_config(). }
+        if defined deorbit_config@ { deorbit_config(). }
         if defined deorbit_body_estimates {
             for deorbit_key in deorbit_body_estimates:keys {
                 set detail to detail + "|deorbit_" + deorbit_key + "=" + deorbit_body_estimates[deorbit_key].
@@ -500,6 +587,12 @@ function landing_prepare_body {
     global landing_method is "".
     global landing_speed_scale is 1.
     global landing_touchdown_speed is 80.
+    if ship:body:name = "Laythe" {
+        local scanned_site is landing_load_laythe_scan().
+        if scanned_site = "" { print "No saved Laythe runway sites. Run 0:/POS_Laythe_Survey.ks to find strips.". }
+        else { global landing_preferred_site is scanned_site. }
+        return.
+    }
     print "Surveying " + ship:body:name + " landing sites.".
     local best_name is "".
     local best_score is 1e12.
@@ -548,9 +641,161 @@ function landing_commit_coordinates {
         return lex("ok", false, "location", "", "runway", "", "reason", "coordinates_out_of_range").
     }
     print "Surveying custom site " + round(lat_, 3) + ", " + round(lng_, 3) + " hdg " + round(heading_deg).
-    local strip is landing_survey_seed(lat_, lng_, heading_deg, 2000).
+    local strip is 0.
+    if landing_uses_duna_profile() {
+        set strip to landing_measure_duna_pad(ship:body:geopositionlatlng(lat_,lng_), heading_deg).
+        if not landing_duna_pad_good(strip) {
+            flight_log_event("duna_target_pad_rejected","lat="+lat_+"|lng="+lng_+
+                "|grade_deg="+round(strip["slope"],2)+"|roughness_m="+round(strip["roughness"],2)).
+            return lex("ok",false,"location","","runway","","reason","touchdown_patch_slope_or_roughness").
+        }
+    } else {
+        set strip to landing_survey_seed(lat_, lng_, heading_deg, 2000).
+    }
     local record is landing_install_strip("Custom", strip).
     print "  elev " + round(record["elevation"]) + " m, slope " + round(record["slope"], 1) +
         " deg, rough " + round(record["roughness"]) + " m.".
     return lex("ok", true, "location", "Custom", "runway", record["runway"], "reason", "surveyed").
+}
+
+function landing_duna_auto_eligible {
+    return landing_uses_duna_profile() and ship:periapsis < ship:body:atm:height and
+        ship:status <> "LANDED" and ship:status <> "SPLASHED".
+}
+
+// Conic fallback when Trajectories cannot supply an atmospheric impact.
+// Rotate the longitude into the surface frame at the predicted crossing.
+function landing_duna_conic_sample {
+    parameter start_ut, elapsed.
+    local predicted_position is positionat(ship, start_ut + elapsed).
+    local inertial_site is ship:body:geopositionof(predicted_position).
+    local fixed_longitude is mod(inertial_site:lng - 360 * elapsed / ship:body:rotationperiod, 360).
+    if fixed_longitude > 180 { set fixed_longitude to fixed_longitude - 360. }
+    if fixed_longitude < -180 { set fixed_longitude to fixed_longitude + 360. }
+    local site is ship:body:geopositionlatlng(inertial_site:lat, fixed_longitude).
+    return lex("site", site, "clearance", ship:body:altitudeof(predicted_position) - site:terrainheight).
+}
+
+function landing_duna_impact_seed {
+    if ADDONS:TR:available and ADDONS:TR:hasimpact {
+        return lex("valid", true, "site", ADDONS:TR:impactpos, "source", "trajectories").
+    }
+    local horizon is min(7200, ship:orbit:eta:periapsis).
+    if horizon <= 0 or ship:orbit:hasnextpatch { return lex("valid", false). }
+    local start_ut is time:seconds.
+    local lower_time is 0.
+    for sample_index in range(1, 33) {
+        local upper_time is horizon * sample_index / 32.
+        local upper_sample is landing_duna_conic_sample(start_ut, upper_time).
+        if upper_sample["clearance"] <= 0 {
+            until upper_time - lower_time < 0.1 {
+                local middle_time is (lower_time + upper_time) / 2.
+                local middle_sample is landing_duna_conic_sample(start_ut, middle_time).
+                if middle_sample["clearance"] <= 0 {
+                    set upper_time to middle_time.
+                    set upper_sample to middle_sample.
+                } else { set lower_time to middle_time. }
+            }
+            return lex("valid", true, "site", upper_sample["site"], "source", "terrain_intersecting_conic").
+        }
+        set lower_time to upper_time.
+    }
+    return lex("valid", false).
+}
+
+// Points are relative to the predicted footprint and inbound heading. Keep
+// the search local, with less lateral diversion when started low.
+function landing_duna_pad_candidates {
+    parameter along_limit, cross_limit.
+    local candidates is list().
+    // First check the impact point and its immediate neighborhood. A flat
+    // touchdown patch can sit between the wider search grid's stations.
+    candidates:add(lex("along",0,"cross",0)).
+    for along_offset in list(-100,0,100) {
+        for cross_offset in list(-100,0,100) {
+            if along_offset <> 0 or cross_offset <> 0 {
+                candidates:add(lex("along",along_offset,"cross",cross_offset)).
+            }
+        }
+    }
+    for along_fraction in list(0, -0.25, -0.5, -0.75, -1, 0.25, 0.5) {
+        for cross_fraction in list(0, -0.5, 0.5, -1, 1) {
+            if along_fraction <> 0 or cross_fraction <> 0 {
+                candidates:add(lex("along", along_limit * along_fraction, "cross", cross_limit * cross_fraction)).
+            }
+        }
+    }
+    return candidates.
+}
+
+// Sample a tail touchdown point and the space the wheels sweep during
+// pitch-over. Measure slope in both axes and roughness off that plane.
+function landing_measure_duna_pad {
+    parameter pad_point, heading_deg.
+    local pad_length is 60.
+    local half_width is 12.
+    local threshold is get_geoposition_along_heading(pad_point,heading_deg+180,pad_length*0.3).
+    local far_end is get_geoposition_along_heading(pad_point,heading_deg,pad_length*0.7).
+    local start_height is threshold:terrainheight.
+    local along_grade is (far_end:terrainheight - start_height) / pad_length.
+    local left_side is get_geoposition_along_heading(pad_point,heading_deg-90,half_width).
+    local right_side is get_geoposition_along_heading(pad_point,heading_deg+90,half_width).
+    local cross_grade is (right_side:terrainheight-left_side:terrainheight) / (2 * half_width).
+    local worst is 0.
+    local wet is false.
+    for fraction in list(0,0.15,0.3,0.5,0.75,1) {
+        local center is get_geoposition_along_heading(threshold,heading_deg,fraction * pad_length).
+        for cross_offset in list(-half_width,0,half_width) {
+            local point is center.
+            if cross_offset <> 0 {
+                local cross_heading is heading_deg + 90.
+                if cross_offset < 0 { set cross_heading to heading_deg - 90. }
+                set point to get_geoposition_along_heading(center,cross_heading,abs(cross_offset)).
+            }
+            local sampled_height is point:terrainheight.
+            if ship:body:hasocean and sampled_height < 1 { set wet to true. }
+            local expected_height is start_height + along_grade * fraction * pad_length + cross_grade * cross_offset.
+            set worst to max(worst,abs(sampled_height-expected_height)).
+        }
+    }
+    local grade_deg is arctan(sqrt(along_grade^2 + cross_grade^2)).
+    return lex("start",threshold,"end",far_end,"heading",heading_deg,"length",pad_length,"touchdown",pad_point,
+        "half_width",half_width,"elevation",pad_point:terrainheight,"slope",grade_deg,"roughness",worst,"wet",wet).
+}
+
+function landing_duna_pad_good {
+    parameter strip.
+    return not strip["wet"] and strip["slope"] <= 5 and strip["roughness"] <= 1.5.
+}
+
+function landing_duna_survey_impact {
+    parameter footprint, inbound_heading, clearance, keep_searching, expanded is false.
+    local along_limit is min(6000, max(600, clearance * 0.3)).
+    local cross_limit is min(3000, max(350, clearance * 0.13)).
+    if expanded {
+        set along_limit to min(24000, clearance * 0.65).
+        set cross_limit to min(10000, clearance * 0.30).
+    }
+    local best is lex("valid", false, "surveyed", 0, "score", 1e12).
+    for candidate in landing_duna_pad_candidates(along_limit,cross_limit) {
+        if not keep_searching() { return lex("valid",false,"surveyed",best["surveyed"],"cancelled",true). }
+        local along_heading is inbound_heading.
+        if candidate["along"] < 0 { set along_heading to inbound_heading + 180. }
+        local cross_heading is inbound_heading + 90.
+        if candidate["cross"] < 0 { set cross_heading to inbound_heading - 90. }
+        local pad_point is get_geoposition_along_heading(footprint, along_heading, abs(candidate["along"])).
+        set pad_point to get_geoposition_along_heading(pad_point, cross_heading, abs(candidate["cross"])).
+        local strip is landing_measure_duna_pad(pad_point,inbound_heading).
+        set best["surveyed"] to best["surveyed"] + 1.
+        if landing_duna_pad_good(strip) {
+            local footprint_miss is sqrt(candidate["along"]^2 + candidate["cross"]^2).
+            local score is landing_strip_score(strip) + 0.004 * footprint_miss.
+            if score < best["score"] {
+                set best to lex("valid",true,"surveyed",best["surveyed"],"score",score,
+                    "strip",strip,"footprint_miss",footprint_miss).
+            }
+        }
+        wait 0.
+    }
+    return best.
 }

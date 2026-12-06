@@ -608,8 +608,37 @@ function envelope_upset_release {
     return envelope["stable_timer"] >= recovery_config["entry_recovery_stable_time"].
 }
 
+function vessel_monopropellant_amount {
+    for resource in ship:resources {
+        if resource:name = "MonoPropellant" { return resource:amount. }
+    }
+    return 0.
+}
+
+function envelope_duna_aero_coast {
+    return ship:body:name = "Duna" and defined step and defined landing_method and landing_method = "powered" and
+        not (defined abort_state and abort_state:haskey("managed") and abort_state["managed"]) and
+        (step:startswith("reentry_") or (step = "ATM_LAND" and defined substep and substep = "duna_glide")).
+}
+
 function envelope_refresh {
     local envelope is dap["envelope"].
+    // Once powered braking starts, the Duna controller owns attitude and
+    // ground clearance, including the bounce after tail contact.
+    if defined step and step = "ATM_LAND" and defined atm_land and
+       atm_land:haskey("duna_profile") and atm_land["duna_profile"] and atm_land["phase"] <> "glide" {
+        set envelope["restore_steering"] to envelope["restore_steering"] or envelope["state"] <> "normal".
+        set envelope["state"] to "normal".
+        set envelope["regime"] to "duna_powered".
+        set envelope["min_throttle"] to 0.
+        set envelope["rcs_assist"] to false.
+        set envelope["pitchdown_timer"] to 0.
+        set envelope["authority_timer"] to 0.
+        set envelope["upset_timer"] to 0.
+        set envelope["stable_timer"] to 0.
+        envelope_terrain_reset(envelope,"inhibited","duna_powered_controller").
+        return.
+    }
     // A rendezvous launch-window wait is a braked ground hold. Near-zero
     // airspeed makes AoA meaningless; it must not trigger an airborne upset
     // recovery and its full-throttle floor while the pilot waits to depart.
@@ -824,7 +853,7 @@ function envelope_refresh {
     // RCS is reserved for the thin-atmosphere portion of flight.  The
     // pitch-down detector is deliberately very sensitive: a rising AoA while
     // the controller is commanding down can become unrecoverable quickly.
-    local rcs_available is ship:body:atm:exists and ship:altitude >= AVES["TEAMAltitude"].
+    local rcs_available is ship:body:atm:exists and ship:altitude >= AVES["TEAMAltitude"] and not envelope_duna_aero_coast().
     if envelope["state"] = "terrain_pullup" {
         // GPWS is deliberately not routed through the upset recovery's
         // zero-AoA phase.  Terrain escape needs an immediate controlled pull-up.
@@ -991,6 +1020,10 @@ if not (dap:haskey("update")) {
         recovery_apply_limits().
     }
     envelope_refresh().
+    if envelope_duna_aero_coast() {
+        rcs off.
+        if dap["envelope"]["state"] <> "terrain_pullup" { set dap["envelope"]["min_throttle"] to 0. }
+    }
     if defined abort_state and abort_state["active"] and abort_state["mode"] = "contingency_abort" and
        (abort_state["phase"] = "orbit_coast" or abort_state["phase"] = "orbit_insert") {
         // Retain atmospheric steering protection, while the executive owns

@@ -1029,6 +1029,26 @@ function flight_log_gpws_final_detail {
         "|heading_error="+round(final_geometry["heading_error"],2).
 }
 
+// The main CSV already records actual attitude, thrust, fuel and velocity.
+// Log the Duna controller's requested values once per second alongside it.
+function flight_log_duna_rcs_policy {
+    if POS_LOG_LEVEL < 1 { return. }
+    flight_log_event("duna_rcs_policy", "aero_rcs=off|powered_rcs=alignment_with_reserve|mono=" + round(vessel_monopropellant_amount(),2)).
+}
+
+function flight_log_duna_sample {
+    parameter state, clearance, pad_range, brake_gate, target_vs, alignment_error, thrust_fraction.
+    if POS_LOG_LEVEL < 2 or time:seconds < state["log_next_ut"] { return. }
+    set state["log_next_ut"] to time:seconds + 1.
+    flight_log_event("duna_landing_sample", "phase=" + state["phase"] +
+        "|clearance=" + round(clearance,1) + "|pad_range=" + round(pad_range,1) +
+        "|brake_gate=" + round(brake_gate,1) + "|target_vs=" + round(target_vs,1) +
+        "|alignment=" + round(alignment_error,1) + "|thrust_fraction=" + round(thrust_fraction,3) +
+        "|force_kn=" + round(state["force_applied"],1) + "|available_kn=" + round(state["thrust_available"],1) +
+        "|actual_kn=" + round(ship:thrust,1) + "|rcs_error=" + round(state["rcs_error"],1) +
+        "|rcs=" + rcs + "|mono=" + round(vessel_monopropellant_amount(),2)).
+}
+
 function flight_log_tick {
     parameter program_name, current_step, current_substep.
     if POS_LOG_LEVEL = 0 { return. }

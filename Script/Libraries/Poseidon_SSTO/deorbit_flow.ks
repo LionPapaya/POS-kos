@@ -72,6 +72,11 @@ function reentry_deorbit_admit {
         "|body="+ship:body:name).
     if not landing_admission["valid"] {
         reentry_deorbit_reject(landing_admission["reason"]).
+        if landing_admission["reason"] = "insufficient_powered_landing_propellant" {
+            set Lastest_status to "Landing fuel required/aboard: LF " + round(landing_powered_lf) + "/" + round(ship:liquidfuel) +
+                " | Ox " + round(landing_powered_ox) + "/" + round(ship:oxidizer).
+            print Lastest_status.
+        }
         return false.
     }
     if defined landing_admission_done { set landing_admission_done to true. }
@@ -93,6 +98,12 @@ function reentry_deorbit_update {
     // A vehicle already on entry does not need a maneuver or Trajectories.
     // Kerbin keeps that immediate handoff. Other bodies still have to pass
     // the landing gate, including a suborbital start.
+    if defined duna_auto_site_selected and duna_auto_site_selected {
+        if not landing_duna_auto_eligible() or abort_flag or dap["dap_mode"] <> "auto" {
+            reentry_deorbit_reject("duna_auto_site_requires_pilot_entry").
+            return.
+        }
+    }
     if ship:periapsis < ship:body:atm:height {
         if defined body_environment_loaded and not body_is_kerbin() {
             if not reentry_deorbit_admit() { return. }
@@ -100,6 +111,7 @@ function reentry_deorbit_update {
         }
         set step to reentry_deorbit_phase(ship:apoapsis).
         set substep to "".
+        if envelope_duna_aero_coast() { flight_log_duna_rcs_policy(). }
         return.
     }
     // An unrecognized mode must not be reported as a site or pilot failure.

@@ -98,8 +98,7 @@ function reentry_ground_complete {
     return contact = "LANDED" and ground_speed < 1.
 }
 
-// Wheeled arrivals keep the TEAM blend. A powered site starts the wings-level
-// descent instead of handing the vacuum tail-sit an atmospheric flight.
+// Powered arrivals hand over from entry directly to their landing profile.
 function reentry_begin_terminal_phase {
     if defined landing_method and landing_method = "powered" {
         reset_sys().
@@ -147,11 +146,11 @@ if not(force_tgt["force"]){
 if defined entry_traj { unset entry_traj. }
 if defined Team_interface { unset Team_interface. }
 if defined reentry_target { unset reentry_target. }
+if defined terminal_route { unset terminal_route. }
 reentry_apply_handoff(reentry_context).
 if reentry_preserve_propulsion {
     abort_set_fuel_dump(false).
     recovery_apply_limits().
-    if defined terminal_route { unset terminal_route. }
     flight_log_event("recovery_handoff_received","mode="+abort_state["mode"]+
         "|source_step="+abort_state["source_step"]+"|phase="+step+
         "|lf_reserve="+abort_state["lf_reserve"]+"|ox_reserve="+abort_state["ox_reserve"]).
@@ -637,13 +636,19 @@ until running = false{
           
            
         }
-        if calc_aoa() > dap["aoa"]["smooth_target_aoa"]+1 and ship:altitude < gate_rcs{
+        if not envelope_duna_aero_coast() and calc_aoa() > dap["aoa"]["smooth_target_aoa"]+1 and ship:altitude < gate_rcs{
             rcs on.
         }else{
             rcs off.
             
         }
-        if defined Team_interface {
+        if defined landing_method and landing_method = "powered" and landing_uses_duna_profile() and
+            alt:radar <= 12000 and ship:verticalspeed <= 0 {
+            flight_log_event("team_handoff","reason=duna_glide_entry|agl="+round(alt:radar,1)+
+                "|airspeed="+round(ship:airspeed,1)+"|vertical_speed="+round(ship:verticalspeed,1)).
+            set entry_display_prediction_path to entry_display_empty_path("target_reset").
+            reentry_begin_terminal_phase().
+        } else if defined Team_interface {
             local handoff_config is AVES["EntryHandoff"].
             local team_target_distance is calcdistance_m(ship:geoposition,Team_interface["target_latlng"]).
             set entry_team_closest_distance to min(entry_team_closest_distance,team_target_distance).
@@ -730,7 +735,7 @@ until running = false{
         set terminal_route to terminal_route_update(terminal_route).
         // Thin air can fail the wheeled assumption after the deorbit. Divert
         // while there is still height, and do not fly the runway route after.
-        if not body_is_kerbin() and defined landing_sites_loaded {
+        if terminal_route["laythe_handoff"] = "" and not body_is_kerbin() and defined landing_sites_loaded {
             local divert_phase is terminal_route["phase"].
             if divert_phase <> "final" and divert_phase <> "go_around" {
                 local divert_agl is alt:radar.
@@ -754,7 +759,7 @@ until running = false{
             }
         }
         // A capability transfer commits before another terminal command.
-        if step = "TEAM" {
+        if step = "TEAM" and terminal_route["laythe_handoff"] = "" {
         terminal_route_fly(terminal_route).
         if team_handoff_transition_active {
             local transition_elapsed is time:seconds-team_handoff_transition_start.
@@ -848,10 +853,12 @@ until running = false{
                     "|cross_track="+round(terminal_route["geometry"]["cross_track"],1)+
                     "|heading_error="+round(terminal_route["geometry"]["heading_error"],1)+
                     "|gpws_state="+dap["envelope"]["terrain_state"]).
-                set terminal_route["go_around_count"] to terminal_route["go_around_count"] + 1.
-                set terminal_route["go_around_reason"] to "landing_commit_unstable".
-                terminal_route_change_phase(terminal_route,"go_around").
-                set Lastest_status to "Go around: landing commit unstable (GS error " + round(landing_commit["glideslope_error"],1) + "m)".
+                if terminal_laythe_retry_allowed(terminal_route,"landing_commit_unstable") {
+                    set terminal_route["go_around_count"] to terminal_route["go_around_count"] + 1.
+                    set terminal_route["go_around_reason"] to "landing_commit_unstable".
+                    terminal_route_change_phase(terminal_route,"go_around").
+                    set Lastest_status to "Go around: landing commit unstable (GS error " + round(landing_commit["glideslope_error"],1) + "m)".
+                }
             }
         }
         }
@@ -909,7 +916,8 @@ until running = false{
                 if landing_flare_started or alt_ovr_runway <= landing_config["flare_start_altitude"] {
                     set landing_escape_reason to "landing_flare_unstable".
                 }
-                if terminal_route_go_around_allowed(terminal_route,landing_escape_reason) {
+                if terminal_route_go_around_allowed(terminal_route,landing_escape_reason) and
+                   terminal_laythe_retry_allowed(terminal_route,landing_escape_reason) {
                     set landing_preflare_active to false.
                     set terminal_route_debug["landing_preflare_active"] to false.
                     set terminal_route_debug["landing_pullup_active"] to false.
@@ -932,7 +940,7 @@ until running = false{
         }
         // An escape has already transferred control back to TEAM; do not
         // overwrite its commands with a final-flare command in the same tick.
-        if step = "landing" {
+        if step = "landing" and terminal_route["laythe_handoff"] = "" {
         local flare_fraction is 0.
         local flare_started_now is false.
         if alt_ovr_runway <= landing_config["flare_start_altitude"] or landing_flare_started {
@@ -1129,14 +1137,28 @@ until running = false{
                     "|success="+runway_stop_valid+"|reason="+landing_result_reason).
             }
             set step to "end".
+            if ship:body:name = "Laythe" { terminal_route_park(). }
             if runway_stop_valid { log_status("Runway landing completed"). }
             else if on_pavement { log_status("Runway landing failed: stopped off centerline"). }
             else { log_status("Runway landing failed: stopped outside runway"). }
         }
         } // end landing owner guard
     }
+    if defined terminal_route and terminal_route["laythe_handoff"] <> "" and
+       (step = "TEAM" or step = "landing") {
+        abort_set_fuel_dump(false).
+        set dapthrottle to 0.
+        dap:set_off().
+        set recovery_result to lex("complete",true,"success",false,"reason",terminal_route["laythe_handoff"]).
+        flight_log_event("laythe_pilot_handoff","phase="+terminal_route["phase"]+
+            "|liquid_fuel="+round(ship:liquidfuel,1)+"|altitude="+round(ship:altitude,1)+
+            "|along_track="+round(terminal_route["geometry"]["along_track"],1)+
+            "|cross_track="+round(terminal_route["geometry"]["cross_track"],1)).
+        set step to "end".
+    }
     if step = "ATM_LAND" {
         if atm_powered_update() {
+            if atm_land["duna_profile"] and recovery_result["reason"] <> "pilot_handoff" { dap:set_off(). }
             set step to "end".
         }
     }
@@ -1152,14 +1174,23 @@ until running = false{
                 set recovery_owns_cleanup to true.
             }
         }
-        if not recovery_owns_cleanup { reset_sys(). }
+        // The Duna controller already cut thrust and restored engine limits.
+        // A generic reset would re-enable the RAPIERs or relock pilot throttle.
+        local laythe_runway_stopped is ship:body:name = "Laythe" and landing_ground_contact_seen and
+            reentry_ground_complete(ship:status,ship:groundspeed).
+        if not recovery_owns_cleanup and not substep:startswith("duna_") and not laythe_runway_stopped and
+           recovery_result["reason"] <> "laythe_fuel_handoff" { reset_sys(). }
         if reentry_preserve_propulsion and abort_state["result"]["reason"] <> "pilot_handoff" {
             set dapthrottle to 0.
             dap:set_off().
         }
         set warp to 0.
         update_readouts().
-        log_status("Recovery script ended").
+        if recovery_result["reason"] = "laythe_fuel_handoff" {
+            log_status("Laythe: pilot control. Fuel below retry budget").
+        } else {
+            log_status("Recovery script ended").
+        }
         clearGuis().
     }
     update_readouts().
