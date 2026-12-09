@@ -1,0 +1,5 @@
+{
+  "ksp_root": "C:/path/to/KSP",
+  "logging_mode": "high",
+  "backup_dir": "~/POS-kos-install-backups"
+}

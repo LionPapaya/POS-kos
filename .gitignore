@@ -1,0 +1,11 @@
+# This is the private development repository: track sources, tests and docs.
+# Ignore only machine-specific and generated files.
+.DS_Store
+local.json
+__pycache__/
+*.pyc
+/tools/pos_sim/results/
+/Script/POS_calibration/
+/Script/log.txt
+/Microsoft/
+extracted_replay_logs_*/

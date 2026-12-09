@@ -1,0 +1,15 @@
+# Everything listed here is published to the public POS-kos repository.
+# Anything not listed stays private. A trailing / means the whole folder.
+readme.md
+Poseidon SSTO Block 2.craft
+Script/Boot/
+Script/Libraries/
+Script/Poseidon_SSTO/
+Script/POS.ks
+Script/POS1.ks
+Script/POS3.ks
+Script/POS4.ks
+Script/POS5.ks
+Script/POS6.ks
+Script/POS7.ks
+Script/POS_Laythe_Survey.ks

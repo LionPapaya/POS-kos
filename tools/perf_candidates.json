@@ -1,0 +1,164 @@
+{
+  "positive_difference": {
+    "group": "math",
+    "args": 2,
+    "cases": "list(list(0,0),list(-12,30),list(1e12,-1e12),list(0.125,0.25))",
+    "original": "function positive_difference {\n    parameter value1.\n    parameter value2.\n\n    // Calculate the difference and ensure it is positive\n    local difference is abs(value1 - value2).\n\n    return difference.\n}",
+    "candidate": "function positive_difference {\nparameter value1,value2. return abs(value1-value2).\n}",
+    "count": 2000,
+    "kind": "scalar"
+  },
+  "vecYZ": {
+    "group": "math",
+    "args": 1,
+    "cases": "list(list(v(0,0,0)),list(v(1,2,3)),list(v(-123.4,0.125,1000000)))",
+    "original": "FUNCTION vecYZ {\n\tDECLARE PARAMETER input.\t//\tExpects a vector\n\tLOCAL output IS V(input:X, input:Z, input:Y).\n\tRETURN output.\n}",
+    "candidate": "FUNCTION vecYZ {\nparameter input. return v(input:x,input:z,input:y).\n}",
+    "count": 2000,
+    "kind": "vector"
+  },
+  "time_to_alt": {
+    "group": "math",
+    "args": 3,
+    "cases": "list(list(0,0,100),list(0,10,100),list(100,-10,0),list(100,10,0),list(0,-10,100),list(100,2,100))",
+    "original": "function time_to_alt {\n  parameter cur_alt.\n  parameter vv_dot.\n  parameter tgt_alt.\n\n  if vv_dot = 0 {\n    return 0. // No movement, altitude won't change\n  }\n\n  if (tgt_alt > cur_alt and vv_dot < 0) or (tgt_alt < cur_alt and vv_dot > 0) {\n    return 0. // Moving away from the target altitude\n  }\n\n  return (tgt_alt - cur_alt) / vv_dot.\n}",
+    "candidate": "function time_to_alt {\nparameter cur_alt,vv_dot,tgt_alt.\nif vv_dot = 0 or (tgt_alt > cur_alt and vv_dot < 0) or (tgt_alt < cur_alt and vv_dot > 0) { return 0. }\nreturn (tgt_alt-cur_alt)/vv_dot.\n}",
+    "count": 2000,
+    "kind": "scalar"
+  },
+  "avg": {
+    "group": "math",
+    "args": 2,
+    "cases": "list(list(list(1,2,3,4,5),\"none\"),list(list(-1,2,-3,4),list(1,2,3,4)),list(list(0.1,0.2,0.3),\"none\"))",
+    "original": "function avg{\n  parameter a is list().\n  parameter weight is \"none\".\n  local sum is 0.\n  local count is 0.\n  for b in range(0,a:length-1){\n    if weight = \"none\"{\n      set sum to sum + a[b].\n      set count to count + 1.\n    }else{\n      set sum to sum + a[b]*weight[b].\n      set count to count + weight[b].\n    }\n  }\n  return sum/count.\n\n}",
+    "candidate": "function avg {\nparameter a is list(), weight is \"none\".\nlocal sum is 0.\nlocal count is 0.\nif weight = \"none\" {\n  for b in range(0,a:length-1) { set sum to sum+a[b]. }\n  set count to max(0,a:length-1).\n} else {\n  for b in range(0,a:length-1) {\n    set sum to sum+a[b]*weight[b].\n    set count to count+weight[b].\n  }\n}\nreturn sum/count.\n}",
+    "count": 2000,
+    "kind": "scalar"
+  },
+  "get_geoposition_along_heading": {
+    "group": "nav",
+    "args": 3,
+    "cases": "list(list(latlng(0,0),90,10000),list(latlng(89,179),270,12345),list(latlng(-45,-179),12.5,-100),list(latlng(10,20),0,0))",
+    "original": "function get_geoposition_along_heading {\n    parameter starting_LATLNG, vec_heading, distance.\n    local angular_deg is distance / SHIP:BODY:RADIUS * constant:radtodeg.\n    local start_lat is starting_LATLNG:lat.\n    local new_lat is arcsin(max(-1,min(1,\n        sin(start_lat)*cos(angular_deg)+cos(start_lat)*sin(angular_deg)*cos(vec_heading)))).\n    local longitude_offset is arctan2(\n        sin(vec_heading)*sin(angular_deg)*cos(start_lat),\n        cos(angular_deg)-sin(start_lat)*sin(new_lat)).\n    return latlng(new_lat,navigation_longitude_delta(starting_LATLNG:lng+longitude_offset)).\n}",
+    "candidate": "function get_geoposition_along_heading {\n    parameter starting_LATLNG, vec_heading, distance.\n    local angular_deg is distance / SHIP:BODY:RADIUS * constant:radtodeg.\n    local start_lat is starting_LATLNG:lat.\n    local sin_start is sin(start_lat).\n    local cos_start is cos(start_lat).\n    local sin_arc is sin(angular_deg).\n    local cos_arc is cos(angular_deg).\n    local new_lat is arcsin(max(-1,min(1,\n        sin_start*cos_arc+cos_start*sin_arc*cos(vec_heading)))).\n    local longitude_offset is arctan2(\n        sin(vec_heading)*sin_arc*cos_start,\n        cos_arc-sin_start*sin(new_lat)).\n    return latlng(new_lat,navigation_longitude_delta(starting_LATLNG:lng+longitude_offset)).\n}",
+    "count": 1000,
+    "kind": "geo"
+  },
+  "heading_between": {
+    "group": "nav",
+    "args": 2,
+    "cases": "list(list(latlng(0,0),latlng(0,0)),list(latlng(0,179),latlng(2,-179)),list(latlng(-45,10),latlng(70,-140)),list(latlng(89,180),latlng(88,-180)))",
+    "original": "function heading_between {\n    parameter current_position, target_position.\n    local delta_lng is navigation_longitude_delta(target_position:lng-current_position:lng).\n    if abs(target_position:lat-current_position:lat) < 0.000000001 and abs(delta_lng) < 0.000000001 { return 0. }\n    local bearing_y is sin(delta_lng)*cos(target_position:lat).\n    local bearing_x is cos(current_position:lat)*sin(target_position:lat)-\n        sin(current_position:lat)*cos(target_position:lat)*cos(delta_lng).\n    local bearing_deg is arctan2(bearing_y,bearing_x).\n    if bearing_deg < 0 { set bearing_deg to bearing_deg+360. }\n    return bearing_deg.\n}",
+    "candidate": "function heading_between {\n    parameter current_position, target_position.\n    local delta_lng is navigation_longitude_delta(target_position:lng-current_position:lng).\n    if abs(target_position:lat-current_position:lat) < 0.000000001 and abs(delta_lng) < 0.000000001 { return 0. }\n    local cos_target is cos(target_position:lat).\n    local bearing_y is sin(delta_lng)*cos_target.\n    local bearing_x is cos(current_position:lat)*sin(target_position:lat)-\n        sin(current_position:lat)*cos_target*cos(delta_lng).\n    local bearing_deg is arctan2(bearing_y,bearing_x).\n    if bearing_deg < 0 { set bearing_deg to bearing_deg+360. }\n    return bearing_deg.\n}",
+    "count": 1000,
+    "kind": "scalar"
+  },
+  "calculate_glideslope_profile": {
+    "group": "aero",
+    "args": 3,
+    "cases": "list(list(-100,100,bench_gs),list(0,100,bench_gs),list(499,100,bench_gs),list(500,100,bench_gs),list(501,100,bench_gs),list(750,100,bench_gs),list(1250,100,bench_gs),list(1999,100,bench_gs),list(2000,100,bench_gs),list(3000,100,bench_gs))",
+    "original": "function calculate_glideslope_profile {\n    parameter distance,rnw_alt is runway_altitude, gs is AVES[\"glideslope\"].\n    local steep_gradient is gs[\"angle1\"].\n    local shallow_gradient is gs[\"angle2\"].\n    local preflare_start is gs[\"preflare_start\"].\n    local preflare_end is gs[\"preflare_end\"].\n\n    if distance >= preflare_start {\n        return lex(\n            \"altitude\",((distance - gs[\"target1\"]) * steep_gradient)+rnw_alt,\n            \"gradient\",steep_gradient,\n            \"region\",\"steep\"\n        ).\n    }\n    if distance <= preflare_end {\n        return lex(\n            \"altitude\",((distance + gs[\"shallow_aimpoint\"]) * shallow_gradient)+rnw_alt,\n            \"gradient\",shallow_gradient,\n            \"region\",\"shallow\"\n        ).\n    }\n\n    local span is preflare_start - preflare_end.\n    local t is (distance - preflare_end) / span.\n    local shallow_altitude is (preflare_end + gs[\"shallow_aimpoint\"]) * shallow_gradient.\n    local steep_altitude is (preflare_start - gs[\"target1\"]) * steep_gradient.\n    local profile_height is\n        (2*t^3 - 3*t^2 + 1) * shallow_altitude +\n        (t^3 - 2*t^2 + t) * span * shallow_gradient +\n        (-2*t^3 + 3*t^2) * steep_altitude +\n        (t^3 - t^2) * span * steep_gradient.\n    local altitude_derivative is\n        (6*t^2 - 6*t) * shallow_altitude +\n        (3*t^2 - 4*t + 1) * span * shallow_gradient +\n        (-6*t^2 + 6*t) * steep_altitude +\n        (3*t^2 - 2*t) * span * steep_gradient.\n    return lex(\n        \"altitude\",profile_height+rnw_alt,\n        \"gradient\",altitude_derivative/span,\n        \"region\",\"preflare\"\n    ).\n}",
+    "candidate": "function calculate_glideslope_profile {\n    parameter distance,rnw_alt is runway_altitude, gs is AVES[\"glideslope\"].\n    local steep_gradient is gs[\"angle1\"].\n    local shallow_gradient is gs[\"angle2\"].\n    local preflare_start is gs[\"preflare_start\"].\n    local preflare_end is gs[\"preflare_end\"].\n\n    if distance >= preflare_start {\n        return lex(\n            \"altitude\",((distance - gs[\"target1\"]) * steep_gradient)+rnw_alt,\n            \"gradient\",steep_gradient,\n            \"region\",\"steep\"\n        ).\n    }\n    if distance <= preflare_end {\n        return lex(\n            \"altitude\",((distance + gs[\"shallow_aimpoint\"]) * shallow_gradient)+rnw_alt,\n            \"gradient\",shallow_gradient,\n            \"region\",\"shallow\"\n        ).\n    }\n\n    local span is preflare_start - preflare_end.\n    local t is (distance - preflare_end) / span.\n    local shallow_altitude is (preflare_end + gs[\"shallow_aimpoint\"]) * shallow_gradient.\n    local steep_altitude is (preflare_start - gs[\"target1\"]) * steep_gradient.\n    local t_squared is t^2.\n    local t_cubed is t^3.\n    local profile_height is\n        (2*t_cubed - 3*t_squared + 1) * shallow_altitude +\n        (t_cubed - 2*t_squared + t) * span * shallow_gradient +\n        (-2*t_cubed + 3*t_squared) * steep_altitude +\n        (t_cubed - t_squared) * span * steep_gradient.\n    local altitude_derivative is\n        (6*t_squared - 6*t) * shallow_altitude +\n        (3*t_squared - 4*t + 1) * span * shallow_gradient +\n        (-6*t_squared + 6*t) * steep_altitude +\n        (3*t_squared - 2*t) * span * steep_gradient.\n    return lex(\n        \"altitude\",profile_height+rnw_alt,\n        \"gradient\",altitude_derivative/span,\n        \"region\",\"preflare\"\n    ).\n}",
+    "count": 1000,
+    "kind": "profile"
+  },
+  "calculate_glideslope_alt": {
+    "group": "aero",
+    "args": 3,
+    "cases": "list(list(-100,100,bench_gs),list(0,100,bench_gs),list(499,100,bench_gs),list(500,100,bench_gs),list(501,100,bench_gs),list(750,100,bench_gs),list(1250,100,bench_gs),list(1999,100,bench_gs),list(2000,100,bench_gs),list(3000,100,bench_gs))",
+    "original": "function calculate_glideslope_alt {\n    parameter distance,rnw_alt is runway_altitude, gs is AVES[\"glideslope\"].\n    return calculate_glideslope_profile(distance,rnw_alt,gs)[\"altitude\"].\n}",
+    "candidate": "function calculate_glideslope_alt {\n    parameter distance,rnw_alt is runway_altitude, gs is AVES[\"glideslope\"].\n    local steep_gradient is gs[\"angle1\"].\n    local shallow_gradient is gs[\"angle2\"].\n    local preflare_start is gs[\"preflare_start\"].\n    local preflare_end is gs[\"preflare_end\"].\n\n    if distance >= preflare_start {\n        return ((distance - gs[\"target1\"]) * steep_gradient)+rnw_alt.\n    }\n    if distance <= preflare_end {\n        return ((distance + gs[\"shallow_aimpoint\"]) * shallow_gradient)+rnw_alt.\n    }\n\n    local span is preflare_start - preflare_end.\n    local t is (distance - preflare_end) / span.\n    local shallow_altitude is (preflare_end + gs[\"shallow_aimpoint\"]) * shallow_gradient.\n    local steep_altitude is (preflare_start - gs[\"target1\"]) * steep_gradient.\n    local profile_height is\n        (2*t^3 - 3*t^2 + 1) * shallow_altitude +\n        (t^3 - 2*t^2 + t) * span * shallow_gradient +\n        (-2*t^3 + 3*t^2) * steep_altitude +\n        (t^3 - t^2) * span * steep_gradient.\n    return profile_height+rnw_alt.\n}",
+    "count": 1000,
+    "kind": "scalar"
+  },
+  "calculate_distance_from_alt": {
+    "group": "aero",
+    "args": 3,
+    "cases": "list(list(90,100,bench_gs),list(100,100,bench_gs),list(142,100,bench_gs),list(200,100,bench_gs),list(300,100,bench_gs),list(450,100,bench_gs),list(650,100,bench_gs),list(1000,100,bench_gs))",
+    "original": "function calculate_distance_from_alt {\n    parameter alt_, rnw_alt is runway_altitude, gs is AVES[\"glideslope\"].\n\n    local alt_diff is alt_ - rnw_alt.\n    local shallow_boundary is (gs[\"preflare_end\"] + gs[\"shallow_aimpoint\"]) * gs[\"angle2\"].\n    local steep_boundary is (gs[\"preflare_start\"] - gs[\"target1\"]) * gs[\"angle1\"].\n    if alt_diff <= shallow_boundary {\n        return (alt_diff / gs[\"angle2\"]) - gs[\"shallow_aimpoint\"].\n    }\n    if alt_diff >= steep_boundary {\n        return (alt_diff / gs[\"angle1\"]) + gs[\"target1\"].\n    }\n\n    // The Hermite segment is monotonic but has no useful simple inverse.\n    // A bounded bisection keeps this helper consistent with the real profile.\n    local low_distance is gs[\"preflare_end\"].\n    local high_distance is gs[\"preflare_start\"].\n    local iterations is 0.\n    until iterations >= 18 {\n        local middle_distance is (low_distance + high_distance) / 2.\n        if calculate_glideslope_alt(middle_distance,rnw_alt,gs) < alt_ {\n            set low_distance to middle_distance.\n        }else{\n            set high_distance to middle_distance.\n        }\n        set iterations to iterations + 1.\n    }\n    return (low_distance + high_distance) / 2.\n}",
+    "candidate": "function calculate_distance_from_alt {\n    parameter alt_, rnw_alt is runway_altitude, gs is AVES[\"glideslope\"].\n\n    local alt_diff is alt_ - rnw_alt.\n    local shallow_boundary is (gs[\"preflare_end\"] + gs[\"shallow_aimpoint\"]) * gs[\"angle2\"].\n    local steep_boundary is (gs[\"preflare_start\"] - gs[\"target1\"]) * gs[\"angle1\"].\n    if alt_diff <= shallow_boundary {\n        return (alt_diff / gs[\"angle2\"]) - gs[\"shallow_aimpoint\"].\n    }\n    if alt_diff >= steep_boundary {\n        return (alt_diff / gs[\"angle1\"]) + gs[\"target1\"].\n    }\n\n    // The Hermite segment is monotonic but has no useful simple inverse.\n    // A bounded bisection keeps this helper consistent with the real profile.\n    local low_distance is gs[\"preflare_end\"].\n    local high_distance is gs[\"preflare_start\"].\n    local iterations is 0.\n    until iterations >= 18 {\n        local middle_distance is (low_distance + high_distance) / 2.\n        if bench_candidate_calculate_glideslope_alt(middle_distance,rnw_alt,gs) < alt_ {\n            set low_distance to middle_distance.\n        }else{\n            set high_distance to middle_distance.\n        }\n        set iterations to iterations + 1.\n    }\n    return (low_distance + high_distance) / 2.\n}",
+    "count": 100,
+    "kind": "scalar"
+  },
+  "time_to_pos": {
+    "group": "math",
+    "args": 3,
+    "cases": "list(list(latlng(0,0),latlng(1,1),0),list(latlng(0,0),latlng(1,1),100),list(latlng(2,2),latlng(2,2),10))",
+    "original": "function time_to_pos {\n  parameter cur_pos. // Current position\n  parameter tgt_pos. // Target position\n  parameter gs is ship:airspeed. // Ground speed\n\n  local distance to calcdistance_m(cur_pos,tgt_pos). // Compute distance to target\n\n  if gs = 0 or distance = 0{\n    return 0. // No movement, will never reach target\n  }\n\n  return distance / gs. // Time = Distance / Speed\n}",
+    "candidate": "function time_to_pos {\n  parameter cur_pos. // Current position\n  parameter tgt_pos. // Target position\n  parameter gs is ship:airspeed. // Ground speed\n\n  if gs = 0 { return 0. }\n  local distance to calcdistance_m(cur_pos,tgt_pos). // Compute distance to target\n\n  if distance = 0{\n    return 0. // No movement, will never reach target\n  }\n\n  return distance / gs. // Time = Distance / Speed\n}",
+    "count": 1000,
+    "kind": "scalar"
+  },
+  "compass_for": {
+    "group": "ball",
+    "args": 2,
+    "cases": "list(list(bench_vessel,\"default\"),list(bench_vessel,v(1,2,3)),list(bench_vessel,v(-2,0,7)),list(bench_vessel,r(20,40,60)))",
+    "original": "function compass_for {\n  parameter ves is ship,thing is \"default\".\n\n  local pointing is ves:facing:forevector.\n  if not thing:istype(\"string\") {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  local east is east_for(ves).\n\n  local trig_x is vdot(ves:north:vector, pointing).\n  local trig_y is vdot(east, pointing).\n\n  local result is arctan2(trig_y, trig_x).\n\n  if result < 0 {\n    return 360 + result.\n  } else {\n    return result.\n  }\n}",
+    "candidate": "function compass_for {\n  parameter ves is ship,thing is \"default\".\n\n  local pointing is 0.\n  if thing:istype(\"string\") {\n    set pointing to ves:facing:forevector.\n  } else {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  local east is east_for(ves).\n\n  local trig_x is vdot(ves:north:vector, pointing).\n  local trig_y is vdot(east, pointing).\n\n  local result is arctan2(trig_y, trig_x).\n\n  if result < 0 {\n    return 360 + result.\n  } else {\n    return result.\n  }\n}",
+    "count": 1000,
+    "kind": "scalar"
+  },
+  "compass_for_prograde": {
+    "group": "ball",
+    "args": 2,
+    "cases": "list(list(bench_vessel,\"default\"),list(bench_vessel,v(1,2,3)),list(bench_vessel,v(-2,0,7)),list(bench_vessel,r(20,40,60)))",
+    "original": "function compass_for_prograde {\n  parameter ves is ship,thing is \"default\".\n\n  // Set pointing to the Prograde vector of the vessel\n  local pointing is ves:velocity:surface:normalized.\n\n  if not thing:istype(\"string\") {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  local east is east_for(ves).\n\n  local trig_x is vdot(ves:north:vector, pointing).\n  local trig_y is vdot(east, pointing).\n\n  local result is arctan2(trig_y, trig_x).\n\n  if result < 0 {\n    return 360 + result.\n  } else {\n    return result.\n  }\n}",
+    "candidate": "function compass_for_prograde {\n  parameter ves is ship,thing is \"default\".\n\n  // Set pointing to the Prograde vector of the vessel\n  local pointing is 0.\n  if thing:istype(\"string\") {\n    set pointing to ves:velocity:surface:normalized.\n  } else {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  local east is east_for(ves).\n\n  local trig_x is vdot(ves:north:vector, pointing).\n  local trig_y is vdot(east, pointing).\n\n  local result is arctan2(trig_y, trig_x).\n\n  if result < 0 {\n    return 360 + result.\n  } else {\n    return result.\n  }\n}",
+    "count": 1000,
+    "kind": "scalar"
+  },
+  "pitch_for": {
+    "group": "ball",
+    "args": 2,
+    "cases": "list(list(bench_vessel,\"default\"),list(bench_vessel,v(1,2,3)),list(bench_vessel,v(-2,0,7)),list(bench_vessel,r(20,40,60)))",
+    "original": "function pitch_for {\n  parameter ves is ship,thing is \"default\".\n\n  local pointing is ves:facing:forevector.\n  if not thing:istype(\"string\") {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  return 90 - vang(ves:up:vector, pointing).\n}",
+    "candidate": "function pitch_for {\n  parameter ves is ship,thing is \"default\".\n\n  local pointing is 0.\n  if thing:istype(\"string\") {\n    set pointing to ves:facing:forevector.\n  } else {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  return 90 - vang(ves:up:vector, pointing).\n}",
+    "count": 1000,
+    "kind": "scalar"
+  },
+  "pitch_for_prograde": {
+    "group": "ball",
+    "args": 2,
+    "cases": "list(list(bench_vessel,\"default\"),list(bench_vessel,v(1,2,3)),list(bench_vessel,v(-2,0,7)),list(bench_vessel,r(20,40,60)))",
+    "original": "function pitch_for_prograde {\n  parameter ves is ship,thing is \"default\".\n\n  local pointing is ves:velocity:surface:normalized.\n  if not thing:istype(\"string\") {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  return 90 - vang(ves:up:vector, pointing).\n}",
+    "candidate": "function pitch_for_prograde {\n  parameter ves is ship,thing is \"default\".\n\n  local pointing is 0.\n  if thing:istype(\"string\") {\n    set pointing to ves:velocity:surface:normalized.\n  } else {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  return 90 - vang(ves:up:vector, pointing).\n}",
+    "count": 1000,
+    "kind": "scalar"
+  },
+  "calc_vvdot": {
+    "group": "aero",
+    "args": 4,
+    "cases": "list(list(1000,100,200,100),list(0,100,0,100),list(100,0,100,0),list(-100,50,0,100))",
+    "original": "function calc_vvdot {\n    parameter distance.\n    parameter speed.\n    parameter t_alt.\n    parameter alt_.\n    if speed = 0 {\n        return 0.\n\n    }\n    local t is distance / speed.\n    set t to max( t/AVES[\"TEAM_vvdot_t\"],AVES[\"TEAM_vvdot_t\"]).\n    \n    local vvdot is (t_alt - alt_) / t.\n    return vvdot.\n}",
+    "candidate": "function calc_vvdot {\n    parameter distance.\n    parameter speed.\n    parameter t_alt.\n    parameter alt_.\n    if speed = 0 {\n        return 0.\n\n    }\n    local t is distance / speed.\n    set t to max( t/AVES[\"TEAM_vvdot_t\"],AVES[\"TEAM_vvdot_t\"]).\n    \n    return (t_alt - alt_) / t.\n}",
+    "count": 2000,
+    "kind": "scalar"
+  },
+  "calc_turn_radius": {
+    "group": "nav",
+    "args": 4,
+    "cases": "list(list(latlng(0,0),0,latlng(1,1),0),list(latlng(0,0),10,latlng(2,3),90),list(latlng(0,179),350,latlng(1,-179),10))",
+    "original": "function calc_turn_radius {\n    parameter geopos1, hed1, geopos2, hed2.\n    local hed1_rad to hed1 * constant:degtorad.\n    local hed2_rad to hed2 * constant:degtorad.\n    local distance is calcdistance_m(geopos1, geopos2).\n    local delta_heading is abs(hed2_rad - hed1_rad).\n    if delta_heading > constant:pi {\n        set delta_heading to 2 * constant:pi - delta_heading.\n    }\n    // Protect against zero or near-zero heading difference which would produce\n    // a division-by-zero (infinite radius). If the headings are effectively the\n    // same (vehicle flying straight), return 0 as a sentinel (no meaningful turn).\n    if abs(delta_heading) < 1e-6 {\n        return 0.\n    }\n\n    // Calculate the turn radius using the formula: R = d / (2 * sin(\u0394\u03b8 / 2))\n    local denom is 2 * sin(delta_heading / 2).\n    if abs(denom) < 1e-9 {\n        return 0.\n    }\n    local turn_radius is distance / denom.\n    return turn_radius.\n}",
+    "candidate": "function calc_turn_radius {\n    parameter geopos1, hed1, geopos2, hed2.\n    local hed1_rad to hed1 * constant:degtorad.\n    local hed2_rad to hed2 * constant:degtorad.\n    local distance is calcdistance_m(geopos1, geopos2).\n    local delta_heading is abs(hed2_rad - hed1_rad).\n    if delta_heading > constant:pi {\n        set delta_heading to 2 * constant:pi - delta_heading.\n    }\n    // Protect against zero or near-zero heading difference which would produce\n    // a division-by-zero (infinite radius). If the headings are effectively the\n    // same (vehicle flying straight), return 0 as a sentinel (no meaningful turn).\n    if abs(delta_heading) < 1e-6 {\n        return 0.\n    }\n\n    // Calculate the turn radius using the formula: R = d / (2 * sin(\u0394\u03b8 / 2))\n    local denom is 2 * sin(delta_heading / 2).\n    if abs(denom) < 1e-9 {\n        return 0.\n    }\n    return distance / denom.\n}",
+    "count": 1000,
+    "kind": "scalar"
+  },
+  "rodrigues": {
+    "group": "math",
+    "args": 4,
+    "cases": "list(list(v(1,2,3),v(0,1,0),30,0),list(v(-2,5,1),v(1,1,1),-90,0),list(v(0,0,0),v(0,0,0),20,0))",
+    "original": "FUNCTION rodrigues {\n\tDECLARE PARAMETER inVector.\t//\tExpects a vector\n\tDECLARE PARAMETER zvec.\t\t//\tExpects a vector\n\tDECLARE PARAMETER alph.\t//\tExpects a scalar\n\tDECLARe PARAMETER swch IS 1.\n\t\n\tSET zvec TO zvec:NORMALIZED.\n\t\n\tIF (swch=1) {\n\t\t// ANGLEAXIS uses a lower-precision rotation representation. Preserve\n\t\t// the original zero-axis result, for which no rotation axis exists.\n\t\tIF zvec:SQRMAGNITUDE = 0 { RETURN inVector*COS(alph). }\n\t\tRETURN ANGLEAXIS(alph,zvec)*inVector.\n\t}\n\tELSE {\n\t\tRETURN inVector*COS(alph) + CROSS(zvec, inVector)*SIN(alph) + zvec*VDOT(zvec, inVector)*(1-COS(alph)).\n\t}\n}",
+    "candidate": "FUNCTION rodrigues {\n\tDECLARE PARAMETER inVector.\t//\tExpects a vector\n\tDECLARE PARAMETER zvec.\t\t//\tExpects a vector\n\tDECLARE PARAMETER alph.\t//\tExpects a scalar\n\tDECLARe PARAMETER swch IS 1.\n\t\n\tSET zvec TO zvec:NORMALIZED.\n\t\n\tIF (swch=1) {\n\t\t// ANGLEAXIS uses a lower-precision rotation representation. Preserve\n\t\t// the original zero-axis result, for which no rotation axis exists.\n\t\tIF zvec:SQRMAGNITUDE = 0 { RETURN inVector*COS(alph). }\n\t\tRETURN ANGLEAXIS(alph,zvec)*inVector.\n\t}\n\tELSE {\n\t\tLOCAL cos_alph IS COS(alph).\n\t\tRETURN inVector*cos_alph + CROSS(zvec, inVector)*SIN(alph) + zvec*VDOT(zvec, inVector)*(1-cos_alph).\n\t}\n}",
+    "count": 2000,
+    "kind": "vector"
+  },
+  "compass_and_pitch_for": {
+    "group": "ball",
+    "args": 2,
+    "cases": "list(list(bench_vessel,\"default\"),list(bench_vessel,v(1,2,3)),list(bench_vessel,v(-2,0,7)),list(bench_vessel,r(20,40,60)))",
+    "original": "function compass_and_pitch_for {\n  parameter ves is ship,thing is \"default\".\n\n  local pointing is ves:facing:forevector.\n  if not thing:istype(\"string\") {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  local east is east_for(ves).\n\n  local trig_x is vdot(ves:north:vector, pointing).\n  local trig_y is vdot(east, pointing).\n  local trig_z is vdot(ves:up:vector, pointing).\n\n  local compass is arctan2(trig_y, trig_x).\n  if compass < 0 {\n    set compass to 360 + compass.\n  }\n  local pitch is arctan2(trig_z, sqrt(trig_x^2 + trig_y^2)).\n\n  return list(compass,pitch).\n}",
+    "candidate": "function compass_and_pitch_for {\n  parameter ves is ship,thing is \"default\".\n\n  local pointing is ves:facing:forevector.\n  if not thing:istype(\"string\") {\n    set pointing to type_to_vector(ves,thing).\n  }\n\n  local north_vector is ves:north:vector.\n  local up_vector is ves:up:vector.\n  local east is vcrs(up_vector,north_vector).\n\n  local trig_x is vdot(north_vector, pointing).\n  local trig_y is vdot(east, pointing).\n  local trig_z is vdot(up_vector, pointing).\n\n  local compass is arctan2(trig_y, trig_x).\n  if compass < 0 {\n    set compass to 360 + compass.\n  }\n  local pitch is arctan2(trig_z, sqrt(trig_x^2 + trig_y^2)).\n\n  return list(compass,pitch).\n}",
+    "count": 1000,
+    "kind": "pair"
+  }
+}

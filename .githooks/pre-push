@@ -1,0 +1,15 @@
+#!/bin/sh
+# Block pushing development files to the public repository.
+# Enable once per clone with: git config core.hooksPath .githooks
+case "$2" in
+    *[/:]LionPapaya/POS-kos|*[/:]LionPapaya/POS-kos.git) ;;
+    *) exit 0 ;;
+esac
+while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$local_sha" in *[!0]*) ;; *) continue ;; esac  # branch deletion
+    if [ -n "$(git ls-tree --name-only "$local_sha" -- AGENTS.md tools/release.py)" ]; then
+        echo "Blocked: $local_ref holds private files. Publish with tools/release.py." >&2
+        exit 1
+    fi
+done
+exit 0

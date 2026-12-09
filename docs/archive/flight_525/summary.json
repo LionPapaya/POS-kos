@@ -1,0 +1,50 @@
+{
+  "session": "flight_525",
+  "source": "C:\\Users\\Leon\\Documents\\stock_\\Ships\\Script\\POS_logs\\flight_525",
+  "sha256": {
+    "flight.csv": "518d6e78340375be86a5351a3090c0b18abb3f4617bc8df745f20f1d8ebe9d08",
+    "events.csv": "a33be075a22b45b8c7b36b16611593370c4e570642de11f7fda51cacdebaff64"
+  },
+  "rows": 8606,
+  "handoff_ut": 35736.0542968698,
+  "coverage": [
+    {
+      "page": 1,
+      "seconds": 154.15999997530162,
+      "off_seconds": 121.65999998050393,
+      "high_energy_seconds": 121.25999998060433,
+      "low_range_seconds": 0.0
+    },
+    {
+      "page": 2,
+      "seconds": 138.0399999778965,
+      "off_seconds": 55.759999991096265,
+      "high_energy_seconds": 0.0,
+      "low_range_seconds": 55.759999991096265
+    },
+    {
+      "page": 3,
+      "seconds": 166.61999997329985,
+      "off_seconds": 43.999999992898665,
+      "high_energy_seconds": 0.0,
+      "low_range_seconds": 43.999999992898665
+    },
+    {
+      "page": 4,
+      "seconds": 48.05999999229971,
+      "off_seconds": 29.73999999519583,
+      "high_energy_seconds": 0.0,
+      "low_range_seconds": 29.73999999519583
+    },
+    {
+      "page": 5,
+      "seconds": 8.259999998706917,
+      "off_seconds": 0.0,
+      "high_energy_seconds": 0.0,
+      "low_range_seconds": 0.0
+    }
+  ],
+  "off_seconds": 251.1599999596947,
+  "display_seconds": 515.1399999175046,
+  "method": "Duration weighted CSV samples matched to logged display-mode intervals; range reconstructed by haversine to rounded entry_target coordinates, Kerbin radius 600000 m. UI/sample timing differs by a control tick; coverage is approximate."
+}
