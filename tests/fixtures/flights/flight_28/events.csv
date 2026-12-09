@@ -1,0 +1,11 @@
+schema,session,ut,mission_time,program,event,detail
+1,flight_28,6811.42438775272,99.5800000021736,ascent,flight_start,mode=high|directory=/POS_logs/flight_28
+1,flight_28,6811.44438775272,99.5800000021736,ascent,orbit_target,periapsis=80000|apoapsis=80000|inclination=1
+1,flight_28,6812.86438775276,100.980000002204,ascent,runway_selected,location=KSC|runway=09|heading=90.39|altitude=72
+1,flight_28,6813.16438775276,101.300000002211,ascent,step,value=launch
+1,flight_28,6813.18438775276,101.300000002211,ascent,dap_mode,value=auto
+1,flight_28,6813.18438775276,101.300000002211,ascent,steering_mode,value=aerostr
+1,flight_28,6842.90438775341,131.02000000286,ascent,step,value=rotate
+1,flight_28,6852.66438775362,140.780000003073,ascent,step,value=speed_build
+1,flight_28,6853.18438775364,141.300000003084,ascent,abort_detected,phase=speed_build|scenario=1RO; |mode=atr
+1,flight_28,6855.14438775368,143.260000003127,ascent,atr_runway_selected,location=Island|runway=09|distance_m=30367|score=40855

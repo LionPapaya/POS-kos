@@ -1,0 +1,1437 @@
+{
+  "description": "Compact flight_431 Harvester takeoff spool observer frames joined to nearest flight CSV sample by UT. Original spool throttle_actual came from the raw ship:control:mainthrottle argument; flight CSV throttle_command/throttle_actual are the cooked DAP lock values used by the production launch gate.",
+  "source_files": [
+    "flight_431_events.csv",
+    "flight_431.csv"
+  ],
+  "session": "flight_431",
+  "sampling": "Observed logs only; no physics simulation or altered scheduler/tick settings.",
+  "frames": [
+    {
+      "elapsed_seconds": 0.0,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314287.163455622,
+      "matched_flight_ut": 314287.183455622,
+      "match_offset_seconds": 0.02000000001862645,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 0.0,
+          "available_kn": 71.991813659668,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 0.0,
+          "available_kn": 71.991813659668,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 0.0,
+          "available_kn": 71.991813659668,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 0.0,
+          "available_kn": 71.991813659668,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 1.0,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314288.163455623,
+      "matched_flight_ut": 314288.163455623,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 12.5993957519531,
+          "available_kn": 71.9920654296875,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 12.5993957519531,
+          "available_kn": 71.9920654296875,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 12.5993957519531,
+          "available_kn": 71.9920654296875,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 12.5993957519531,
+          "available_kn": 71.9920654296875,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 2.04,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314289.203455624,
+      "matched_flight_ut": 314289.203455624,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 23.7731437683105,
+          "available_kn": 71.9923934936523,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 23.7731437683105,
+          "available_kn": 71.9923934936523,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 23.7731437683105,
+          "available_kn": 71.9923934936523,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 23.7731437683105,
+          "available_kn": 71.9923934936523,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 3.08,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314290.243455625,
+      "matched_flight_ut": 314290.243455625,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 32.8447799682617,
+          "available_kn": 71.9925384521484,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 32.8447799682617,
+          "available_kn": 71.9925384521484,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 32.8447799682617,
+          "available_kn": 71.9925384521484,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 32.8447799682617,
+          "available_kn": 71.9925384521484,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 4.12,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314291.283455626,
+      "matched_flight_ut": 314291.283455626,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 40.2097511291504,
+          "available_kn": 71.9926223754883,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 40.2097511291504,
+          "available_kn": 71.9926223754883,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 40.2097511291504,
+          "available_kn": 71.9926223754883,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 40.2097511291504,
+          "available_kn": 71.9926223754883,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 5.16,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314292.323455627,
+      "matched_flight_ut": 314292.323455627,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 46.1891555786133,
+          "available_kn": 71.9926376342773,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 46.1891555786133,
+          "available_kn": 71.9926376342773,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 46.1891555786133,
+          "available_kn": 71.9926376342773,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 46.1891555786133,
+          "available_kn": 71.9926376342773,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 6.20000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314293.363455628,
+      "matched_flight_ut": 314293.363455628,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 51.0436019897461,
+          "available_kn": 71.9926147460938,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 51.0436019897461,
+          "available_kn": 71.9926147460938,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 51.0436019897461,
+          "available_kn": 71.9926147460938,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 51.0436019897461,
+          "available_kn": 71.9926147460938,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 7.24000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314294.403455629,
+      "matched_flight_ut": 314294.403455629,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 54.9849014282227,
+          "available_kn": 71.9927825927734,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 54.9849014282227,
+          "available_kn": 71.9927825927734,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 54.9849014282227,
+          "available_kn": 71.9927825927734,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 54.9849014282227,
+          "available_kn": 71.9927825927734,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 8.28000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314295.44345563,
+      "matched_flight_ut": 314295.44345563,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 58.1850776672363,
+          "available_kn": 71.9933700561523,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 58.1850776672363,
+          "available_kn": 71.9933700561523,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 58.1850776672363,
+          "available_kn": 71.9933700561523,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 58.1850776672363,
+          "available_kn": 71.9933700561523,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 9.32000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314296.483455631,
+      "matched_flight_ut": 314296.483455631,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 60.7835273742676,
+          "available_kn": 71.9941482543945,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 60.7835273742676,
+          "available_kn": 71.9941482543945,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 60.7835273742676,
+          "available_kn": 71.9941482543945,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 60.7835273742676,
+          "available_kn": 71.9941482543945,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 10.36000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314297.523455632,
+      "matched_flight_ut": 314297.523455632,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 62.8934173583984,
+          "available_kn": 71.9950714111328,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 62.8934173583984,
+          "available_kn": 71.9950714111328,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 62.8934173583984,
+          "available_kn": 71.9950714111328,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 62.8934173583984,
+          "available_kn": 71.9950714111328,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 11.40000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314298.563455633,
+      "matched_flight_ut": 314298.563455633,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 64.6064910888672,
+          "available_kn": 71.9959259033203,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 64.6064910888672,
+          "available_kn": 71.9959259033203,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 64.6064910888672,
+          "available_kn": 71.9959259033203,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 64.6064910888672,
+          "available_kn": 71.9959259033203,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 12.46000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314299.603455634,
+      "matched_flight_ut": 314299.603455634,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 65.9979858398438,
+          "available_kn": 71.9973831176758,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 65.9979858398438,
+          "available_kn": 71.9973831176758,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 66.0220108032227,
+          "available_kn": 71.9974212646484,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 66.0220108032227,
+          "available_kn": 71.9974212646484,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 13.48000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314300.643455635,
+      "matched_flight_ut": 314300.643455635,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 67.1283645629883,
+          "available_kn": 71.9992218017578,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 67.1283645629883,
+          "available_kn": 71.9992218017578,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 67.1283645629883,
+          "available_kn": 71.9992218017578,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 67.1283645629883,
+          "available_kn": 71.9992218017578,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 14.54000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314301.683455636,
+      "matched_flight_ut": 314301.683455636,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "engine_spooling",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.0457763671875,
+          "available_kn": 72.0002975463867,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.0457763671875,
+          "available_kn": 72.0002975463867,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.0616073608398,
+          "available_kn": 72.0003051757813,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.0616073608398,
+          "available_kn": 72.0003051757813,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 15.04000001,
+      "source_event": "takeoff_spool_state",
+      "event_ut": 314302.203455636,
+      "matched_flight_ut": 314301.683455636,
+      "match_offset_seconds": -0.5199999999604188,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.4372711181641,
+          "available_kn": 72.0004501342773,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.4372711181641,
+          "available_kn": 72.0004501342773,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.4372711181641,
+          "available_kn": 72.0004501342773,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.4372711181641,
+          "available_kn": 72.0004501342773,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 15.56000001,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314302.723455637,
+      "matched_flight_ut": 314302.723455637,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.7899627685547,
+          "available_kn": 72.0005264282227,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.7899627685547,
+          "available_kn": 72.0005264282227,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.7899627685547,
+          "available_kn": 72.0005264282227,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 68.7899627685547,
+          "available_kn": 72.0005264282227,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 16.62000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314303.763455638,
+      "matched_flight_ut": 314303.763455638,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 69.3940124511719,
+          "available_kn": 72.0005493164063,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 69.3940124511719,
+          "available_kn": 72.0005493164063,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 69.4044342041016,
+          "available_kn": 72.0005493164063,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 69.4044342041016,
+          "available_kn": 72.0005493164063,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 17.64000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314304.803455639,
+      "matched_flight_ut": 314304.803455639,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 69.8843231201172,
+          "available_kn": 72.0004806518555,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 69.8843231201172,
+          "available_kn": 72.0004806518555,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 69.8843231201172,
+          "available_kn": 72.0004806518555,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 69.8843231201172,
+          "available_kn": 72.0004806518555,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 18.70000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314305.84345564,
+      "matched_flight_ut": 314305.84345564,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.2823257446289,
+          "available_kn": 72.000358581543,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.2823257446289,
+          "available_kn": 72.000358581543,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.2823257446289,
+          "available_kn": 72.000358581543,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.2823257446289,
+          "available_kn": 72.000358581543,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 19.72000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314306.883455641,
+      "matched_flight_ut": 314306.883455641,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.6053771972656,
+          "available_kn": 72.0002059936523,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.6053771972656,
+          "available_kn": 72.0002059936523,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.6053771972656,
+          "available_kn": 72.0002059936523,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.6053771972656,
+          "available_kn": 72.0002059936523,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 20.78000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314307.923455641,
+      "matched_flight_ut": 314307.923455641,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.8676147460938,
+          "available_kn": 72.0000152587891,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.8676147460938,
+          "available_kn": 72.0000152587891,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.8676147460938,
+          "available_kn": 72.0000152587891,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 70.8676147460938,
+          "available_kn": 72.0000152587891,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 21.80000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314308.963455642,
+      "matched_flight_ut": 314308.963455642,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.0804290771484,
+          "available_kn": 71.9998092651367,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.0804290771484,
+          "available_kn": 71.9998092651367,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.0804290771484,
+          "available_kn": 71.9998092651367,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.0804290771484,
+          "available_kn": 71.9998092651367,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 22.86000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314310.003455643,
+      "matched_flight_ut": 314310.003455643,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.2531585693359,
+          "available_kn": 71.9995574951172,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.2531585693359,
+          "available_kn": 71.9995574951172,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.2531585693359,
+          "available_kn": 71.9995574951172,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.2531585693359,
+          "available_kn": 71.9995574951172,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 23.88000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314311.043455644,
+      "matched_flight_ut": 314311.043455644,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.3933258056641,
+          "available_kn": 71.9992980957031,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.3933258056641,
+          "available_kn": 71.9992980957031,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.3933258056641,
+          "available_kn": 71.9992980957031,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.3933258056641,
+          "available_kn": 71.9992980957031,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 24.94000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314312.083455645,
+      "matched_flight_ut": 314312.083455645,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.5070571899414,
+          "available_kn": 71.9990310668945,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.5070571899414,
+          "available_kn": 71.9990310668945,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.5070571899414,
+          "available_kn": 71.9990310668945,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.5070571899414,
+          "available_kn": 71.9990310668945,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 25.96000002,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314313.123455646,
+      "matched_flight_ut": 314313.123455646,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.5993423461914,
+          "available_kn": 71.9987564086914,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.5993423461914,
+          "available_kn": 71.9987564086914,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.5993423461914,
+          "available_kn": 71.9987564086914,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.5993423461914,
+          "available_kn": 71.9987564086914,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 27.02000003,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314314.163455647,
+      "matched_flight_ut": 314314.163455647,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.6742095947266,
+          "available_kn": 71.9984741210938,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.6742095947266,
+          "available_kn": 71.9984741210938,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.6742095947266,
+          "available_kn": 71.9984741210938,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.6742095947266,
+          "available_kn": 71.9984741210938,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 28.04000003,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314315.203455648,
+      "matched_flight_ut": 314315.203455648,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.7349090576172,
+          "available_kn": 71.9981842041016,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.7349090576172,
+          "available_kn": 71.9981842041016,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.7349090576172,
+          "available_kn": 71.9981842041016,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.7349090576172,
+          "available_kn": 71.9981842041016,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 29.10000003,
+      "source_event": "takeoff_spool_sample",
+      "event_ut": 314316.243455649,
+      "matched_flight_ut": 314316.243455649,
+      "match_offset_seconds": 0.0,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "waiting",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.7841491699219,
+          "available_kn": 71.9978790283203,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.7841491699219,
+          "available_kn": 71.9978790283203,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.7841491699219,
+          "available_kn": 71.9978790283203,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.7841491699219,
+          "available_kn": 71.9978790283203,
+          "thrust_limit": 100.0
+        }
+      }
+    },
+    {
+      "elapsed_seconds": 30.02000003,
+      "source_event": "takeoff_spool_state",
+      "event_ut": 314317.16345565,
+      "matched_flight_ut": 314316.243455649,
+      "match_offset_seconds": -0.9200000009732321,
+      "raw_mainthrottle_from_original_spool_log": 0.0,
+      "original_status": "timeout",
+      "original_reason": "waiting_full_throttle",
+      "flight_throttle_command": 1.0,
+      "flight_throttle_actual": 1.0,
+      "engines": {
+        "part_785945201": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.8205642700195,
+          "available_kn": 71.9976119995117,
+          "thrust_limit": 100.0
+        },
+        "part_3438324773": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.8205642700195,
+          "available_kn": 71.9976119995117,
+          "thrust_limit": 100.0
+        },
+        "part_514294465": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.8205642700195,
+          "available_kn": 71.9976119995117,
+          "thrust_limit": 100.0
+        },
+        "part_3623532608": {
+          "ignition": true,
+          "flameout": false,
+          "mode": "AirBreathing",
+          "thrust_kn": 71.8205642700195,
+          "available_kn": 71.9976119995117,
+          "thrust_limit": 100.0
+        }
+      }
+    }
+  ]
+}

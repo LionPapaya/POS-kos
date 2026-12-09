@@ -1,0 +1,34 @@
+schema,session,ut,mission_time,program,event,detail
+4,flight_45,12569.6310618892,5857.76667413865,vacuum_landing,flight_start,mode=medium|directory=/POS_logs/flight_45
+4,flight_45,12570.4510618892,5858.58667413867,vacuum_landing,vacuum_target,latitude=-0.05589|longitude=112.567954|altitude=1785.3|heading=90
+4,flight_45,12570.4910618892,5858.60667413867,vacuum_landing,pdi_phase,phase=vacuum_deorbit_plan|reason=solving deorbit and powered arrival
+4,flight_45,12659.4510618912,5947.58667414061,vacuum_landing,vacuum_target,latitude=-0.192153|longitude=-111.792053|altitude=2093.1|heading=90
+4,flight_45,12659.4910618912,5947.62667414061,vacuum_landing,pdi_plan_ready,ignition_ut=13628.1603369078|arrival_ut=13725.4505845844|clearance=470.425688048039|position_error=8.79820359084984|velocity_error=0.0335346016529755|ignition_attempts=2|candidate_limit=5
+4,flight_45,12659.5110618912,5947.64667414061,vacuum_landing,pdi_phase,phase=vacuum_node_review|reason=deorbit approval required
+4,flight_45,12659.5310618912,5947.64667414061,vacuum_landing,pdi_node_review,purpose=deorbit|ut=13181.3910618895|dv=6.3363538278709|periapsis=-410.505540933707|inclination=0.428747672825473
+4,flight_45,12659.5910618912,5947.72667414061,vacuum_landing,pdi_solution_state,state=True|True|converged
+4,flight_45,12659.6110618912,5947.74667414061,vacuum_landing,pdi_thrust_saturation,active=0|vertical_margin=0
+4,flight_45,12659.6110618912,5947.74667414061,vacuum_landing,pdi_flip_gate,ready=0|horizontal_speed=149.357147743682
+4,flight_45,12659.6710618912,5947.82667414062,vacuum_landing,step,value=vacuum_node_review
+4,flight_45,12659.6910618912,5947.82667414062,vacuum_landing,substep,value=deorbit approval required
+4,flight_45,12659.6910618912,5947.82667414062,vacuum_landing,dap_mode,value=auto
+4,flight_45,12659.7110618912,5947.84667414062,vacuum_landing,steering_mode,value=vector
+4,flight_45,12659.7310618912,5947.86667414062,vacuum_landing,gpws_state,value=inhibited|reason=vacuum_landing|clearance=999999|required=0
+4,flight_45,12666.1510618913,5954.28667414076,vacuum_landing,pdi_node_decision,purpose=deorbit|decision=execute
+4,flight_45,12666.1710618913,5954.30667414076,vacuum_landing,pdi_phase,phase=vacuum_node_coast|reason=deorbit
+4,flight_45,12666.2524681413,5954.38667414076,vacuum_landing,step,value=vacuum_node_coast
+4,flight_45,12666.2524681413,5954.38667414076,vacuum_landing,substep,value=deorbit
+4,flight_45,13180.0571327679,6468.19274501736,vacuum_landing,pdi_phase,phase=vacuum_node_burn|reason=deorbit
+4,flight_45,13180.0571327679,6468.19274501736,vacuum_landing,pdi_node_ignition,purpose=deorbit|dv=6.33642958584196|estimated_duration=2.71625668321131
+4,flight_45,13180.1571327679,6468.29274501736,vacuum_landing,step,value=vacuum_node_burn
+4,flight_45,13183.737132768,6471.87274501744,vacuum_landing,pdi_node_complete,purpose=deorbit|residual=0.256830140228323|duration=3.68000000008033
+4,flight_45,13209.8171327686,6497.95274501801,vacuum_landing,pdi_phase,phase=vacuum_coast|reason=coast to predicted PDI ignition
+4,flight_45,13210.1171327686,6498.25274501802,vacuum_landing,step,value=vacuum_coast
+4,flight_45,13210.1171327686,6498.25274501802,vacuum_landing,substep,value=coast to predicted PDI ignition
+4,flight_45,13628.2571327777,6916.39274502714,vacuum_landing,pdi_phase,phase=vacuum_pdi|reason=guided NERV powered descent
+4,flight_45,13628.2571327777,6916.39274502714,vacuum_landing,pdi_ignition,planned_ut=13628.1603369078|actual_ut=13628.1971327777
+4,flight_45,13631.3171327778,6919.43274502721,vacuum_landing,pdi_phase,phase=vacuum_emergency_brake|reason=stale_or_diverged_guidance
+4,flight_45,13631.3371327778,6919.47274502721,vacuum_landing,pdi_fallback,reason=stale_or_diverged_guidance|clearance=4166.95996027094|speed=149.236222490117
+4,flight_45,13631.4171327778,6919.55274502721,vacuum_landing,pdi_solution_state,state=False|False|stale_or_diverged_guidance
+4,flight_45,13631.4771327778,6919.61274502721,vacuum_landing,step,value=vacuum_emergency_brake
+4,flight_45,13631.4771327778,6919.61274502721,vacuum_landing,substep,value=stale_or_diverged_guidance

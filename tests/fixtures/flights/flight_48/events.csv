@@ -1,0 +1,29 @@
+schema,session,ut,mission_time,program,event,detail
+4,flight_48,14591.4398903431,7879.5755025926,vacuum_landing,flight_start,mode=medium|directory=/POS_logs/flight_48
+4,flight_48,14592.2398903432,7880.35550259261,vacuum_landing,vacuum_target,latitude=0|longitude=-159.633692|altitude=1369.2|heading=90
+4,flight_48,14592.2798903432,7880.41550259261,vacuum_landing,pdi_phase,phase=vacuum_deorbit_plan|reason=solving deorbit and powered arrival
+4,flight_48,14684.6998903452,7972.83550259463,vacuum_landing,vacuum_target,latitude=-0.000765|longitude=-33.012054|altitude=2140.2|heading=90
+4,flight_48,14684.7198903452,7972.85550259463,vacuum_landing,pdi_plan_ready,ignition_ut=15772.2309902224|arrival_ut=15861.8945327769|clearance=469.941578385049|position_error=10.6891123023517|velocity_error=0.0281115478663377|ignition_attempts=2|candidate_limit=5
+4,flight_48,14684.7398903452,7972.87550259463,vacuum_landing,pdi_phase,phase=vacuum_node_review|reason=deorbit approval required
+4,flight_48,14684.7598903452,7972.87550259463,vacuum_landing,pdi_node_review,purpose=deorbit|ut=15203.1798903434|dv=9.82560216989406|periapsis=-358.984743990841|inclination=0.00114050427511981
+4,flight_48,14684.8398903452,7972.97550259463,vacuum_landing,pdi_solution_state,state=True|True|converged
+4,flight_48,14684.8398903452,7972.97550259463,vacuum_landing,pdi_thrust_saturation,active=0|vertical_margin=0
+4,flight_48,14684.8598903452,7972.97550259463,vacuum_landing,pdi_flip_gate,ready=0|horizontal_speed=139.743345732497
+4,flight_48,14684.9198903452,7973.05550259464,vacuum_landing,step,value=vacuum_node_review
+4,flight_48,14684.9198903452,7973.05550259464,vacuum_landing,substep,value=deorbit approval required
+4,flight_48,14684.9398903452,7973.07550259464,vacuum_landing,dap_mode,value=auto
+4,flight_48,14684.9398903452,7973.07550259464,vacuum_landing,steering_mode,value=vector
+4,flight_48,14684.9598903452,7973.07550259464,vacuum_landing,gpws_state,value=inhibited|reason=vacuum_landing|clearance=999999|required=0
+4,flight_48,14687.4998903452,7975.63550259469,vacuum_landing,pdi_node_decision,purpose=deorbit|decision=execute
+4,flight_48,14687.5198903452,7975.65550259469,vacuum_landing,pdi_phase,phase=vacuum_node_coast|reason=deorbit
+4,flight_48,14687.7187087046,7975.71550259469,vacuum_landing,step,value=vacuum_node_coast
+4,flight_48,14687.7187087046,7975.71550259469,vacuum_landing,substep,value=deorbit
+4,flight_48,15201.2441903794,8489.37980262886,vacuum_landing,pdi_phase,phase=vacuum_node_burn|reason=deorbit
+4,flight_48,15201.2441903794,8489.37980262886,vacuum_landing,pdi_node_ignition,purpose=deorbit|dv=9.82571974206285|estimated_duration=4.02300149309925
+4,flight_48,15201.3441903794,8489.47980262887,vacuum_landing,step,value=vacuum_node_burn
+4,flight_48,15206.3441903795,8494.47980262898,vacuum_landing,pdi_node_complete,purpose=deorbit|residual=0.247451033329939|duration=5.10000000011132
+4,flight_48,15238.6441903802,8526.77980262968,vacuum_landing,pdi_phase,phase=vacuum_emergency_brake|reason=post_deorbit_solution_unavailable
+4,flight_48,15238.6641903802,8526.79980262968,vacuum_landing,pdi_fallback,reason=post_deorbit_solution_unavailable|clearance=16774.3550321363|speed=130.153999448973
+4,flight_48,15238.9041903802,8527.03980262969,vacuum_landing,pdi_solution_state,state=False|False|post_deorbit_solution_unavailable
+4,flight_48,15238.9641903802,8527.09980262969,vacuum_landing,step,value=vacuum_emergency_brake
+4,flight_48,15238.9641903802,8527.09980262969,vacuum_landing,substep,value=post_deorbit_solution_unavailable

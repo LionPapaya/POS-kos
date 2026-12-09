@@ -1,0 +1,86 @@
+{
+  "provenance": "Unmodified POS flight/event CSVs supplied by the repository owner.",
+  "flights": [
+    {
+      "directory": "entry_full",
+      "body": "Kerbin",
+      "mission": "entry_terminal_landing",
+      "expected_outcome": "success",
+      "required_event": "step",
+      "required_detail": "value=end"
+    },
+    {
+      "directory": "flight_28",
+      "body": "Kerbin",
+      "mission": "ascent_engine_out_atr_part_1",
+      "expected_outcome": "known_failure",
+      "required_event": "abort_detected",
+      "required_detail": "mode=atr"
+    },
+    {
+      "directory": "flight_29",
+      "body": "Kerbin",
+      "mission": "ascent_engine_out_atr_part_2",
+      "expected_outcome": "incomplete",
+      "required_event": "step",
+      "required_detail": "value=TEAM"
+    },
+    {
+      "directory": "flight_45",
+      "body": "Minmus",
+      "mission": "vacuum_landing",
+      "expected_outcome": "known_failure",
+      "required_event": "pdi_fallback",
+      "required_detail": "reason=stale_or_diverged_guidance"
+    },
+    {
+      "directory": "flight_48",
+      "body": "Minmus",
+      "mission": "vacuum_landing",
+      "expected_outcome": "known_failure",
+      "required_event": "pdi_fallback",
+      "required_detail": "reason=post_deorbit_solution_unavailable"
+    },
+    {
+      "directory": "flight_50",
+      "body": "Minmus",
+      "mission": "vacuum_landing",
+      "expected_outcome": "known_failure",
+      "required_event": "pdi_fallback",
+      "required_detail": "reason=post_deorbit_solution_unavailable"
+    },
+    {
+      "directory": "flight_51",
+      "body": "Minmus",
+      "mission": "vacuum_landing",
+      "expected_outcome": "known_failure",
+      "required_event": "pdi_fallback",
+      "required_detail": "reason=post_deorbit_solution_unavailable"
+    },
+    {
+      "directory": "flight_54",
+      "body": "Minmus",
+      "mission": "vacuum_landing",
+      "expected_outcome": "known_failure",
+      "required_event": "pdi_fallback",
+      "required_detail": "reason=stale_or_diverged_guidance"
+    },
+    {
+      "directory": "flight_56",
+      "body": "Minmus",
+      "mission": "vacuum_landing",
+      "expected_outcome": "known_failure",
+      "required_event": "pdi_fallback",
+      "required_detail": "reason=stale_or_diverged_guidance"
+    },
+    {
+      "directory": "flight_59",
+      "body": "Minmus",
+      "mission": "vacuum_landing",
+      "expected_outcome": "known_failure",
+      "required_event": "pdi_fallback",
+      "required_detail": "reason=stale_or_diverged_guidance",
+      "primary_reproduction_seed": true
+    }
+  ]
+}

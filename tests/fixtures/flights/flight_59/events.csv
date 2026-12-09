@@ -1,0 +1,38 @@
+schema,session,ut,mission_time,program,event,detail
+6,flight_59,6890.16438775444,178.300000003892,vacuum_landing,flight_start,mode=medium|body=Minmus|directory=/POS_logs/flight_59
+6,flight_59,6890.98438775446,179.100000003909,vacuum_landing,vacuum_target,latitude=0.000186|longitude=-82.849124|altitude=2868.7|heading=90
+6,flight_59,6891.02438775446,179.14000000391,vacuum_landing,pdi_phase,phase=vacuum_deorbit_plan|reason=solving deorbit and powered arrival
+6,flight_59,6983.58438775648,271.720000005931,vacuum_landing,vacuum_target,latitude=0.004215|longitude=44.159922|altitude=4394.6|heading=90
+6,flight_59,6983.60438775648,271.740000005932,vacuum_landing,pdi_plan_ready,ignition_ut=8072.6726991452|arrival_ut=8157.6575543469|clearance=474.848382056458|position_error=10.2407303554905|velocity_error=0.0286791222521135|ignition_attempts=2|candidate_limit=5
+6,flight_59,6983.64438775648,271.760000005932,vacuum_landing,pdi_phase,phase=vacuum_node_review|reason=deorbit approval required
+6,flight_59,6983.64438775648,271.760000005932,vacuum_landing,pdi_node_review,purpose=deorbit|ut=7501.9243877547|dv=8.41352031408879|periapsis=1894.98752948405|inclination=0.00653938793099614
+6,flight_59,6983.72438775649,271.860000005934,vacuum_landing,pdi_solution_state,state=True|True|converged
+6,flight_59,6983.72438775649,271.860000005934,vacuum_landing,pdi_thrust_saturation,active=0|vertical_margin=0
+6,flight_59,6983.74438775649,271.880000005935,vacuum_landing,pdi_flip_gate,ready=0|horizontal_speed=139.816400817281
+6,flight_59,6983.80438775649,271.940000005936,vacuum_landing,step,value=vacuum_node_review
+6,flight_59,6983.80438775649,271.940000005936,vacuum_landing,substep,value=deorbit approval required
+6,flight_59,6983.82438775649,271.960000005936,vacuum_landing,dap_mode,value=auto
+6,flight_59,6983.82438775649,271.960000005936,vacuum_landing,steering_mode,value=vector
+6,flight_59,6983.84438775649,271.980000005937,vacuum_landing,gpws_state,value=inhibited|reason=vacuum_landing|clearance=999999|required=0
+6,flight_59,6991.68438775666,279.820000006108,vacuum_landing,pdi_node_decision,purpose=deorbit|decision=execute
+6,flight_59,6991.70438775666,279.840000006108,vacuum_landing,pdi_phase,phase=vacuum_node_coast|reason=deorbit
+6,flight_59,6991.90259088166,279.90000000611,vacuum_landing,step,value=vacuum_node_coast
+6,flight_59,6991.90259088166,279.90000000611,vacuum_landing,substep,value=deorbit
+6,flight_59,7500.27231368159,788.407925931036,vacuum_landing,pdi_phase,phase=vacuum_node_burn|reason=deorbit
+6,flight_59,7500.27231368159,788.407925931036,vacuum_landing,pdi_node_ignition,purpose=deorbit|dv=8.33388430126039|estimated_duration=3.31907002384753
+6,flight_59,7500.37231368159,788.507925931038,vacuum_landing,step,value=vacuum_node_burn
+6,flight_59,7505.6723136817,793.807925931153,vacuum_landing,pdi_node_complete,purpose=deorbit|residual=0.283196564593208|target_residual=0.3|duration=5.40000000011787
+6,flight_59,7577.15231368326,865.287925932714,vacuum_landing,pdi_post_node_solution,valid=True|converged=False|reason=iteration_limit|iterations=80|position_error=670.451437348192|velocity_error=6.45321671237078E-06|budget=80
+6,flight_59,7577.15231368326,865.287925932714,vacuum_landing,pdi_post_node_rejected,reason=iteration_limit|position_error=670.451437348192|velocity_error=6.45321671237078E-06
+6,flight_59,7577.19231368327,865.327925932715,vacuum_landing,pdi_phase,phase=vacuum_coast|reason=coast to predicted PDI ignition
+6,flight_59,7577.49231368327,865.627925932721,vacuum_landing,step,value=vacuum_coast
+6,flight_59,7577.49231368327,865.627925932721,vacuum_landing,substep,value=coast to predicted PDI ignition
+6,flight_59,8072.81161056009,1360.94722280954,vacuum_landing,pdi_phase,phase=vacuum_pdi|reason=guided NERV powered descent
+6,flight_59,8072.83161056009,1360.96722280954,vacuum_landing,pdi_ignition,planned_ut=8072.6726991452|actual_ut=8072.77161056009
+6,flight_59,8077.19161056018,1365.32722280963,vacuum_landing,pdi_reconvergence_start,reason=command_validated|target=requested
+6,flight_59,8117.45161056106,1405.58722281051,vacuum_landing,pdi_reconvergence_failed,reason=command_validated|solver_reason=diverged
+6,flight_59,8117.45161056106,1405.58722281051,vacuum_landing,pdi_phase,phase=vacuum_emergency_brake|reason=stale_or_diverged_guidance
+6,flight_59,8117.47161056106,1405.60722281051,vacuum_landing,pdi_fallback,reason=stale_or_diverged_guidance|clearance=8510.40587129036|speed=144.165044817398
+6,flight_59,8117.55161056107,1405.68722281051,vacuum_landing,pdi_solution_state,state=False|False|stale_or_diverged_guidance
+6,flight_59,8117.61161056107,1405.74722281052,vacuum_landing,step,value=vacuum_emergency_brake
+6,flight_59,8117.63161056107,1405.76722281052,vacuum_landing,substep,value=stale_or_diverged_guidance

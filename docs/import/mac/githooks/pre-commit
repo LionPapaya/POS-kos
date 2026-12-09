@@ -1,0 +1,11 @@
+#!/bin/sh
+# Shared by every worktree (absolute core.hooksPath); tools live beside this hook.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+top=$(git rev-parse --show-toplevel)
+python3 "$here/tools/check-kos-bindings" --staged --ratchet --root "$top"
+# Flight scripts ship to players: no machine-specific absolute paths.
+if git grep --cached -n -I -E '/Users/[^/ ]+|/home/[a-z][^/ ]*/' -- Script readme.md >&2; then
+    echo "pre-commit: machine-specific path in staged flight files (above)" >&2
+    exit 1
+fi

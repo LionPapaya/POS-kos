@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Portable, standard-library-only gate for the entire KerboScript source set."""
+
+import argparse
+from collections import Counter
+import contextlib
+import io
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from tools.pos_sim.source_audit import audit_tree
+from tools.pos_sim.builtin_catalog import CATALOG_VERSION
+
+
+def report(root, body_names, baseline=None):
+    """Print findings; with a baseline, only errors absent from it fail the gate."""
+    paths, findings = audit_tree(root, body_names=body_names)
+    if not paths:
+        print("FAIL: no KerboScript files found", file=sys.stderr)
+        return 1, Counter()
+    keys = Counter()
+    for finding in findings:
+        relative = finding.path.relative_to(root)
+        print(f"{relative}:{finding.line}: {finding.severity}: {finding.message}")
+        if finding.severity == "error":
+            keys[(relative.as_posix(), finding.message)] += 1
+    errors = sum(keys.values())
+    warnings = sum(item.severity == "warning" for item in findings)
+    new = sum((keys - baseline).values()) if baseline is not None else errors
+    suffix = f" ({errors - new} pre-existing at HEAD, {new} new)" if baseline is not None else ""
+    print(f"{'FAIL' if new else 'PASS'}: {len(paths)} scripts, {errors} errors, "
+          f"{warnings} warnings; catalog {CATALOG_VERSION}{suffix}")
+    return int(bool(new)), keys
+
+
+def check(root, body_names):
+    return report(root, body_names)[0]
+
+
+def snapshot(root, prefix, directory):
+    """Write the Script/*.ks blobs of the index (prefix ':') or a tree ('HEAD:')."""
+    if prefix == ":":
+        listing = ["ls-files", "--cached", "-z"]
+    else:
+        listing = ["ls-tree", "-r", "--name-only", "-z", prefix.rstrip(":")]
+    paths = subprocess.check_output(["git", "-C", str(root), *listing]).split(b"\0")
+    for raw_path in paths:
+        if not raw_path:
+            continue
+        relative = Path(raw_path.decode("utf-8"))
+        if relative.parts[0] != "Script" or relative.suffix.lower() != ".ks":
+            continue
+        target = Path(directory) / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(subprocess.check_output(["git", "-C", str(root), "show", prefix + relative.as_posix()]))
+    return Path(directory)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--staged", action="store_true", help="check the exact Git index at commit time")
+    parser.add_argument("--ratchet", action="store_true",
+                        help="with --staged: fail only on errors not already present at HEAD")
+    parser.add_argument("--root", type=Path, default=ROOT, help="repository to check")
+    parser.add_argument("--body-name", action="append", default=[], help="additional installed-game body/binding name (repeatable)")
+    args = parser.parse_args()
+    root = args.root.resolve()
+    if not args.staged:
+        return check(root, args.body_name)
+    # Read blobs from the index: an unstaged repair must not hide staged errors.
+    baseline = None
+    has_head = subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", "HEAD"],
+                              capture_output=True).returncode == 0
+    if args.ratchet and has_head:
+        with tempfile.TemporaryDirectory(prefix="kos-bindings-head-") as directory:
+            tree = snapshot(root, "HEAD:", directory)
+            if any(tree.rglob("*")):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    baseline = report(tree, args.body_name)[1]
+    with tempfile.TemporaryDirectory(prefix="kos-bindings-index-") as directory:
+        return report(snapshot(root, ":", directory), args.body_name, baseline)[0]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

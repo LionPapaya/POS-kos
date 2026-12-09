@@ -1,0 +1,16 @@
+name: KerboScript built-in protection
+
+on: [push, pull_request]
+
+jobs:
+  bindings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Audit every KerboScript file
+        run: python3 tools/check-kos-bindings
+      - name: Audit regression tests
+        run: python3 -m unittest discover -s tests -p 'test_builtin*.py' -v

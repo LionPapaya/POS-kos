@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Cross-check the catalog against registrations in a pinned kOS source archive."""
+
+import argparse
+import io
+from pathlib import Path
+import re
+import sys
+import tarfile
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from tools.pos_sim.builtin_catalog import BUILTIN_FUNCTIONS, BUILTIN_BOUND_VARIABLES, SYSTEM_LOCKS
+
+UPSTREAM_REVISION = "8f281a459b6ea0ba917c91bbbc117e68bb948199"
+COMMENTS = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
+
+
+def registrations(archive):
+    functions, bindings, locks = set(), set(), set()
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as source:
+        # Read source as data; never extract or execute upstream files.
+        for member in source.getmembers():
+            if not member.isfile() or not member.name.endswith(".cs"):
+                continue
+            if not any(f"/src/{package}/" in member.name for package in ("kOS", "kOS.Safe")):
+                continue
+            code = source.extractfile(member).read().decode("utf-8-sig")
+            code = COMMENTS.sub(lambda match: match[0] if match[0].startswith('"') else " ", code)
+            for arguments in re.findall(r"\[(?:Function|FunctionAttribute)\((.*?)\)\]", code, re.DOTALL):
+                functions.update(re.findall(r'"([a-z_][a-z_0-9]*)"', arguments, re.IGNORECASE))
+            if "/src/kOS/Binding/" in member.name:
+                for arguments in re.findall(
+                    r'\.Add(?:Getter|Setter)\s*\(\s*("[^"\n]+"\s*,|new\s*(?:string)?\s*\[\s*\]\s*\{[^}]*\})',
+                    code, re.DOTALL,
+                ):
+                    bindings.update(re.findall(r'"([a-z_][a-z_0-9]*)"', arguments, re.IGNORECASE))
+            if member.name.endswith("/VesselTarget.cs"):
+                shortcut = re.search(r"ShortCuttableShipSuffixes\s*=\s*new\[\]\s*\{([^}]+)\}", code, re.DOTALL)
+                if shortcut:
+                    bindings.update(re.findall(r'"([^"]+)"', shortcut[1]))
+            if member.name.endswith("/Compilation/KS/UserFunction.cs"):
+                system_locks = re.search(r"systemLocks\s*=.*?\{([^}]+)\}", code, re.DOTALL)
+                if system_locks:
+                    locks.update(re.findall(r'"([^"]+)"', system_locks[1]))
+    return tuple({name.upper() for name in names} for names in (functions, bindings, locks))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path, help="local tar.gz of the pinned revision (otherwise download it)")
+    args = parser.parse_args()
+    if args.archive:
+        archive = args.archive.read_bytes()
+    else:
+        url = f"https://codeload.github.com/KSP-KOS/KOS/tar.gz/{UPSTREAM_REVISION}"
+        with urllib.request.urlopen(url, timeout=30) as response:
+            archive = response.read()
+    functions, bindings, locks = registrations(archive)
+    if len(functions) < 100 or len(bindings) < 90 or locks != SYSTEM_LOCKS:
+        print("FAIL: upstream registration extraction changed; review the source parser", file=sys.stderr)
+        return 1
+    missing = (functions - BUILTIN_FUNCTIONS) | (bindings - BUILTIN_BOUND_VARIABLES)
+    if missing:
+        print("FAIL: missing upstream names: " + ", ".join(sorted(missing)))
+        return 1
+    print(f"PASS: {len(functions)} function registrations, {len(bindings)} static bindings/aliases, "
+          f"{len(locks)} locks checked against {UPSTREAM_REVISION}")
+    print("Parser RUNPATH names, generated action groups and game-specific body names are maintained separately.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

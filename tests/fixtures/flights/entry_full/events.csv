@@ -1,0 +1,185 @@
+schema,session,ut,mission_time,program,event,detail
+1,flight_8,17887153.6139643,1538.54034295678,reentry,flight_start,mode=medium|directory=/POS_logs/flight_8
+1,flight_8,17887153.7959644,1538.72234298661,reentry,runway_selected,location=KSC|runway=09|heading=90.39|altitude=72
+1,flight_8,17887153.7999644,1538.72434298694,reentry,entry_target,latitude=-0.513346|longitude=-84.592396|altitude=25072
+1,flight_8,17887158.7434943,1543.65187291801,reentry,entry_solver,converged=True|iterations=1|reason=Converged|bank=34.973
+1,flight_8,17887161.7834942,1546.69187285006,reentry,step,value=reentry_low
+1,flight_8,17887161.7834942,1546.69187285006,reentry,substep,value=deorbit_manuver
+1,flight_8,17887161.7834942,1546.69187285006,reentry,dap_mode,value=auto
+1,flight_8,17887161.7834942,1546.69187285006,reentry,steering_mode,value=aoa
+1,flight_8,17887643.6234835,2028.5318620801,reentry,dap_mode,value=CSS
+1,flight_8,17887745.6434812,2130.53185980022,reentry,dap_mode,value=auto
+1,flight_8,17887861.3420238,2246.22957229987,reentry,step,value=TEAM
+1,flight_8,17887864.4420237,2249.35040231049,reentry,runway_selected,location=KSC|runway=27|heading=270.39|altitude=72
+1,flight_8,17887931.9111091,2316.75948776305,reentry,terminal_phase,from=reposition|to=base
+1,flight_8,17888251.4421031,2636.29048172757,reentry,terminal_phase,from=base|to=final
+1,flight_8,17888265.1052278,2649.97360644862,reentry,steering_mode,value=aerostr
+1,flight_8,17888358.9720422,2743.88042081147,reentry,status,message=Brakes ON; above target touchdown speed|altitude=144.1|airspeed=134.3|pitch=-0.71|throttle=0
+1,flight_8,17888359.0520422,2743.96042080969,reentry,step,value=landing
+1,flight_8,17888359.0920422,2744.00042080879,reentry,status,message=Brakes ON; above target touchdown speed|altitude=141.5|airspeed=134.2|pitch=-0.71|throttle=0
+1,flight_8,17888359.1920422,2744.080420807,reentry,status,message=Brakes ON; above target touchdown speed|altitude=139.5|airspeed=134.2|pitch=-0.66|throttle=0
+1,flight_8,17888359.2920422,2744.20042080432,reentry,status,message=Brakes ON; above target touchdown speed|altitude=137.4|airspeed=134.1|pitch=-0.51|throttle=0
+1,flight_8,17888359.3920422,2744.28042080253,reentry,status,message=Brakes ON; above target touchdown speed|altitude=135.4|airspeed=134|pitch=-0.2|throttle=0
+1,flight_8,17888359.4920422,2744.40042079985,reentry,status,message=Brakes ON; above target touchdown speed|altitude=133.5|airspeed=133.9|pitch=0.28|throttle=0
+1,flight_8,17888359.5920422,2744.48042079806,reentry,status,message=Brakes ON; above target touchdown speed|altitude=131.5|airspeed=133.8|pitch=0.92|throttle=0
+1,flight_8,17888359.6920422,2744.60042079538,reentry,status,message=Brakes ON; above target touchdown speed|altitude=129.7|airspeed=133.6|pitch=1.7|throttle=0
+1,flight_8,17888359.7920422,2744.68042079359,reentry,status,message=Brakes ON; above target touchdown speed|altitude=127.8|airspeed=133.5|pitch=2.59|throttle=0
+1,flight_8,17888359.9120422,2744.80042079091,reentry,status,message=Brakes ON; above target touchdown speed|altitude=125.7|airspeed=133.3|pitch=3.72|throttle=0
+1,flight_8,17888360.0120422,2744.92042078823,reentry,status,message=Brakes ON; above target touchdown speed|altitude=124|airspeed=133.1|pitch=4.66|throttle=0
+1,flight_8,17888360.1120422,2745.00042078644,reentry,status,message=Brakes ON; above target touchdown speed|altitude=122.4|airspeed=132.9|pitch=5.54|throttle=0
+1,flight_8,17888360.2120422,2745.12042078376,reentry,status,message=Brakes ON; above target touchdown speed|altitude=120.8|airspeed=132.6|pitch=6.33|throttle=0
+1,flight_8,17888360.3120422,2745.20042078197,reentry,status,message=Brakes ON; above target touchdown speed|altitude=119.2|airspeed=132.4|pitch=7.01|throttle=0
+1,flight_8,17888360.4120422,2745.32042077929,reentry,status,message=Brakes ON; above target touchdown speed|altitude=117.8|airspeed=132.1|pitch=7.56|throttle=0
+1,flight_8,17888360.5120422,2745.4004207775,reentry,status,message=Brakes ON; above target touchdown speed|altitude=116.3|airspeed=131.8|pitch=7.98|throttle=0
+1,flight_8,17888360.6120422,2745.52042077482,reentry,status,message=Brakes ON; above target touchdown speed|altitude=115|airspeed=131.5|pitch=8.28|throttle=0
+1,flight_8,17888360.7120422,2745.62042077258,reentry,status,message=Brakes ON; above target touchdown speed|altitude=113.7|airspeed=131.2|pitch=8.45|throttle=0
+1,flight_8,17888360.8120422,2745.70042077079,reentry,status,message=Brakes ON; above target touchdown speed|altitude=112.4|airspeed=130.8|pitch=8.5|throttle=0
+1,flight_8,17888360.9320422,2745.82042076811,reentry,status,message=Brakes ON; above target touchdown speed|altitude=111|airspeed=130.4|pitch=8.35|throttle=0
+1,flight_8,17888361.0320421,2745.94042076543,reentry,status,message=Brakes ON; above target touchdown speed|altitude=109.8|airspeed=130.1|pitch=8|throttle=0
+1,flight_8,17888361.1320421,2746.02042076364,reentry,status,message=Brakes ON; above target touchdown speed|altitude=108.6|airspeed=129.8|pitch=7.42|throttle=0
+1,flight_8,17888361.2320421,2746.14042076096,reentry,status,message=Brakes ON; above target touchdown speed|altitude=107.5|airspeed=129.5|pitch=6.68|throttle=0
+1,flight_8,17888361.3320421,2746.22042075917,reentry,status,message=Brakes ON; above target touchdown speed|altitude=106.4|airspeed=129.2|pitch=5.84|throttle=0
+1,flight_8,17888361.4320421,2746.34042075649,reentry,status,message=Brakes ON; above target touchdown speed|altitude=105.3|airspeed=129|pitch=4.94|throttle=0
+1,flight_8,17888361.5320421,2746.4204207547,reentry,status,message=Brakes ON; above target touchdown speed|altitude=104.2|airspeed=128.7|pitch=4.05|throttle=0
+1,flight_8,17888361.6320421,2746.54042075202,reentry,status,message=Brakes ON; above target touchdown speed|altitude=103.1|airspeed=128.5|pitch=3.21|throttle=0
+1,flight_8,17888361.7320421,2746.62042075023,reentry,status,message=Brakes ON; above target touchdown speed|altitude=102|airspeed=128.2|pitch=2.46|throttle=0
+1,flight_8,17888361.8320421,2746.74042074755,reentry,status,message=Brakes ON; above target touchdown speed|altitude=100.9|airspeed=128|pitch=1.85|throttle=0
+1,flight_8,17888361.9520421,2746.86042074487,reentry,status,message=Brakes ON; above target touchdown speed|altitude=99.6|airspeed=127.7|pitch=1.33|throttle=0
+1,flight_8,17888362.0520421,2746.96042074263,reentry,status,message=Brakes ON; above target touchdown speed|altitude=98.6|airspeed=127.4|pitch=1.1|throttle=0
+1,flight_8,17888362.1520421,2747.04042074084,reentry,status,message=Brakes ON; above target touchdown speed|altitude=97.5|airspeed=127.2|pitch=1.07|throttle=0
+1,flight_8,17888362.2520421,2747.16042073816,reentry,status,message=Brakes ON; above target touchdown speed|altitude=96.4|airspeed=126.9|pitch=1.22|throttle=0
+1,flight_8,17888362.3520421,2747.24042073637,reentry,status,message=Brakes ON; above target touchdown speed|altitude=95.3|airspeed=126.7|pitch=1.55|throttle=0
+1,flight_8,17888362.4520421,2747.36042073369,reentry,status,message=Brakes ON; above target touchdown speed|altitude=94.3|airspeed=126.4|pitch=2.03|throttle=0
+1,flight_8,17888362.5520421,2747.4404207319,reentry,status,message=Brakes ON; above target touchdown speed|altitude=93.2|airspeed=126.2|pitch=2.64|throttle=0
+1,flight_8,17888362.6520421,2747.56042072922,reentry,status,message=Brakes ON; above target touchdown speed|altitude=92.2|airspeed=125.9|pitch=3.34|throttle=0
+1,flight_8,17888362.7520421,2747.64042072743,reentry,status,message=Brakes ON; above target touchdown speed|altitude=91.2|airspeed=125.6|pitch=4.1|throttle=0
+1,flight_8,17888362.8520421,2747.76042072475,reentry,status,message=Brakes ON; above target touchdown speed|altitude=90.2|airspeed=125.4|pitch=4.88|throttle=0
+1,flight_8,17888362.9720421,2747.88042072207,reentry,status,message=Brakes ON; above target touchdown speed|altitude=89|airspeed=125|pitch=5.82|throttle=0
+1,flight_8,17888363.0720421,2747.98042071983,reentry,status,message=Brakes ON; above target touchdown speed|altitude=88|airspeed=124.7|pitch=6.56|throttle=0
+1,flight_8,17888363.1720421,2748.06042071804,reentry,status,message=Brakes ON; above target touchdown speed|altitude=87.1|airspeed=124.3|pitch=7.24|throttle=0
+1,flight_8,17888363.2720421,2748.18042071536,reentry,status,message=Brakes ON; above target touchdown speed|altitude=86.1|airspeed=124|pitch=7.84|throttle=0
+1,flight_8,17888363.3720421,2748.26042071357,reentry,status,message=Brakes ON; above target touchdown speed|altitude=85.2|airspeed=123.6|pitch=8.34|throttle=0
+1,flight_8,17888363.4720421,2748.38042071089,reentry,status,message=Brakes ON; above target touchdown speed|altitude=84.4|airspeed=123.2|pitch=8.74|throttle=0
+1,flight_8,17888363.5720421,2748.4604207091,reentry,status,message=Brakes ON; above target touchdown speed|altitude=83.5|airspeed=122.9|pitch=9.04|throttle=0
+1,flight_8,17888363.6720421,2748.58042070642,reentry,status,message=Brakes ON; above target touchdown speed|altitude=82.7|airspeed=122.5|pitch=9.23|throttle=0
+1,flight_8,17888363.7720421,2748.66042070463,reentry,status,message=Brakes ON; above target touchdown speed|altitude=81.9|airspeed=122.1|pitch=9.32|throttle=0
+1,flight_8,17888363.8720421,2748.78042070195,reentry,status,message=Brakes ON; above target touchdown speed|altitude=81.1|airspeed=121.8|pitch=9.32|throttle=0
+1,flight_8,17888363.9920421,2748.90042069927,reentry,status,message=Brakes ON; above target touchdown speed|altitude=80.3|airspeed=121.3|pitch=9.22|throttle=0
+1,flight_8,17888364.0920421,2748.98042069748,reentry,status,message=Brakes ON; above target touchdown speed|altitude=79.5|airspeed=121|pitch=9.08|throttle=0
+1,flight_8,17888364.1920421,2749.1004206948,reentry,status,message=Brakes ON; above target touchdown speed|altitude=78.8|airspeed=120.6|pitch=8.89|throttle=0
+1,flight_8,17888364.2920421,2749.18042069301,reentry,status,message=Brakes ON; above target touchdown speed|altitude=78.2|airspeed=120.3|pitch=8.67|throttle=0
+1,flight_8,17888364.3920421,2749.30042069033,reentry,status,message=Wheel brakes ON|altitude=77.5|airspeed=119.9|pitch=8.44|throttle=0
+1,flight_8,17888364.4920421,2749.40042068809,reentry,status,message=Wheel brakes ON|altitude=76.9|airspeed=119.6|pitch=8.22|throttle=0
+1,flight_8,17888364.5920421,2749.4804206863,reentry,status,message=Wheel brakes ON|altitude=76.2|airspeed=119.3|pitch=8.01|throttle=0
+1,flight_8,17888364.6920421,2749.60042068362,reentry,status,message=Wheel brakes ON|altitude=75.6|airspeed=118.9|pitch=7.83|throttle=0
+1,flight_8,17888364.7920421,2749.68042068183,reentry,status,message=Wheel brakes ON|altitude=75|airspeed=118.6|pitch=7.69|throttle=0
+1,flight_8,17888364.8920421,2749.80042067915,reentry,status,message=Wheel brakes ON|altitude=74.5|airspeed=118.3|pitch=7.58|throttle=0
+1,flight_8,17888365.0120421,2749.92042067647,reentry,status,message=Wheel brakes ON|altitude=73.8|airspeed=118|pitch=7.46|throttle=0
+1,flight_8,17888365.1120421,2750.00042067468,reentry,status,message=Wheel brakes ON|altitude=73.2|airspeed=117.7|pitch=7.29|throttle=0
+1,flight_8,17888365.2120421,2750.120420672,reentry,status,message=Wheel brakes ON|altitude=72.9|airspeed=116.3|pitch=6.34|throttle=0
+1,flight_8,17888365.3120421,2750.20042067021,reentry,status,message=Wheel brakes ON|altitude=72.7|airspeed=115|pitch=4.84|throttle=0
+1,flight_8,17888365.4120421,2750.30042066798,reentry,status,message=Wheel brakes ON|altitude=72.4|airspeed=114.6|pitch=3.45|throttle=0.808
+1,flight_8,17888365.512042,2750.42042066529,reentry,status,message=Wheel brakes ON|altitude=72.2|airspeed=114.4|pitch=2.37|throttle=0.806
+1,flight_8,17888365.612042,2750.50042066351,reentry,status,message=Wheel brakes ON|altitude=71.9|airspeed=114.1|pitch=1.58|throttle=0.815
+1,flight_8,17888365.712042,2750.62042066082,reentry,status,message=Wheel brakes ON|altitude=71.6|airspeed=113.5|pitch=0.91|throttle=0
+1,flight_8,17888365.812042,2750.70042065904,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=110.3|pitch=0.01|throttle=0
+1,flight_8,17888365.912042,2750.82042065635,reentry,status,message=Wheel brakes ON|altitude=71.1|airspeed=106.5|pitch=-1.38|throttle=0
+1,flight_8,17888366.032042,2750.94042065367,reentry,status,message=Wheel brakes ON|altitude=70.9|airspeed=103.9|pitch=-2.4|throttle=0
+1,flight_8,17888366.132042,2751.02042065188,reentry,status,message=Wheel brakes ON|altitude=71.1|airspeed=103.2|pitch=-1.48|throttle=0
+1,flight_8,17888366.232042,2751.12042064965,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=102.6|pitch=-0.01|throttle=0
+1,flight_8,17888366.332042,2751.24042064697,reentry,status,message=Wheel brakes ON|altitude=71.5|airspeed=100.9|pitch=0.62|throttle=0
+1,flight_8,17888366.432042,2751.32042064518,reentry,status,message=Wheel brakes ON|altitude=71.4|airspeed=98.4|pitch=0.18|throttle=0
+1,flight_8,17888366.532042,2751.4404206425,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=96.8|pitch=-0.47|throttle=0
+1,flight_8,17888366.632042,2751.52042064071,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=96.2|pitch=-0.12|throttle=0
+1,flight_8,17888366.732042,2751.64042063802,reentry,status,message=Wheel brakes ON|altitude=71.5|airspeed=95.7|pitch=0.9|throttle=0
+1,flight_8,17888366.832042,2751.72042063624,reentry,status,message=Wheel brakes ON|altitude=71.6|airspeed=94.6|pitch=1.3|throttle=0
+1,flight_8,17888366.932042,2751.84042063355,reentry,status,message=Wheel brakes ON|altitude=71.5|airspeed=92.5|pitch=0.74|throttle=0
+1,flight_8,17888367.052042,2751.96042063087,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=90.7|pitch=-0.3|throttle=0
+1,flight_8,17888367.152042,2752.04042062908,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=90|pitch=-0.28|throttle=0
+1,flight_8,17888367.252042,2752.1604206264,reentry,status,message=Wheel brakes ON|altitude=71.4|airspeed=89.5|pitch=0.59|throttle=0
+1,flight_8,17888367.352042,2752.24042062461,reentry,status,message=Wheel brakes ON|altitude=71.5|airspeed=88.4|pitch=1.12|throttle=0
+1,flight_8,17888367.452042,2752.36042062193,reentry,status,message=Wheel brakes ON|altitude=71.4|airspeed=86.6|pitch=0.81|throttle=0
+1,flight_8,17888367.552042,2752.4604206197,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=85|pitch=0.05|throttle=0
+1,flight_8,17888367.652042,2752.54042061791,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=84|pitch=-0.33|throttle=0
+1,flight_8,17888367.752042,2752.66042061523,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=83.3|pitch=0.1|throttle=0
+1,flight_8,17888367.852042,2752.76042061299,reentry,status,message=Wheel brakes ON|altitude=71.4|airspeed=82.6|pitch=0.76|throttle=0
+1,flight_8,17888367.952042,2752.8404206112,reentry,status,message=Wheel brakes ON|altitude=71.4|airspeed=81.2|pitch=0.87|throttle=0
+1,flight_8,17888368.072042,2752.96042060852,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=79.2|pitch=0.29|throttle=0
+1,flight_8,17888368.172042,2753.08042060584,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=78|pitch=-0.19|throttle=0
+1,flight_8,17888368.272042,2753.16042060405,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=77.3|pitch=-0.13|throttle=0
+1,flight_8,17888368.372042,2753.26042060182,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=76.6|pitch=0.4|throttle=0
+1,flight_8,17888368.472042,2753.38042059913,reentry,status,message=Wheel brakes ON|altitude=71.4|airspeed=75.5|pitch=0.75|throttle=0
+1,flight_8,17888368.572042,2753.46042059734,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=74|pitch=0.58|throttle=0
+1,flight_8,17888368.672042,2753.58042059466,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=72.6|pitch=0.13|throttle=0
+1,flight_8,17888368.772042,2753.66042059287,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=71.5|pitch=-0.16|throttle=0
+1,flight_8,17888368.872042,2753.76042059064,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=70.7|pitch=0.01|throttle=0
+1,flight_8,17888368.972042,2753.88042058796,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=69.8|pitch=0.4|throttle=0
+1,flight_8,17888369.092042,2754.00042058527,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=68.5|pitch=0.55|throttle=0
+1,flight_8,17888369.192042,2754.08042058349,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=67.1|pitch=0.31|throttle=0
+1,flight_8,17888369.292042,2754.2004205808,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=65.9|pitch=0|throttle=0
+1,flight_8,17888369.392042,2754.28042057902,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=64.9|pitch=-0.09|throttle=0
+1,flight_8,17888369.492042,2754.40042057633,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=64.1|pitch=0.12|throttle=0
+1,flight_8,17888369.592042,2754.48042057455,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=63.1|pitch=0.37|throttle=0
+1,flight_8,17888369.692042,2754.60042057186,reentry,status,message=Wheel brakes ON|altitude=71.3|airspeed=61.9|pitch=0.41|throttle=0
+1,flight_8,17888369.792042,2754.68042057008,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=60.7|pitch=0.23|throttle=0
+1,flight_8,17888369.892042,2754.80042056739,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=59.5|pitch=0.02|throttle=0
+1,flight_8,17888369.9920419,2754.88042056561,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=58.6|pitch=-0.04|throttle=0
+1,flight_8,17888370.1120419,2755.00042056292,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=57.5|pitch=0.12|throttle=0
+1,flight_8,17888370.2120419,2755.12042056024,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=56.5|pitch=0.27|throttle=0
+1,flight_8,17888370.3120419,2755.20042055845,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=55.4|pitch=0.28|throttle=0
+1,flight_8,17888370.4120419,2755.32042055577,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=54.2|pitch=0.17|throttle=0
+1,flight_8,17888370.5120419,2755.40042055398,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=53.1|pitch=0.05|throttle=0
+1,flight_8,17888370.6120419,2755.5204205513,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=52.1|pitch=0.01|throttle=0
+1,flight_8,17888370.7120419,2755.60042054951,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=51.2|pitch=0.07|throttle=0
+1,flight_8,17888370.8120419,2755.72042054683,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=50.2|pitch=0.16|throttle=0
+1,flight_8,17888370.9120419,2755.80042054504,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=49.1|pitch=0.21|throttle=0
+1,flight_8,17888371.0120419,2755.92042054236,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=47.9|pitch=0.19|throttle=0
+1,flight_8,17888371.1320419,2756.04042053968,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=46.3|pitch=0.09|throttle=0
+1,flight_8,17888371.2320419,2756.12042053789,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=45.6|pitch=0.11|throttle=0
+1,flight_8,17888371.3320419,2756.24042053521,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=44.8|pitch=0.27|throttle=0
+1,flight_8,17888371.4320419,2756.32042053342,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=43.6|pitch=0.33|throttle=0
+1,flight_8,17888371.5320419,2756.44042053074,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=42.3|pitch=0.2|throttle=0
+1,flight_8,17888371.6320419,2756.52042052895,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=41.1|pitch=0.01|throttle=0
+1,flight_8,17888371.7320419,2756.64042052627,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=40.1|pitch=-0.08|throttle=0
+1,flight_8,17888371.8320419,2756.72042052448,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=39.2|pitch=0.02|throttle=0
+1,flight_8,17888371.9320419,2756.8404205218,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=38.2|pitch=0.2|throttle=0
+1,flight_8,17888372.0320419,2756.92042052001,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=37.1|pitch=0.3|throttle=0
+1,flight_8,17888372.1520419,2757.04042051733,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=35.6|pitch=0.21|throttle=0
+1,flight_8,17888372.2520419,2757.16042051464,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=34.4|pitch=0.04|throttle=0
+1,flight_8,17888372.3520419,2757.24042051286,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=33.4|pitch=-0.07|throttle=0
+1,flight_8,17888372.4520419,2757.36042051017,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=32.4|pitch=-0.05|throttle=0
+1,flight_8,17888372.5520419,2757.44042050838,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=31.4|pitch=0.07|throttle=0
+1,flight_8,17888372.6520419,2757.5604205057,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=30.4|pitch=0.17|throttle=0
+1,flight_8,17888372.7520419,2757.64042050391,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=29.2|pitch=0.19|throttle=0
+1,flight_8,17888372.8520419,2757.76042050123,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=28|pitch=0.13|throttle=0
+1,flight_8,17888372.9520419,2757.84042049944,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=26.9|pitch=0.05|throttle=0
+1,flight_8,17888373.0520419,2757.96042049676,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=25.8|pitch=0.02|throttle=0
+1,flight_8,17888373.1720419,2758.08042049408,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=24.6|pitch=0.05|throttle=0
+1,flight_8,17888373.2720419,2758.16042049229,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=23.5|pitch=0.11|throttle=0
+1,flight_8,17888373.3720419,2758.28042048961,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=22.4|pitch=0.14|throttle=0
+1,flight_8,17888373.4720419,2758.36042048782,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=21.2|pitch=0.13|throttle=0
+1,flight_8,17888373.5720419,2758.48042048514,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=20.1|pitch=0.1|throttle=0
+1,flight_8,17888373.6720419,2758.56042048335,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=19|pitch=0.07|throttle=0
+1,flight_8,17888373.7720419,2758.68042048067,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=17.9|pitch=0.07|throttle=0
+1,flight_8,17888373.8720419,2758.76042047888,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=16.8|pitch=0.09|throttle=0
+1,flight_8,17888373.9720419,2758.8804204762,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=15.7|pitch=0.11|throttle=0
+1,flight_8,17888374.0720419,2758.96042047441,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=14.6|pitch=0.12|throttle=0
+1,flight_8,17888374.1920419,2759.08042047173,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=13.2|pitch=0.12|throttle=0
+1,flight_8,17888374.2920419,2759.20042046905,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=12.1|pitch=0.1|throttle=0
+1,flight_8,17888374.3920419,2759.28042046726,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=11|pitch=0.1|throttle=0
+1,flight_8,17888374.4920418,2759.40042046458,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=9.9|pitch=0.1|throttle=0
+1,flight_8,17888374.5920418,2759.48042046279,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=8.8|pitch=0.11|throttle=0
+1,flight_8,17888374.6920418,2759.58042046055,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=7.7|pitch=0.11|throttle=0
+1,flight_8,17888374.7920418,2759.70042045787,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=6.6|pitch=0.12|throttle=0
+1,flight_8,17888374.8920418,2759.78042045608,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=5.4|pitch=0.11|throttle=0
+1,flight_8,17888374.9920418,2759.9004204534,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=4.1|pitch=0.09|throttle=0
+1,flight_8,17888374.9920418,2759.9004204534,reentry,status,message=Landing completed|altitude=71.2|airspeed=4.1|pitch=0.09|throttle=0
+1,flight_8,17888375.0920418,2759.98042045161,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=2.8|pitch=0.03|throttle=0
+1,flight_8,17888375.0920418,2759.98042045161,reentry,status,message=Landing completed|altitude=71.2|airspeed=2.8|pitch=0.03|throttle=0
+1,flight_8,17888375.2120418,2760.10042044893,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=1.5|pitch=0.01|throttle=0
+1,flight_8,17888375.2120418,2760.10042044893,reentry,status,message=Landing completed|altitude=71.2|airspeed=1.5|pitch=0.01|throttle=0
+1,flight_8,17888375.3120418,2760.22042044625,reentry,status,message=Wheel brakes ON|altitude=71.2|airspeed=0.8|pitch=0.18|throttle=0
+1,flight_8,17888375.3120418,2760.22042044625,reentry,status,message=Landing completed|altitude=71.2|airspeed=0.8|pitch=0.18|throttle=0
+1,flight_8,17888375.3120418,2760.22042044625,reentry,status,message=Landing completed; switching to end phase|altitude=71.2|airspeed=0.8|pitch=0.18|throttle=0
+1,flight_8,17888375.3320418,2760.22042044625,reentry,status,message=Script ended; system reset|altitude=71.2|airspeed=0.7|pitch=0.24|throttle=0
+1,flight_8,17888375.3920418,2760.30042044446,reentry,step,value=end

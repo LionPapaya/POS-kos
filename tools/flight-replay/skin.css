@@ -1,0 +1,12 @@
+/* D1 skin shared by the three interpretations: navy panels, ice accent, ember for heat */
+:root{--ink:#090e1b;--panel:#0e1527;--panel2:#121b31;--line:#1f2b46;--txt:#d6e2f5;--dim:#7083a6;--ice:#8fd3ff;--ember:#ff8a3d;
+ --disp:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+ font-family:"IBM Plex Sans",-apple-system,system-ui,sans-serif;background:var(--ink);color:var(--txt)}
+body{background:var(--ink)}
+h1,h2,.eyebrow{font-family:var(--disp)}
+.metric .value,#hud,#time,.chart-tip,#sample-info{font-family:var(--mono)}
+#play{background:var(--ice)!important;color:#04101c!important;border-color:var(--ice)!important}
+.brand-icon{background:var(--ice)!important;color:#04101c!important}
+#source-controls{display:none}body.logs #source-controls{display:flex}
+.tag{display:inline-flex;gap:8px;align-items:center;padding:4px 12px;border:1px solid var(--ice);color:var(--ice);border-radius:99px;font:600 11px var(--disp);letter-spacing:.14em;text-transform:uppercase}
+.ember{color:var(--ember)}

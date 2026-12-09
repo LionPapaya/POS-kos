@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Run POS offline checks and emit an optional machine-readable report."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.pos_sim.logs import load_fixture_flights
+from tools.pos_sim.scenarios import minmus_pos5, nominal_mun_pdi, reproduce_logged_pdi
+from tools.pos_sim.gui_tester import main as gui_main
+from tools.pos_sim.source_audit import audit_tree
+
+
+FIXTURES = ROOT / "tests" / "fixtures" / "flights"
+
+
+def audit_report():
+    paths, findings = audit_tree(ROOT)
+    entries = [{
+        "severity": finding.severity,
+        "path": str(finding.path.relative_to(ROOT)),
+        "line": finding.line,
+        "message": finding.message,
+    } for finding in findings]
+    return {
+        "passed": not any(item["severity"] == "error" for item in entries),
+        "files": len(paths),
+        "errors": sum(item["severity"] == "error" for item in entries),
+        "warnings": sum(item["severity"] == "warning" for item in entries),
+        "findings": entries,
+    }
+
+
+def log_report():
+    flights = []
+    passed = True
+    primary_trace = None
+    for item, trace in load_fixture_flights(FIXTURES):
+        errors = trace.validate()
+        events = trace.events_named(item["required_event"])
+        contract = bool(events) and any(
+            item["required_detail"] in event.get("detail", "") for event in events
+        )
+        if item.get("primary_reproduction_seed"):
+            primary_trace = trace
+        passed = passed and not errors and contract
+        flights.append({
+            "directory": item["directory"],
+            "session": trace.session,
+            "schema": trace.schema,
+            "body": trace.body_name,
+            "mission": item["mission"],
+            "expected_outcome": item["expected_outcome"],
+            "samples": len(trace.rows),
+            "events": len(trace.events),
+            "contract_matched": contract,
+            "validation_errors": errors,
+        })
+    reproduction = reproduce_logged_pdi(primary_trace, ipu=2000) if primary_trace else None
+    return {"passed": passed, "flights": flights, "flight_59_reproduction": reproduction}
+
+
+def pdi_report():
+    result = nominal_mun_pdi(ipu=2000, dt=0.02)
+    return {"passed": result.passed, "scenario": result.to_dict()}
+
+
+def pos5_report(trace_path=None, events_path=None):
+    return minmus_pos5(trace_path=trace_path, events_path=events_path)
+
+
+def test_report():
+    suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"))
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return {
+        "passed": result.wasSuccessful(),
+        "tests_run": result.testsRun,
+        "failures": len(result.failures),
+        "errors": len(result.errors),
+        "skipped": len(result.skipped),
+    }
+
+
+def print_human(report):
+    for name, section in report.items():
+        state = "PASS" if section.get("passed") else "FAIL"
+        if name == "audit":
+            print(f"{state} audit: {section['files']} .ks files, {section['errors']} errors, {section['warnings']} warnings")
+            for finding in section["findings"]:
+                print(f"  {finding['severity']}: {finding['path']}:{finding['line']}: {finding['message']}")
+        elif name == "logs":
+            print(f"{state} logs: {len(section['flights'])} historical flights")
+            for flight in section["flights"]:
+                print(f"  {flight['directory']}: {flight['expected_outcome']}, {flight['samples']} samples, schema {flight['schema']}")
+        elif name == "pdi":
+            scenario = section["scenario"]
+            print(f"{state} PDI: position {scenario['position_error_m']:.1f} m, velocity {scenario['velocity_error_m_s']:.2f} m/s, "
+                  f"{scenario['guidance_opcodes']} approximate opcodes / {scenario['guidance_physics_ticks']} ticks")
+        elif name == "pos5":
+            print(
+                f"{state} POS5: execution_complete={section['execution_complete']}, "
+                f"landing_success={section['landing_success']}, reason={section['reason']}, "
+                f"{len(section['loaded_sources'])} real sources, "
+                f"{section['autoapproved_nodes']} autoapproved node(s)"
+            )
+        elif name == "tests":
+            print(f"{state} tests: {section['tests_run']} run, {section['failures']} failures, {section['errors']} errors")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="POS pre-KSP simulation and regression runner")
+    parser.add_argument("command", choices=("all", "audit", "gui", "logs", "pdi", "pos5", "tests"), nargs="?", default="all")
+    parser.add_argument("--smoke", action="store_true", help="build each POS GUI then exit (gui only)")
+    parser.add_argument("--port", type=int, default=8765, help="GUI workbench port (gui only)")
+    parser.add_argument("--no-browser", action="store_true", help="do not open a browser (gui only)")
+    parser.add_argument("--json", metavar="PATH", help="write the complete JSON report; use - for stdout")
+    parser.add_argument("--trace", metavar="PATH", help="write full POS5 flight samples (pos5 only)")
+    parser.add_argument("--events", metavar="PATH", help="write full POS5 state-transition events (pos5 only)")
+    args = parser.parse_args()
+
+    if args.command == "gui":
+        if args.json or args.trace or args.events:
+            parser.error("--json, --trace, and --events are not valid with gui")
+        return gui_main((["--smoke"] if args.smoke else []) + (["--no-browser"] if args.no_browser else []) + (["--port", str(args.port)] if args.port != 8765 else []))
+
+    if args.command != "pos5" and (args.trace or args.events):
+        parser.error("--trace and --events are only valid with the pos5 command")
+
+    selected = ("audit", "logs", "pdi", "tests") if args.command == "all" else (args.command,)
+    functions = {
+        "audit": audit_report,
+        "logs": log_report,
+        "pdi": pdi_report,
+        "pos5": lambda: pos5_report(args.trace, args.events),
+        "tests": test_report,
+    }
+    report = {name: functions[name]() for name in selected}
+    passed = all(section.get("passed", False) for section in report.values())
+
+    if args.json != "-":
+        print_human(report)
+    if args.json:
+        serialized = json.dumps({"passed": passed, "reports": report}, indent=2, sort_keys=True) + "\n"
+        if args.json == "-":
+            print(serialized, end="")
+        else:
+            output = Path(args.json)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(serialized, encoding="utf-8")
+            print(f"Wrote {output}")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,7 @@
+schema,session,ut,mission_time,program,event,detail
+1,flight_29,6855.58438775369,143.700000003137,reentry,flight_start,mode=high|directory=/POS_logs/flight_29
+1,flight_29,6856.38438775371,144.500000003154,reentry,runway_selected,location=Island|runway=09|heading=89.04|altitude=136
+1,flight_29,6858.58438775375,146.700000003202,reentry,step,value=TEAM
+1,flight_29,6858.60438775375,146.740000003203,reentry,substep,value=deorbit_manuver
+1,flight_29,6858.60438775375,146.740000003203,reentry,dap_mode,value=auto
+1,flight_29,6858.62438775375,146.740000003203,reentry,steering_mode,value=aoa
