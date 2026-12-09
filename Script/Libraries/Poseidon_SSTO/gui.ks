@@ -673,8 +673,15 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
     }
     if wait_for_confirm and landing_uses_duna_profile() {
         local auto_site_button is ok_box:addbutton("Auto site").
+        // The button only requests a search. A toggle let an early click
+        // cancel the automatic search before its first pass, leaving the
+        // craft without a target or fallback until it hit the ground.
         set auto_site_button:onclick to {
-            if not confirm_in { set auto_site_requested to not auto_site_requested. }
+            if not confirm_in {
+                flight_log_event("duna_auto_site","result=requested|source=button|pending="+auto_site_requested+
+                    "|attempted="+auto_site_attempted+"|agl="+round(alt:radar)).
+                set auto_site_requested to true.
+            }
         }.
     }
 
