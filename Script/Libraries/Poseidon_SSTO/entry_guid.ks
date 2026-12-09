@@ -1074,8 +1074,12 @@ function reentry_basic_update {
         // well below the generic 1500 m/s ceiling for a TEAM handoff.
         if reentry_in_duna_interface_descent() {
             local pad_range is calcdistance_m(ship:geoposition,runway_start).
-            local coast_seconds is max(20,(pad_range - 30000) / max(1,ship:groundspeed)).
-            local sink_target is max(65,min(125,(ship:altitude - runway_altitude - 5000) / coast_seconds)).
+            // Descend into denser air sooner: the trim-limited glide sheds
+            // about 3 m/s^2, and aiming 5 km above the runway 30 km out left
+            // flight 638 (and its replay) at 320 m/s only after the pad.
+            // Replayed, this aim point cut the overshoot from 27 to 8 km.
+            local coast_seconds is max(20,(pad_range - 60000) / max(1,ship:groundspeed)).
+            local sink_target is max(65,min(125,(ship:altitude - runway_altitude - 3500) / coast_seconds)).
             local entry_aoa is AVES["EGAOA"](ship:altitude).
             local pad_heading_error is normalized_heading_error(heading_to_target(runway_start),compass_for_prograde()).
             set dap["aoa"]["target_aoa"] to max(0,entry_aoa - 0.22 * max(0,ship:verticalspeed + sink_target)).
