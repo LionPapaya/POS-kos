@@ -81,7 +81,9 @@ def main():
         sys.exit(f"Not a KSP script folder: {destination}")
 
     changes = []
-    for name in release_files("HEAD"):
+    tests = subprocess.run(["git", "ls-files", "Script/Tests"], cwd=ROOT,
+                           capture_output=True, text=True).stdout.splitlines()
+    for name in release_files("HEAD") + tests:
         if not name.startswith("Script/"):
             continue
         data = (ROOT / name).read_bytes()

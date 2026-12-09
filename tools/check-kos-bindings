@@ -26,7 +26,7 @@ def report(root, body_names, baseline=None):
     keys = Counter()
     for finding in findings:
         relative = finding.path.relative_to(root)
-        print(f"{relative}:{finding.line}: {finding.severity}: {finding.message}")
+        print(f"{relative.as_posix()}:{finding.line}: {finding.severity}: {finding.message}")
         if finding.severity == "error":
             keys[(relative.as_posix(), finding.message)] += 1
     errors = sum(keys.values())

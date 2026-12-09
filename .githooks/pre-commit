@@ -1,9 +1,11 @@
 #!/bin/sh
-# Shared by every worktree (absolute core.hooksPath); tools live beside this hook.
+# Reject new kOS binding errors and machine-specific paths in flight files.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 top=$(git rev-parse --show-toplevel)
-python3 "$here/tools/check-kos-bindings" --staged --ratchet --root "$top"
+# On Windows plain python3 is the Store stub, so prefer the py launcher.
+if command -v py >/dev/null 2>&1; then python="py -3"; else python="python3"; fi
+$python "$here/tools/check-kos-bindings" --staged --ratchet --root "$top"
 # Flight scripts ship to players: no machine-specific absolute paths.
 if git grep --cached -n -I -E '/Users/[^/ ]+|/home/[a-z][^/ ]*/' -- Script readme.md >&2; then
     echo "pre-commit: machine-specific path in staged flight files (above)" >&2

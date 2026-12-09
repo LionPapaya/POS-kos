@@ -1,15 +1,28 @@
 #!/bin/sh
-# Block pushing development files to the public repository.
-# Enable once per clone with: git config core.hooksPath .githooks
-case "$2" in
-    *[/:]LionPapaya/POS-kos|*[/:]LionPapaya/POS-kos.git) ;;
-    *) exit 0 ;;
-esac
+# Refuse pushes that would leak private files to the public repo, or that add
+# the simulator (its own repo) to any history.
+set -eu
+remote="$1"
+url="${2:-}"
+zero=0000000000000000000000000000000000000000
+public=
+case "$url" in *[/:]LionPapaya/POS-kos|*[/:]LionPapaya/POS-kos.git) public=1 ;; esac
+status=0
 while read -r local_ref local_sha remote_ref remote_sha; do
-    case "$local_sha" in *[!0]*) ;; *) continue ;; esac  # branch deletion
-    if [ -n "$(git ls-tree --name-only "$local_sha" -- AGENTS.md tools/release.py)" ]; then
-        echo "Blocked: $local_ref holds private files. Publish with tools/release.py." >&2
-        exit 1
+    [ "$local_sha" = "$zero" ] && continue
+    if [ -n "$public" ] && [ -n "$(git ls-tree --name-only "$local_sha" -- AGENTS.md tools/release.py)" ]; then
+        echo "pre-push: $local_ref holds private files. Publish with tools/release.py." >&2
+        status=1
+    fi
+    if [ "$remote_sha" = "$zero" ]; then
+        commits=$(git rev-list "$local_sha" --not --remotes="$remote" -- Simulator)
+    else
+        commits=$(git rev-list "$remote_sha..$local_sha" -- Simulator)
+    fi
+    if [ -n "$commits" ]; then
+        echo "pre-push: refusing to push $local_ref -> $remote_ref on $remote:" >&2
+        echo "  commits touch the local-only Simulator/; commit them in its own repo." >&2
+        status=1
     fi
 done
-exit 0
+exit $status

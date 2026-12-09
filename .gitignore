@@ -9,3 +9,12 @@ __pycache__/
 /Script/log.txt
 /Microsoft/
 extracted_replay_logs_*/
+
+# The simulator is its own repository, cloned into this folder.
+/Simulator/
+# Large or generated tool data.
+/code-atlas/dist/
+/tools/flight-replay/assets/
+/tools/flight-replay/blender/
+/tools/flight-replay/site-deploy/
+*.sqlite3
