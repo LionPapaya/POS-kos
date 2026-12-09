@@ -702,8 +702,18 @@ function atm_duna_update {
         if runway_passed { set prep_reason to "runway_passed_aero_braking". }
         atm_duna_set_phase("pitch_prep", prep_reason).
     }
-    if atm_land["phase"] = "pitch_prep" and defer_braking {
+    // The 24 degree pitch-prep attitude itself makes the craft level off or
+    // climb briefly. Treating that climb as excess energy bounced the phase
+    // back to glide, then into a fresh prep window, delaying the brake commit
+    // (simulated Lowlands runs). Only excess ground speed ends the prep.
+    if atm_land["phase"] = "pitch_prep" and not automatic_pad and horizontal_speed > 320 and
+        clearance > hard_floor {
         atm_duna_set_phase("glide", "pitch_prep_energy_high").
+    }
+    if atm_land["phase"] = "pitch_prep" and vertical_speed > 0 and not atm_land:haskey("prep_climb_logged") {
+        atm_land:add("prep_climb_logged", true).
+        flight_log_event("duna_pitch_prep_climb", "agl=" + round(clearance,1) + "|gs=" + round(horizontal_speed,1) +
+            "|vs=" + round(vertical_speed,1) + "|pad_along_m=" + round(pad_along) + "|aoa=" + round(vang(ship:facing:vector,ship:velocity:surface),1)).
     }
     if atm_land["phase"] = "pitch_prep" and clearance > gate and
         horizontal_speed > 180 and time:seconds < atm_land["pitch_prep_until"] {
