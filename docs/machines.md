@@ -14,7 +14,7 @@ cp local.example.json local.json      # then set this machine's KSP path
 
 | | GamingPC (Windows) | MacBook |
 | --- | --- | --- |
-| This repo | `C:\Users\Leon\POS-kos-dev` | `~/Documents/GitHub/POS-kos-dev` |
+| This repo | `C:\Users\Leon\POS-kos-dev` | `~/Developer/POS-kos-dev` (outside iCloud) |
 | Python | `py -3` (plain `python` is the Store stub) | `python3` (3.9) |
 | KSP | `C:\Users\Leon\Documents\stock_` | Steam installation |
 | GitHub CLI | not installed | `gh`, signed in |
