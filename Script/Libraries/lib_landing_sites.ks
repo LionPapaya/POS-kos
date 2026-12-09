@@ -768,8 +768,71 @@ function landing_duna_pad_good {
     return not strip["wet"] and strip["slope"] <= 5 and strip["roughness"] <= 1.5.
 }
 
+// Seconds the craft needs to pitch from glide onto a braking attitude. Flight
+// 581 needed about 18 s at 430 m/s, and the old 9 s allowance committed late.
+function landing_duna_turn_seconds {
+    return 18.
+}
+
+function landing_duna_thrust_accel {
+    local pressure is max(0.000001, ship:body:atm:altitudepressure(ship:altitude)).
+    local engines is landing_rocket_budget(pressure).
+    return (engines["nerv"] + engines["rocket"]) / max(1, ship:mass).
+}
+
+// Height the craft needs to turn and arrest its sink and horizontal speed.
+// The flight controller and the pad search share this so they cannot disagree.
+function landing_duna_brake_gate {
+    parameter horizontal_speed, sink_speed, gravity, thrust_accel.
+    local attitude_seconds is landing_duna_turn_seconds().
+    local sink_after_turn is sink_speed + gravity * attitude_seconds.
+    local turn_height is 0.5 * (sink_speed + sink_after_turn) * attitude_seconds.
+    local vertical_accel is max(0.5, 0.55 * thrust_accel - gravity).
+    local horizontal_seconds is horizontal_speed / max(1, 0.70 * thrust_accel).
+    local brake_height is max(sink_after_turn^2 / (2 * vertical_accel),
+        sink_after_turn * horizontal_seconds).
+    return max(1600, turn_height + brake_height + 150).
+}
+
+// Ground covered from commit until horizontal speed is gone. Flight 582 needed
+// 19.6 km against a 19.0 km prediction, so this is a usable model.
+function landing_duna_stop_distance {
+    parameter horizontal_speed, thrust_accel.
+    return horizontal_speed * landing_duna_turn_seconds() + horizontal_speed^2 / (2 * max(1, 0.50 * thrust_accel)).
+}
+
+// Where the braking burn will start, and so where a pad has to be. The commit
+// is by height above the ground, so walk the terrain ahead along the glide and
+// find where that height falls to the gate. A pad placed from the impact point
+// is then already behind the craft at the commit. The target is 0.9 x the stop
+// distance from here: the glide closes range before the commit, and the braking
+// controller waits until the pad is in reach. (KSP radar altitude is not used: it
+// reads plain altitude above about 14 km, so this uses terrain height.)
+function landing_duna_plan_range {
+    parameter inbound_heading.
+    local speed is ship:groundspeed.
+    if speed < 50 { return lex("valid", false). }
+    // Sink grew from 153 to 176 m/s over the flight 582 glide.
+    local sink_estimate is max(60, -ship:verticalspeed) * 1.08.
+    local gravity is body_local_gravity(ship:altitude).
+    local thrust_accel is landing_duna_thrust_accel().
+    local gate is landing_duna_brake_gate(speed, sink_estimate, gravity, thrust_accel).
+    local stop_m is landing_duna_stop_distance(speed, thrust_accel).
+    local commit_m is -1.
+    local range_m is 1000.
+    until commit_m > 0 or range_m > 90000 {
+        local glide_altitude is ship:altitude - sink_estimate * range_m / speed.
+        local ground is get_geoposition_along_heading(ship:geoposition, inbound_heading, range_m).
+        if glide_altitude - ground:terrainheight <= gate { set commit_m to range_m. }
+        set range_m to range_m + 1000.
+    }
+    if commit_m < 0 { return lex("valid", false). }
+    return lex("valid", true, "commit_m", commit_m, "stop_m", stop_m, "gate_m", gate,
+        "target_m", 0.9 * stop_m).
+}
+
 function landing_duna_survey_impact {
-    parameter footprint, inbound_heading, clearance, keep_searching, expanded is false.
+    parameter footprint, inbound_heading, clearance, keep_searching, expanded is false, target_m is -1.
     local along_limit is min(6000, max(600, clearance * 0.3)).
     local cross_limit is min(3000, max(350, clearance * 0.13)).
     if expanded {
@@ -785,14 +848,26 @@ function landing_duna_survey_impact {
         if candidate["cross"] < 0 { set cross_heading to inbound_heading - 90. }
         local pad_point is get_geoposition_along_heading(footprint, along_heading, abs(candidate["along"])).
         set pad_point to get_geoposition_along_heading(pad_point, cross_heading, abs(candidate["cross"])).
+        local craft_range is calcdistance_m(ship:geoposition, pad_point).
         local strip is landing_measure_duna_pad(pad_point,inbound_heading).
         set best["surveyed"] to best["surveyed"] + 1.
         if landing_duna_pad_good(strip) {
             local footprint_miss is sqrt(candidate["along"]^2 + candidate["cross"]^2).
-            local score is landing_strip_score(strip) + 0.004 * footprint_miss.
+            // The slope and roughness limits already screen for a viable pad.
+            // Penalize powered diversion strongly within that set.
+            local score is landing_strip_score(strip) + 0.08 * footprint_miss.
+            if target_m > 0 {
+                // Rank by distance from the planned range. A pad nearer than
+                // the planned range cannot be stopped on and overshoots, which
+                // is far worse than stopping short and translating, so it
+                // costs three times as much.
+                local range_error is craft_range - target_m.
+                if range_error < 0 { set score to landing_strip_score(strip) - 0.3 * range_error. }
+                else { set score to landing_strip_score(strip) + 0.1 * range_error. }
+            }
             if score < best["score"] {
                 set best to lex("valid",true,"surveyed",best["surveyed"],"score",score,
-                    "strip",strip,"footprint_miss",footprint_miss).
+                    "strip",strip,"footprint_miss",footprint_miss,"craft_range",craft_range).
             }
         }
         wait 0.

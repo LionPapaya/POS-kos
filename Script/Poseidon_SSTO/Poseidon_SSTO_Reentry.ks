@@ -141,6 +141,12 @@ if not(force_tgt["force"]){
 }ELSE{
     setup_reentry_script(force_tgt["Location"],force_tgt["Runway"],reentry_preserve_propulsion).
 }
+if not confirm_in {
+    set running to false.
+    set recovery_result to lex("complete",true,"success",false,"reason","return_setup_cancelled").
+    flight_log_event("return_setup_cancelled","reason=unconfirmed_target").
+    clearGuis().
+} else {
 //}
 // Discard plans retained by a previous run; every entry starts from live state.
 if defined entry_traj { unset entry_traj. }
@@ -190,6 +196,7 @@ global entry_team_closest_distance is 999999999.
 global entry_team_gate_since is -1.
 global entry_solver_next_retry_time is -1.
 global entry_basic_next_update is -1.
+global entry_duna_interface_active is false.
 global entry_turnside is "".
 global entry_last_turnside_log is "".
 global val_tgt is false.
@@ -425,7 +432,14 @@ until running = false{
                 }
             }
         }
-        if ship:altitude < gate_ref or basice_reentry_guidance or
+        if reentry_in_duna_interface_descent() and not entry_duna_interface_active {
+            set entry_duna_interface_active to true.
+            set entry_basic_next_update to -1.
+            flight_log_event("duna_interface_capture","altitude="+round(ship:altitude,1)+
+                "|vertical_speed="+round(ship:verticalspeed,1)+"|airspeed="+round(ship:airspeed,1)+
+                "|basic_guidance="+basice_reentry_guidance).
+        }
+        if entry_duna_interface_active or ship:altitude < gate_ref or basice_reentry_guidance or
            (not(defined entry_traj) and ship:altitude < gate_high) {
             set Lastest_status to "reentering".
             set dap["str_mode"] to "aoa".   
@@ -435,7 +449,7 @@ until running = false{
             
             // Retry and basic-control clocks are independent. Failed candidates
             // are reconsidered after alternatives, never latched as valid targets.
-            if basice_reentry_guidance or not(defined entry_traj) {
+            if entry_duna_interface_active or basice_reentry_guidance or not(defined entry_traj) {
                 reentry_recovery_update().
             }else{
                 local reference_segment is find_entry_reference_segment(entry_traj["converged_sim"]["controll_inputs"],ship:geoposition,entry_reference_time).
@@ -670,7 +684,7 @@ until running = false{
                 Team_interface["target_altitude"],ship:airspeed,ship:verticalspeed,
                 team_gate_elapsed,handoff_config
             ).
-            if team_handoff_reason <> ""{
+            if team_handoff_reason <> "" and (not entry_duna_interface_active or ship:verticalspeed <= 0) {
                 set team_handoff_start_aoa to dap["aoa"]["smooth_target_aoa"].
                 set team_handoff_start_bank to dap["aoa"]["smooth_target_bank"].
                 set team_handoff_transition_start to time:seconds.
@@ -1163,6 +1177,7 @@ until running = false{
         }
     }
     if step = "end" {
+        atm_duna_restore_roll_control().
         if not recovery_result["complete"] {
             set recovery_result to lex("complete",true,"success",false,"reason","recovery_ended_before_landing").
         }
@@ -1213,5 +1228,6 @@ until running = false{
     }
     flight_log_tick("reentry",step,substep).
     wait 0.
+}
 }
 }

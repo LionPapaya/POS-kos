@@ -635,13 +635,21 @@ function flight_log_entry_recovery_columns {
 
 function flight_log_entry_recovery {
     parameter recovery_phase_name, solve_duration.
+    parameter target_sink_speed is 0, pad_range is 0.
     if POS_LOG_LEVEL < 1 { return. }
-    if recovery_phase_name = "basic_update" or recovery_phase_name = "below_interface_hold" { set POS_LOG_ENTRY_BASIC_UT to time:seconds. }
+    if recovery_phase_name = "basic_update" or recovery_phase_name = "below_interface_hold" or
+        recovery_phase_name = "duna_interface_descent" { set POS_LOG_ENTRY_BASIC_UT to time:seconds. }
     if recovery_phase_name = "solver_complete" { set POS_LOG_ENTRY_SOLVER_DURATION to solve_duration. }
+    local descent_detail is "".
+    if recovery_phase_name = "duna_interface_descent" {
+        if POS_LOG_LEVEL < 3 { return. }
+        set descent_detail to "|target_vs="+round(target_sink_speed,1)+"|vs="+round(ship:verticalspeed,1)+
+            "|altitude="+round(ship:altitude,1)+"|pad_range="+round(pad_range,1)+"|airspeed="+round(ship:airspeed,1).
+    }
     flight_log_event("entry_recovery_update","phase="+recovery_phase_name+
         "|runway="+Location+"_"+runway_nr+"|duration="+round(solve_duration,2)+"|solver_duration="+round(solve_duration,2)+
         "|aoa="+round(dap["aoa"]["target_aoa"],2)+
-        "|bank="+round(dap["aoa"]["target_bank"],2)).
+        "|bank="+round(dap["aoa"]["target_bank"],2)+descent_detail).
 }
 
 function flight_log_set_runway {
@@ -710,6 +718,10 @@ function flight_log_entry_solver_result {
     local detail is "converged=" + result["converged"] + "|iterations=" + result["iterations"] + "|reason=" + result["error"]["str"] + "|simstate_integrator=velocity_cached|rodrigues=quaternion|geoframe=local|gravity=direct|aerosampler=shared_quaternion|heading_sampler=load_only".
     if result["converged"] { set detail to detail + "|bank=" + round(result["bank"],3). }
     if result["error"]:haskey("min_bank") { set detail to detail + "|min_bank=" + round(result["error"]["min_bank"],3). }
+    if result:haskey("best_endpoint_miss") {
+        set detail to detail + "|best_endpoint_miss_m=" + round(result["best_endpoint_miss"],1) +
+            "|best_endpoint_bank=" + round(result["best_endpoint_bank"],2).
+    }
     flight_log_event("entry_solver",detail).
 }
 
@@ -1038,15 +1050,44 @@ function flight_log_duna_rcs_policy {
 
 function flight_log_duna_sample {
     parameter state, clearance, pad_range, brake_gate, target_vs, alignment_error, thrust_fraction.
+    parameter facing_up is -1, target_aoa is -1, pad_along is 0, pad_cross is 0, pitch_up_command is -1.
+    parameter target_groundspeed is -1, tilt_limit is -1.
     if POS_LOG_LEVEL < 2 or time:seconds < state["log_next_ut"] { return. }
     set state["log_next_ut"] to time:seconds + 1.
+    local nerv_thrust is 0.
+    local rapier_thrust is 0.
+    if POS_LOG_LEVEL >= 3 {
+        for item in state["engines"] {
+            if item["rapier"] { set rapier_thrust to rapier_thrust + item["engine"]:thrust. }
+            else { set nerv_thrust to nerv_thrust + item["engine"]:thrust. }
+        }
+    }
+    local engine_detail is "".
+    if POS_LOG_LEVEL >= 3 {
+        set engine_detail to "|nerv_actual_kn=" + round(nerv_thrust,1) + "|rapier_actual_kn=" + round(rapier_thrust,1) +
+            "|facing_up=" + round(facing_up,3) + "|target_aoa=" + round(target_aoa,1).
+        if state["phase"] = "glide" or state["phase"] = "pitch_prep" {
+            set engine_detail to engine_detail + "|pad_along_m=" + round(pad_along,1) + "|pad_cross_m=" + round(pad_cross,1) +
+                "|target_bank=" + round(dap["aoa"]["target_bank"],1).
+        }
+        if pitch_up_command >= 0 {
+            set engine_detail to engine_detail + "|pitch_up_command=" + round(pitch_up_command,1) + "|actual_pitch=" + round(pitch_for(),1).
+        }
+        if tilt_limit >= 0 {
+            set engine_detail to engine_detail + "|target_groundspeed=" + round(target_groundspeed,1) +
+                "|groundspeed=" + round(ship:groundspeed,1) + "|tilt_limit=" + round(tilt_limit,1) +
+                "|steering_roll_error=" + round(steeringmanager:rollerror,1).
+        }
+    }
     flight_log_event("duna_landing_sample", "phase=" + state["phase"] +
         "|clearance=" + round(clearance,1) + "|pad_range=" + round(pad_range,1) +
-        "|brake_gate=" + round(brake_gate,1) + "|target_vs=" + round(target_vs,1) +
+        "|brake_gate=" + round(brake_gate,1) + "|stop_range_m=" + round(state["stop_range"],1) +
+        "|radar_agl=" + round(alt:radar,1) + "|actual_vs=" + round(ship:verticalspeed,1) +
+        "|target_vs=" + round(target_vs,1) + "|rapier_assist=" + state["rapier_braking"] +
         "|alignment=" + round(alignment_error,1) + "|thrust_fraction=" + round(thrust_fraction,3) +
         "|force_kn=" + round(state["force_applied"],1) + "|available_kn=" + round(state["thrust_available"],1) +
         "|actual_kn=" + round(ship:thrust,1) + "|rcs_error=" + round(state["rcs_error"],1) +
-        "|rcs=" + rcs + "|mono=" + round(vessel_monopropellant_amount(),2)).
+        "|rcs=" + rcs + "|mono=" + round(vessel_monopropellant_amount(),2) + engine_detail).
 }
 
 function flight_log_tick {

@@ -278,6 +278,8 @@ function setup_reentry_script{
         set Reentry_mode to "Auto".
         set confirm_in to true.
     }
+    // The display can close before it assigns a mode or target.
+    if not confirm_in { return. }
    if Reentry_mode = "Man" or Reentry_mode = "Auto" or Reentry_mode = "Ex"{
     local a is Location+"_runway".
     local b is Location+"_runway_"+runway_nr+"_start".
@@ -655,10 +657,19 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
     }
     set ok_button:onclick to confirm_inputs@.
 
-    local auto_site_requested is false.
+    // A Duna craft already in the atmosphere searches for a pad at once. It
+    // does not wait for the Auto site button, which used to leave it without
+    // a target until the altitude gate passed.
+    local auto_site_requested is landing_uses_duna_profile() and landing_duna_auto_eligible().
+    local auto_site_attempted is false.
+    local auto_site_deadline is 0.
+    // Game seconds the pad survey may run. Past this the fallback runway
+    // takes over, so the control loop starts instead of drifting uncontrolled.
+    local auto_site_search_seconds is 30.
     function auto_site_keep_searching {
         return auto_site_requested and not confirm_in and step <> "end" and not abort_flag and
-            dap["dap_mode"] = "auto" and landing_duna_auto_eligible() and alt:radar > 3500.
+            dap["dap_mode"] = "auto" and landing_duna_auto_eligible() and alt:radar > 3500 and
+            time:seconds < auto_site_deadline.
     }
     if wait_for_confirm and landing_uses_duna_profile() {
         local auto_site_button is ok_box:addbutton("Auto site").
@@ -677,6 +688,9 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
         update_reentry_gui().
 
         if auto_site_requested and not confirm_in {
+            set auto_site_attempted to true.
+            set auto_site_deadline to time:seconds + auto_site_search_seconds.
+            flight_log_event("duna_auto_site","result=started|agl="+round(alt:radar)+"|budget_s="+auto_site_search_seconds).
             local search_reason is "no_atmospheric_trajectory".
             if landing_duna_auto_eligible() {
                 set search_reason to "altitude_or_dap_unavailable".
@@ -691,15 +705,32 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
                         if calcdistance_m(ship:geoposition,footprint) > 1000 {
                             set inbound_heading to heading_between(ship:geoposition,footprint).
                         }
-                        local survey is landing_duna_survey_impact(footprint,inbound_heading,alt:radar,auto_site_keep_searching@).
+                        // The unpowered impact point says nothing about where the burn
+                        // starts. Plan the commit point along the glide and search for a
+                        // pad one stop distance beyond it.
+                        local plan is landing_duna_plan_range(inbound_heading).
+                        local target_m is -1.
+                        if plan["valid"] {
+                            set target_m to plan["target_m"].
+                            set footprint to get_geoposition_along_heading(ship:geoposition,inbound_heading,target_m).
+                        }
+                        local plan_text is "|plan=none".
+                        if plan["valid"] {
+                            set plan_text to "|plan_commit_m="+round(plan["commit_m"])+"|plan_stop_m="+round(plan["stop_m"])+
+                                "|plan_gate_m="+round(plan["gate_m"])+"|plan_target_m="+round(target_m).
+                        }
+                        local survey is landing_duna_survey_impact(footprint,inbound_heading,alt:radar,auto_site_keep_searching@,false,target_m).
                         if not survey["valid"] and auto_site_keep_searching() and alt:radar > 15000 {
                             set Lastest_status to "Extending Duna pad survey".
                             local searched is survey["surveyed"].
-                            set survey to landing_duna_survey_impact(footprint,inbound_heading,alt:radar,auto_site_keep_searching@,true).
+                            set survey to landing_duna_survey_impact(footprint,inbound_heading,alt:radar,auto_site_keep_searching@,true,target_m).
                             set survey["surveyed"] to survey["surveyed"] + searched.
                         }
                         set search_reason to "no_suitable_pad".
-                        if not auto_site_keep_searching() { set search_reason to "search_interrupted". }
+                        if survey:haskey("cancelled") {
+                            set search_reason to "search_interrupted".
+                            if time:seconds >= auto_site_deadline { set search_reason to "search_time_budget". }
+                        }
                         else if survey["valid"] {
                             local record is landing_install_strip("AutoPad", survey["strip"]).
                             local auto_site_index is location_to_runways:keys:length.
@@ -720,10 +751,12 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
                                 "|site_lat="+record["lat"]+"|site_lng="+record["lng"]+
                                 "|heading="+record["heading"]+"|slope="+round(record["slope"],2)+
                                 "|roughness="+round(record["roughness"],2)+
-                                "|pad_length="+record["length"]+"|pad_half_width="+record["half_width"]).
+                                "|pad_length="+record["length"]+"|pad_half_width="+record["half_width"]+
+                                "|craft_range_m="+round(survey["craft_range"])+plan_text).
                         } else {
                             flight_log_event("duna_pad_survey_failed","source="+seed["source"]+
-                                "|surveyed="+survey["surveyed"]+"|seed_lat="+footprint:lat+"|seed_lng="+footprint:lng).
+                                "|surveyed="+survey["surveyed"]+plan_text+
+                                "|seed_lat="+footprint:lat+"|seed_lng="+footprint:lng).
                         }
                     }
                 }
@@ -739,7 +772,10 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
         // A late start must enter the control loop even while TR has no impact.
         local auto_target_altitude is 72000.
         if defined body_environment_loaded { set auto_target_altitude to body_entry_gate("auto_target"). }
-        if not confirm_in and ship:altitude < auto_target_altitude and not landing_duna_auto_eligible() {
+        // A Duna craft still in the atmosphere takes the fallback target once
+        // its automatic search has run and found no pad.
+        if not confirm_in and ship:altitude < auto_target_altitude and
+            (not landing_duna_auto_eligible() or auto_site_attempted) {
             local initial_reference is ship:geoposition.
             local initial_reason is "position_without_impact".
             if ADDONS:TR:available and ADDONS:TR:hasimpact {
