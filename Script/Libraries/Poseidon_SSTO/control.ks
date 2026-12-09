@@ -580,6 +580,20 @@ function envelope_terrain_refresh {
 
 // Entry recovery restores attitude, not a climb: an orbital descent may
 // remain controllable with negative flight-path pitch throughout recovery.
+function envelope_in_atmospheric_entry {
+    return defined step and (step = "reentry_low" or step = "reentry_mid" or
+        step = "reentry_high" or step = "reentry_int").
+}
+
+function envelope_upset_pullup_aoa {
+    parameter envelope, recovery_config, entry_recovery.
+    if entry_recovery {
+        // Leave tracking margin below the release gate even at high speed.
+        return max(0, min(recovery_config["recovery_safe_aoa"], envelope["max_aoa"]) - 2).
+    }
+    return envelope["max_aoa"].
+}
+
 function envelope_upset_release {
     parameter envelope, recovery_config, entry_recovery, recovery_aoa, recovery_rate, recovery_bank, recovery_pitch, recovery_dt.
     if defined step and step = "ascent_alignment" {
@@ -618,7 +632,8 @@ function vessel_monopropellant_amount {
 function envelope_duna_aero_coast {
     return ship:body:name = "Duna" and defined step and defined landing_method and landing_method = "powered" and
         not (defined abort_state and abort_state:haskey("managed") and abort_state["managed"]) and
-        (step:startswith("reentry_") or (step = "ATM_LAND" and defined substep and substep = "duna_glide")).
+        (step:startswith("reentry_") or (step = "ATM_LAND" and defined substep and
+            (substep = "duna_glide" or substep = "duna_pitch_prep"))).
 }
 
 function envelope_refresh {
@@ -626,7 +641,8 @@ function envelope_refresh {
     // Once powered braking starts, the Duna controller owns attitude and
     // ground clearance, including the bounce after tail contact.
     if defined step and step = "ATM_LAND" and defined atm_land and
-       atm_land:haskey("duna_profile") and atm_land["duna_profile"] and atm_land["phase"] <> "glide" {
+       atm_land:haskey("duna_profile") and atm_land["duna_profile"] and
+       atm_land["phase"] <> "glide" and atm_land["phase"] <> "pitch_prep" {
         set envelope["restore_steering"] to envelope["restore_steering"] or envelope["state"] <> "normal".
         set envelope["state"] to "normal".
         set envelope["regime"] to "duna_powered".
@@ -909,12 +925,16 @@ function envelope_refresh {
         set envelope["rcs_assist"] to rcs_available.
         if actual_aoa <= config_envelope["recovery_safe_aoa"] and aoa_rate <= 0 {
             set envelope["state"] to "upset_pullup".
+            if envelope_in_atmospheric_entry() {
+                flight_log_event("entry_upset_pullup","target_aoa="+
+                    round(envelope_upset_pullup_aoa(envelope,config_envelope,true),2)+
+                    "|release_aoa="+round(min(config_envelope["recovery_safe_aoa"],envelope["max_aoa"]),2)).
+            }
         }
     } else if envelope["state"] = "upset_pullup" {
         set envelope["min_throttle"] to 1.
         set envelope["rcs_assist"] to rcs_available.
-        local entry_recovery is defined step and (step = "reentry_low" or step = "reentry_mid" or
-            step = "reentry_high" or step = "reentry_int").
+        local entry_recovery is envelope_in_atmospheric_entry().
         if envelope_upset_release(envelope,config_envelope,entry_recovery,actual_aoa,aoa_rate,roll_for(),pitch_for(),dt) {
             flight_log_event("upset_recovered","entry="+entry_recovery+"|aoa="+round(actual_aoa,2)+
                 "|aoa_rate="+round(aoa_rate,2)+"|bank="+round(roll_for(),2)+
@@ -999,7 +1019,8 @@ function envelope_run_recovery {
     } else if dap["envelope"]["state"] = "upset_zero_aoa" {
         aoa_bank_management(0,0).
     } else {
-        aoa_bank_management(dap["envelope"]["max_aoa"],0).
+        aoa_bank_management(envelope_upset_pullup_aoa(dap["envelope"],AVES["Envelope"],
+            envelope_in_atmospheric_entry()),0).
         if defined step and step = "ascent_alignment" {
             // Upset recovery must restore forward flight, not another
             // vertical climb. Terrain escape above retains full authority.

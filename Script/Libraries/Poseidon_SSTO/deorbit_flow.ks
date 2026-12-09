@@ -109,6 +109,19 @@ function reentry_deorbit_update {
             if not reentry_deorbit_admit() { return. }
             set reentry_selected_site_locked to true.
         }
+        // The initial auto pad is provisional. Flying the generic entry
+        // profile toward it can steepen the dive before Duna can glide and
+        // resurvey. Give a descending, already-atmospheric start to the
+        // terminal controller while it still has height to shed speed.
+        if defined duna_auto_site_selected and duna_auto_site_selected and
+            ship:altitude <= 25000 and ship:altitude < ship:body:atm:height and ship:verticalspeed < 0 {
+            flight_log_event("team_handoff","reason=duna_atmospheric_glide_start|altitude="+round(ship:altitude,1)+
+                "|agl="+round(ship:altitude-ship:geoposition:terrainheight,1)+"|airspeed="+round(ship:airspeed,1)+
+                "|vertical_speed="+round(ship:verticalspeed,1)+"|pitch="+round(pitch_for(),1)).
+            reentry_begin_terminal_phase().
+            flight_log_duna_rcs_policy().
+            return.
+        }
         set step to reentry_deorbit_phase(ship:apoapsis).
         set substep to "".
         if envelope_duna_aero_coast() { flight_log_duna_rcs_policy(). }
@@ -155,6 +168,27 @@ function reentry_deorbit_update {
         set cfg["available_dv"] to deorbit_usable_dv(ship:mass,ship:liquidfuel,ship_isp(),cfg).
         if cfg["available_dv"] <= 0 { reentry_deorbit_reject("insufficient_fuel_after_terminal_reserve"). return. }
         set cfg["lead_time"] to max(600,calculate_burn_time(min(cfg["max_dv"],cfg["available_dv"]),ship_isp(),ship:availablethrust)+90).
+        if ship:body:name = "Duna" and defined landing_method and landing_method = "powered" and
+            not (defined duna_auto_site_selected and duna_auto_site_selected) {
+            // A northbound pass can meet the range and plane limits for RWY 18
+            // yet leave the powered glide pointed away from the runway.
+            cfg:add("runway_direction",runway_end:position-runway_start:position).
+            if ship:apoapsis < 130000 {
+                // Flights 636 and 637 arrived too fast to begin aerodynamic
+                // braking before the threshold. Aim farther upstream while
+                // leaving the fuel, crossrange, and entry-angle limits in place.
+                local range_bias is 38000 * min(1,(130000 - ship:apoapsis) / 30000).
+                cfg:add("range_bias_m",range_bias).
+                set cfg["preferred_ceiling"] to min(cfg["max_range"],cfg["preferred_ceiling"] + range_bias).
+                flight_log_event("duna_deorbit_range_bias","range_bias_m="+round(range_bias,1)+
+                    "|apoapsis="+round(ship:apoapsis,1)).
+            }
+            if ship:apoapsis <= 110000 {
+                // A steeper path reaches denser air farther from the runway.
+                // Fall back to the established arc if the steeper search is empty.
+                cfg:add("steeper_periapsis_adjustment",-16000).
+            }
+        }
         set deorbit_scan to deorbit_begin(runway_start,cfg).
         set deorbit_scan["node_stamp"] to reentry_deorbit_node_stamp().
         set deorbit_scan["node_changed"] to false.
@@ -163,7 +197,13 @@ function reentry_deorbit_update {
         flight_log_event("deorbit_plan_started","target="+Location+"_"+runway_nr+
             "|lat="+runway_start:lat+"|lng="+runway_start:lng+"|apoapsis="+ship:apoapsis+
             "|periapsis="+ship:periapsis+"|inclination="+ship:orbit:inclination+
-            "|available_dv="+cfg["available_dv"]+"|horizon_s="+(deorbit_scan["end_ut"]-time:seconds)).
+            "|available_dv="+cfg["available_dv"]+"|horizon_s="+(deorbit_scan["end_ut"]-time:seconds)+
+            "|max_horizon_s="+(deorbit_scan["max_end_ut"]-time:seconds)+
+            "|range_min_m="+cfg["min_range"]+"|range_max_m="+cfg["max_range"]+
+            "|range_preferred_floor_m="+cfg["preferred_floor"]+"|range_preferred_ceiling_m="+cfg["preferred_ceiling"]+
+            "|range_reference_speed="+cfg["range_reference_speed"]+"|crossrange_limit_m="+cfg["max_crossrange"]+
+            "|crossrange_weight="+cfg["crossrange_weight"]+"|interface_altitude="+cfg["interface_altitude"]+
+            "|entry_angle_min="+cfg["min_entry_angle"]+"|entry_angle_max="+cfg["max_entry_angle"]).
     }
     if mode = "auto" {
         // Reject before another sample so a transient node cannot become the plan.
@@ -175,10 +215,15 @@ function reentry_deorbit_update {
             reentry_deorbit_reject("nodes_changed_during_search"). return.
         }
         set Lastest_status to "Searching entry passes: "+round(100*(deorbit_scan["next_ut"]-deorbit_scan["epoch"])/max(1,deorbit_scan["end_ut"]-deorbit_scan["epoch"]),0)+"%".
+        if deorbit_scan["coarse_range_m"] >= 0 { set Lastest_status to "Refining entry timing". }
+        else if deorbit_scan["periapsis_adjustment"] < 0 { set Lastest_status to "Searching deeper entry arcs". }
         if not deorbit_scan["done"] { return. }
         local plan is deorbit_scan["result"].
         flight_log_event("deorbit_search_finished","samples="+deorbit_scan["sample_count"]+
-            "|feasible="+deorbit_scan["feasible_count"]+"|last_rejection="+deorbit_scan["last_rejection"]).
+            "|feasible="+deorbit_scan["feasible_count"]+"|last_rejection="+deorbit_scan["last_rejection"]+
+            "|max_feasible_range_m="+deorbit_scan["max_feasible_range_m"]+
+            "|coarse_range_m="+deorbit_scan["coarse_range_m"]+"|window_extensions="+deorbit_scan["window_extensions"]+
+            "|opposed_candidates="+deorbit_scan["opposed_count"]+"|periapsis_adjustment="+deorbit_scan["periapsis_adjustment"]).
         if reentry_deorbit_nodes_changed(deorbit_scan) {
             reentry_deorbit_reject("nodes_changed_during_search"). return.
         }
@@ -190,10 +235,15 @@ function reentry_deorbit_update {
         }
         set planned_node to node_result["node"].
         set have_planned_node to true.
+        local runway_track_detail is "".
+        if plan:haskey("runway_heading_error") {
+            set runway_track_detail to "|runway_heading_error="+round(plan["runway_heading_error"],2).
+        }
         flight_log_event("deorbit_plan_ready","node_ut="+plan["node_ut"]+"|dv="+plan["delta_v"]+
             "|entry_ut="+plan["entry_ut"]+"|entry_speed="+plan["entry_speed"]+
             "|entry_angle="+plan["entry_angle"]+"|range_m="+plan["range_m"]+
-            "|crossrange_m="+plan["crossrange_m"]+"|predicted_pe="+planned_node:orbit:periapsis).
+            "|preferred_range_m="+plan["preferred_range_m"]+"|crossrange_m="+plan["crossrange_m"]+
+            "|predicted_pe="+planned_node:orbit:periapsis+runway_track_detail).
     } else if mode <> "Ex" {
         reentry_deorbit_reject("unknown_deorbit_mode"). return.
     }

@@ -15,8 +15,13 @@ function deorbit_config {
     local preferred_range is 850000.
     local preferred_floor is 750000.
     local preferred_ceiling is 1400000.
+    local range_reference_speed is 2100.
     local max_crossrange is 120000.
+    local crossrange_weight is 2.
+    local refine_subdivisions is 0.
+    local min_search_window is 0.
     local min_entry_angle is -18.
+    local max_entry_angle is -0.1.
     // Kerbin keeps the literals above. Other atmospheres scale the corridor
     // with pressure, atmosphere height and body radius.
     if defined body_environment_loaded and ship:body:name <> "Kerbin" and ship:body:atm:exists {
@@ -50,6 +55,30 @@ function deorbit_config {
         set preferred_ceiling to kerbin_preferred_ceiling * range_scale.
         set max_crossrange to kerbin_crossrange * cross_scale.
         set min_entry_angle to nonkerbin_min_entry_angle.
+        if ship:body:name = "Duna" {
+            // Flight 621 entered at 363 km and still stopped 8.8 km beyond the
+            // runway. Allow extra distance to align and pitch up before braking.
+            set min_range to 250000.
+            set max_range to 410000.
+            set preferred_range to 373000.
+            set preferred_floor to 270000.
+            set preferred_ceiling to 380000.
+            set range_reference_speed to 950.
+            set max_crossrange to 42000.
+            set crossrange_weight to 4.
+            set refine_subdivisions to 8.
+            // At lower altitudes six orbits can end before Duna has rotated
+            // the landing site into the same entry corridor.
+            set min_search_window to 24000.
+            // The generic high-orbit offset yields a shallow ~9 degree Duna
+            // entry from 167 km. Remove it so the Lowlands target window can
+            // be reached with a steeper, less skip-prone trajectory.
+            set periapsis_high_offset_m to 0.
+            // The same periapsis profile gives a shallower entry from a
+            // lower orbit (about -7.7 degrees from 100 km). Keep that lower
+            // energy option admissible while excluding near-grazing arcs.
+            set max_entry_angle to -6.
+        }
         local body_estimates is lex(
             "kerbin_interface_alt", kerbin_interface_alt,
             "kerbin_atm_height", kerbin_atm_height,
@@ -77,8 +106,12 @@ function deorbit_config {
             "preferred_range", preferred_range,
             "preferred_floor", preferred_floor,
             "preferred_ceiling", preferred_ceiling,
+            "range_reference_speed", range_reference_speed,
             "max_crossrange", max_crossrange,
-            "min_entry_angle", min_entry_angle
+            "crossrange_weight", crossrange_weight,
+            "min_search_window", min_search_window,
+            "min_entry_angle", min_entry_angle,
+            "max_entry_angle", max_entry_angle
         ).
         if defined deorbit_body_estimates { set deorbit_body_estimates to body_estimates. }
         else { global deorbit_body_estimates is body_estimates. }
@@ -86,11 +119,13 @@ function deorbit_config {
     return lex("interface_altitude",interface_altitude,
         "min_range",min_range,"max_range",max_range,
         "preferred_range",preferred_range,"preferred_floor",preferred_floor,
-        "preferred_ceiling",preferred_ceiling,"max_crossrange",max_crossrange,"max_dv",900,
+        "preferred_ceiling",preferred_ceiling,"range_reference_speed",range_reference_speed,
+        "max_crossrange",max_crossrange,"crossrange_weight",crossrange_weight,"max_dv",900,
+        "refine_subdivisions",refine_subdivisions,
         "lf_reserve_units",200,
-        "available_dv",900,"lead_time",120,"orbits",6,"max_wait",86400,
+        "available_dv",900,"lead_time",120,"orbits",6,"max_wait",86400,"min_search_window",min_search_window,
         "samples_per_orbit",180,"max_entry_time",18000,
-        "min_entry_angle",min_entry_angle,"max_entry_angle",-0.1).
+        "min_entry_angle",min_entry_angle,"max_entry_angle",max_entry_angle).
 }
 function deorbit_usable_dv {
     parameter craft_mass, lf_units, engine_isp, cfg.
@@ -199,6 +234,7 @@ function deorbit_rotate {
 }
 function deorbit_reason_rank {
     parameter why.
+    if why = "opposed_runway_approach" { return 6. }
     if why = "target_outside_orbital_plane" { return 5. }
     if why = "dv_or_fuel_limit" { return 4. }
     if why = "entry_speed_limit" or why = "entry_energy_or_time_limit" { return 3. }
@@ -227,16 +263,29 @@ function deorbit_begin {
     local now_ut is time:seconds.
     local spin_axis is ship:body:angularvel:normalized.
     local period_seconds is ship:orbit:period.
-    local horizon is min(cfg["max_wait"],period_seconds*cfg["orbits"]).
+    local search_window is period_seconds*cfg["orbits"].
+    if cfg:haskey("min_search_window") { set search_window to max(search_window,cfg["min_search_window"]). }
+    local horizon is min(cfg["max_wait"],search_window).
+    local spin_rate is ship:body:angularvel:mag.
+    local extended_horizon is horizon.
+    if ship:body:name = "Duna" and spin_rate > 0 {
+        // The runway rotates relative to the orbital plane. A full rotation
+        // plus one orbit bounds the retry when the initial pass window is empty.
+        set extended_horizon to max(horizon,min(cfg["max_wait"],2*constant:pi/spin_rate+period_seconds)).
+    }
     local result is deorbit_empty("no_entry_pass_in_search_window").
     local done_now is not ship:body:atm:exists or ship:periapsis < ship:body:atm:height or period_seconds <= 0.
     if done_now { set result["reason"] to "requires_bound_orbit_above_atmosphere". }
     return lex("done",done_now,"result",result,"cfg",cfg,"epoch",now_ut,
-        "next_ut",now_ut+cfg["lead_time"],"end_ut",now_ut+horizon,
+        "next_ut",now_ut+cfg["lead_time"],"search_start_ut",now_ut+cfg["lead_time"],"end_ut",now_ut+horizon,
+        "max_end_ut",now_ut+extended_horizon,"window_extension_s",max(1,2*period_seconds),"window_extensions",0,
+        "first_end_ut",now_ut+horizon,"periapsis_adjustment",0,
+        "try_deeper_arc",cfg:haskey("runway_direction") and ship:apoapsis < 130000,
         "step_seconds",max(1,period_seconds/max(12,cfg["samples_per_orbit"])),
         "target_r",target_site:position-ship:body:position,"spin_axis",spin_axis,
-        "spin_rate",ship:body:angularvel:mag,"best_cost",1e30,
-        "sample_count",0,"feasible_count",0,"last_rejection","").
+        "spin_rate",spin_rate,"best_cost",1e30,
+        "sample_count",0,"feasible_count",0,"opposed_count",0,"last_rejection","","coarse_range_m",-1,
+        "max_feasible_range_m",-1).
 }
 // One candidate per call. Caller must yield between calls at standard IPU.
 function deorbit_step {
@@ -246,7 +295,7 @@ function deorbit_step {
     set scan_state["sample_count"] to scan_state["sample_count"]+1.
     local burn_ut is scan_state["next_ut"].
     local burn_r is positionat(ship,burn_ut)-ship:body:position.
-    local planned_pe is deorbit_periapsis_for_height(burn_r:mag-ship:body:radius).
+    local planned_pe is deorbit_periapsis_for_height(burn_r:mag-ship:body:radius) + scan_state["periapsis_adjustment"].
     local arc is deorbit_arc(ship:body:mu,burn_r,
         velocityat(ship,burn_ut):orbit,ship:body:radius+planned_pe,ship:body:radius+cfg["interface_altitude"]).
     if arc["valid"] {
@@ -256,17 +305,43 @@ function deorbit_step {
         local target_at_entry is deorbit_rotate(scan_state["target_r"],scan_state["spin_axis"],
             scan_state["spin_rate"]*(arc["entry_ut"]-scan_state["epoch"])*constant:radtodeg).
         set arc to deorbit_score(arc,target_at_entry,ship:body:radius,cfg).
+        if arc["valid"] and cfg:haskey("runway_direction") {
+            local runway_at_entry is deorbit_rotate(cfg["runway_direction"],scan_state["spin_axis"],
+                scan_state["spin_rate"]*(arc["entry_ut"]-scan_state["epoch"])*constant:radtodeg).
+            local target_up is target_at_entry:normalized.
+            local projected_target is vxcl(arc["orbit_normal"],target_up):normalized.
+            local inbound_track is vxcl(target_up,vcrs(arc["orbit_normal"],projected_target)).
+            local runway_error is vang(inbound_track,vxcl(target_up,runway_at_entry)).
+            arc:add("runway_heading_error",runway_error).
+            if runway_error >= 90 {
+                set arc["valid"] to false.
+                set arc["reason"] to "opposed_runway_approach".
+                set scan_state["opposed_count"] to scan_state["opposed_count"]+1.
+            }
+        }
         if not arc["valid"] { set scan_state["last_rejection"] to arc["reason"]. }
-        else { set scan_state["feasible_count"] to scan_state["feasible_count"]+1. }
+        else {
+            set scan_state["feasible_count"] to scan_state["feasible_count"]+1.
+            set scan_state["max_feasible_range_m"] to max(scan_state["max_feasible_range_m"],arc["range_m"]).
+        }
         // Account for rotating air and increased energy without an aero solve.
         local surface_entry_v is arc["entry_v"]-vcrs(ship:body:angularvel,arc["entry_r"]).
         local preferred_floor is 750000.
         local preferred_ceiling is 1400000.
+        local range_reference_speed is 2100.
+        local crossrange_weight is 2.
         if cfg:haskey("preferred_floor") { set preferred_floor to cfg["preferred_floor"]. }
         if cfg:haskey("preferred_ceiling") { set preferred_ceiling to cfg["preferred_ceiling"]. }
-        local preferred is min(preferred_ceiling,max(preferred_floor,cfg["preferred_range"]*(surface_entry_v:mag/2100)^2)).
-        local candidate_cost is abs(arc["range_m"]-preferred)+abs(arc["crossrange_m"])*2+arc["delta_v"]*100+(burn_ut-scan_state["epoch"])*5.
+        if cfg:haskey("range_reference_speed") { set range_reference_speed to cfg["range_reference_speed"]. }
+        if cfg:haskey("crossrange_weight") { set crossrange_weight to cfg["crossrange_weight"]. }
+        local range_bias is 0.
+        if cfg:haskey("range_bias_m") { set range_bias to cfg["range_bias_m"]. }
+        local preferred is min(preferred_ceiling,max(preferred_floor,
+            cfg["preferred_range"]*(surface_entry_v:mag/range_reference_speed)^2 + range_bias)).
+        local candidate_cost is abs(arc["range_m"]-preferred)+abs(arc["crossrange_m"])*crossrange_weight+
+            arc["delta_v"]*100+(burn_ut-scan_state["epoch"])*5.
         if arc["valid"] and candidate_cost < scan_state["best_cost"] {
+            arc:add("preferred_range_m",preferred).
             set scan_state["best_cost"] to candidate_cost.
             set scan_state["result"] to arc.
         }
@@ -279,7 +354,38 @@ function deorbit_step {
         }
     }
     set scan_state["next_ut"] to burn_ut+scan_state["step_seconds"].
-    if scan_state["next_ut"] > scan_state["end_ut"] { set scan_state["done"] to true. }
+    if scan_state["next_ut"] > scan_state["end_ut"] {
+        set scan_state["done"] to true.
+        if not scan_state["result"]["valid"] and scan_state["next_ut"] <= scan_state["max_end_ut"] {
+            set scan_state["end_ut"] to min(scan_state["max_end_ut"],scan_state["end_ut"]+scan_state["window_extension_s"]).
+            set scan_state["window_extensions"] to scan_state["window_extensions"]+1.
+            set scan_state["done"] to false.
+        } else if not scan_state["result"]["valid"] and scan_state["try_deeper_arc"] {
+            // A different coast duration changes where each burn meets the
+            // rotating runway, without relaxing the approach limits.
+            if scan_state["periapsis_adjustment"] = 0 and cfg:haskey("steeper_periapsis_adjustment") {
+                set scan_state["periapsis_adjustment"] to cfg["steeper_periapsis_adjustment"].
+            } else {
+                set scan_state["try_deeper_arc"] to false.
+                set scan_state["periapsis_adjustment"] to -8000.
+            }
+            set scan_state["next_ut"] to time:seconds+cfg["lead_time"].
+            set scan_state["search_start_ut"] to scan_state["next_ut"].
+            set scan_state["end_ut"] to min(scan_state["max_end_ut"],max(scan_state["first_end_ut"],scan_state["next_ut"])).
+            set scan_state["done"] to scan_state["next_ut"] > scan_state["max_end_ut"].
+        } else if scan_state["coarse_range_m"] < 0 and scan_state["result"]["valid"] and
+            cfg:haskey("refine_subdivisions") and cfg["refine_subdivisions"] > 1 {
+            // Reuse the same feasible-arc scoring near the best coarse sample.
+            // The initial Duna time grid represents about 10 km of entry range.
+            local winner is scan_state["result"]["node_ut"].
+            local coarse_step is scan_state["step_seconds"].
+            set scan_state["coarse_range_m"] to scan_state["result"]["range_m"].
+            set scan_state["next_ut"] to max(scan_state["search_start_ut"],winner-coarse_step).
+            set scan_state["end_ut"] to min(scan_state["end_ut"],winner+coarse_step).
+            set scan_state["step_seconds"] to coarse_step/cfg["refine_subdivisions"].
+            set scan_state["done"] to false.
+        }
+    }
     return scan_state.
 }
 function deorbit_plan {

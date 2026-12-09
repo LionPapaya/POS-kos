@@ -750,6 +750,8 @@ function calc_entry_traj {
     local tgt_dist is calcdistance_m(start_sim["latlong"],target_latlong).
     local lower_bound is lex("bank",is_eg_pos["min"],"dist",99999999999).
     local upper_bound is lex("bank",is_eg_pos["max"],"dist",99999999999).
+    local best_endpoint_miss is 1e30.
+    local best_endpoint_bank is 0.
     output:add("crossrange",calcdistance_m(is_eg_pos["left_pos"],is_eg_pos["right_pos"]) / 2). // Crossrange is the distance between the left and right positions / 2
     if not is_eg_pos["is_inside"]{
         output:add("error",lex("str","Target not reachable", "max", is_eg_pos["max_pos"],"left",is_eg_pos["left_pos"],"right",is_eg_pos["right_pos"], "target",target_latlong,"min_bank", is_eg_pos["min"])).
@@ -834,6 +836,11 @@ function calc_entry_traj {
 
         }
         local inside_interface is is_within_team_interface(predict["final_state"],team_interface_box,target_latlong).
+        local endpoint_miss is calcdistance_m(predict["final_state"]["latlong"],target_latlong).
+        if endpoint_miss < best_endpoint_miss {
+            set best_endpoint_miss to endpoint_miss.
+            set best_endpoint_bank to pred_b.
+        }
 
         if inside_interface{
             set output:converged to true.
@@ -852,6 +859,8 @@ function calc_entry_traj {
 
     }
     output:add("error",lex("str","To many iteration", "max", is_eg_pos["max_pos"],"left",is_eg_pos["left_pos"],"right",is_eg_pos["right_pos"], "target",target_latlong)).
+    output:add("best_endpoint_miss",best_endpoint_miss).
+    output:add("best_endpoint_bank",best_endpoint_bank).
     set output:converged to false.
     return output.
 }
@@ -1049,11 +1058,33 @@ function reentry_apply_target {
     flight_log_set_entry_target(Team_interface).
 }
 
+function reentry_in_duna_interface_descent {
+    if defined entry_duna_interface_active and entry_duna_interface_active { return true. }
+    return defined Team_interface and defined landing_method and landing_method = "powered" and
+        landing_uses_duna_profile() and not (defined duna_auto_site_selected and duna_auto_site_selected) and
+        ship:altitude <= Team_interface["target_altitude"] + 3000.
+}
+
 function reentry_basic_update {
     // A low-altitude abort is already below the entry destination. Do not
     // simulate a descent to runway height before the main loop can commit
     // TEAM: a climbing/level prediction can take most of the remaining flight.
     if defined Team_interface {
+        // Shape the descent before the interface. Duna reaches this segment
+        // well below the generic 1500 m/s ceiling for a TEAM handoff.
+        if reentry_in_duna_interface_descent() {
+            local pad_range is calcdistance_m(ship:geoposition,runway_start).
+            local coast_seconds is max(20,(pad_range - 30000) / max(1,ship:groundspeed)).
+            local sink_target is max(65,min(125,(ship:altitude - runway_altitude - 5000) / coast_seconds)).
+            local entry_aoa is AVES["EGAOA"](ship:altitude).
+            local pad_heading_error is normalized_heading_error(heading_to_target(runway_start),compass_for_prograde()).
+            set dap["aoa"]["target_aoa"] to max(0,entry_aoa - 0.22 * max(0,ship:verticalspeed + sink_target)).
+            set dap["aoa"]["target_bank"] to max(-30,min(30,-1.5 * pad_heading_error)).
+            brakes off.
+            flight_log_entry_recovery("duna_interface_descent",0,-sink_target,pad_range).
+            set entry_basic_next_update to time:seconds+1.
+            return.
+        }
         if ship:altitude <= Team_interface["target_altitude"] {
             // Above the TEAM speed limit, retain entry deceleration with wings
             // level until the existing handoff gate accepts terminal control.
@@ -1098,6 +1129,9 @@ function reentry_recovery_update {
         reentry_basic_update().
         reentry_live_control_update().
     }
+    // The short-cycle descent controller must retain authority through the
+    // interface. A retry here can block live command updates for seconds.
+    if reentry_in_duna_interface_descent() { return. }
     if time:seconds < entry_solver_next_retry_time { return. }
     // Once at/below the interface, retain entry control while the existing
     // handoff speed gate is pending. There is no descending entry plan to solve.
