@@ -35,7 +35,7 @@ On Windows run the simulator with `py -3 -X utf8`.
 | In-game logs | `<KSP>/Ships/Script/POS_logs/` (about 2 GB on the GamingPC) |
 | Roll archive database | MacBook `~/.local/share/POS-kos/roll_archive.sqlite3` |
 | Flight evidence | GamingPC `C:\Users\Leon\POS-kos-flight-evidence` |
-| 3D replay assets and Blender files | MacBook `~/Documents/GitHub/POS-kos/tools/flight-replay/` only |
+| Raw logs, replay assets and Blender files, calibration, old results | MacBook `~/Developer/POS-data/` (see its README; only copy, not backed up) |
 
 ## Older checkouts
 
@@ -43,7 +43,11 @@ These predate the 2026-12-09 split. Do not start new work in them.
 
 - GamingPC `C:\Users\Leon\POS-kos`: old checkout of the public repo.
 - GamingPC `C:\Users\Leon\Documents\GitHub\POS-kos`: second public checkout.
-- MacBook `~/Documents/GitHub/POS-kos`: has worktrees, uncommitted work and raw
-  logs that were not migrated. Check before deleting anything there.
+- MacBook `~/Documents/GitHub/POS-kos`: kept until its last two worktrees are
+  closed. Its contents are saved in `~/Developer/POS-data` and on
+  `archive/mac/*` branches.
 
-Unpushed MacBook work from before the split is kept on `archive/mac/*` branches.
+Unpushed MacBook work is on `archive/mac/*`, uncommitted work on
+`archive/mac/wip/*`. Not on `main`: the Duna targeted-landing change
+(`wip/t3-06fa4930-...`) and a `brake_mu` 0.4 to 0.88 change
+(`wip/t3-8927303e-...`).

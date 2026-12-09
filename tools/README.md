@@ -11,7 +11,7 @@ Run from the repository root.
 | `test-pos` | Entry point of the older offline framework |
 | `pos_sim/` | Older simulator, interpreters and source audit |
 | `check_pos.py` | Check entry charts and Kerbin constants |
-| `flight-replay/` | Browser 3D replay of flight logs (assets are on the MacBook only) |
+| `flight-replay/` | Browser 3D replay of flight logs (assets are not in git; see [machines](../docs/machines.md)) |
 | `hooks/archive_pos_logs.py` | Agent hook that archives supplied flight logs |
 | `build_ascent_gui_assets.py` | Build ascent GUI images |
 | `perf_*.py`, `dap_*` | One-off performance benchmarks and their data |

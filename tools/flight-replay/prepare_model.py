@@ -9,7 +9,7 @@ import bmesh
 import json
 from pathlib import Path
 
-ROOT = Path('/Users/leonlackas/Documents/GitHub/POS-kos/tools/flight-replay')
+ROOT = Path(__file__).resolve().parent
 source = bpy.data.objects.get('POS_Replay_Reference')
 if source is None:
     raise RuntimeError('Import the printable OBJ as POS_Replay_Reference first.')
