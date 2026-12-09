@@ -1,0 +1,2 @@
+# Shell hooks must keep LF endings on every machine.
+.githooks/* text eol=lf
