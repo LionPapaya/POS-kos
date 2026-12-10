@@ -49,7 +49,7 @@ export const PROCEDURES = [
     ['GNC', 'Burn attitude', event('maneuver_phase', d => d.to === 'aligning')],
     ['GNC', 'Aligned and holding', event('maneuver_phase', d => d.to === 'coasting' || d.to === 'waiting')],
     ['PROP', 'Ignition', event('maneuver_phase', d => d.to === 'burning')],
-    ['PROP', 'Cutoff', event('maneuver_phase', d => d.to === 'cutoff')],
+    ['PROP', 'Cutoff', any(event('maneuver_execution_returned'), event('deorbit_execution_result'))],
     ['FIDO', 'Residuals and new orbit', any(event('maneuver_execution_returned'), event('deorbit_execution_result'))],
   ] },
   { id: 'rendezvous', title: 'Rendezvous and docking', starts: any(event('rendezvous_state'), event('rendezvous_target'), event('docking_state')), steps: [

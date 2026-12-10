@@ -115,9 +115,9 @@ const REPORT_INTERVAL = { standard: 75, busy: 30 };
 export function createCaller({ chatter = 'standard' } = {}) {
   let previous = null, startedAt = 0, ready = false, sign = -1, mode = chatter;
   const last = new Map(), since = new Map(), marks = new Map();
-  let lowestCall = Infinity, lastSpoke = 0, turn = 0, calls = [];
+  let lowestCall = Infinity, lastSpoke = 0, turn = 0, calls = [], waitingPolls = [];
 
-  function reset() { previous = null; ready = false; last.clear(); since.clear(); marks.clear(); lowestCall = Infinity; lastSpoke = 0; turn = 0; }
+  function reset() { previous = null; ready = false; last.clear(); since.clear(); marks.clear(); lowestCall = Infinity; lastSpoke = 0; turn = 0; waitingPolls = []; }
 
   // `say(station, text, options)` or `say([[station, text], ...], options)`.
   // `key` throttles a repeat: nothing with the same key for `cooldown` seconds.
@@ -135,7 +135,8 @@ export function createCaller({ chatter = 'standard' } = {}) {
 
   // A go/no-go round before a milestone, once per milestone.
   const goPollAt = time => milestone => {
-    if (mode === 'essential' || !previous || time - (last.get(`poll:${milestone}`) ?? -Infinity) < 600) return;
+    if (mode === 'essential' || time - (last.get(`poll:${milestone}`) ?? -Infinity) < 600) return;
+    if (!previous) { waitingPolls.push(milestone); return; }
     last.set(`poll:${milestone}`, time);
     lastSpoke = time;
     calls.push(...poll(stationBoard(previous.row, { bankConvention: sign }), time, milestone));
@@ -144,7 +145,11 @@ export function createCaller({ chatter = 'standard' } = {}) {
   // One decision event from events.csv.
   function event(entry, time) {
     calls = [];
-    EVENT_CALLS[entry.event]?.(eventDetail(entry.detail), { say: sayAt(time), goPoll: goPollAt(time), state: marks });
+    EVENT_CALLS[entry.event]?.(eventDetail(entry.detail), {
+      say: sayAt(time), goPoll: goPollAt(time), state: marks,
+      // Lets an exchange skip a line that was already said another way.
+      heard: (key, seconds = 60) => time - (last.get(key) ?? -Infinity) < seconds, mark: key => last.set(key, time),
+    });
     return calls;
   }
 
@@ -168,6 +173,7 @@ export function createCaller({ chatter = 'standard' } = {}) {
         say(PHASE_CALLS.launch, { key: 'step:launch', cooldown: 30 });
         goPollAt(time)(MILESTONES.launch);
       }
+      waitingPolls.splice(0).forEach(goPollAt(time));
       return calls;
     }
     const height = val(row, 'radar_altitude'), vs = val(row, 'vertical_speed'), speed = val(row, 'surface_speed');
@@ -198,10 +204,10 @@ export function createCaller({ chatter = 'standard' } = {}) {
     if (row.vacuum_phase && row.vacuum_phase !== a.vacuum_phase && !inactive(row.vacuum_phase)) say('GNC', `${humanize(row.vacuum_phase)}.`, { key: `vacuum:${row.vacuum_phase}` });
     const status = String(row.vessel_status || '').toUpperCase();
     if (status === 'ORBITING' && String(a.vessel_status).toUpperCase() !== 'ORBITING') say('FIDO', 'We show a stable orbit.', { cooldown: 120 });
-    if (surface(a) && flying) say([['TOWER', 'Liftoff.'], ['CAPCOM', 'Poseidon, we see you airborne.']], { key: 'liftoff', cooldown: 15 });
+    if (surface(a) && flying && !(time - (last.get('touchdown') ?? -Infinity) < 30)) say([['TOWER', 'Liftoff.'], ['CAPCOM', 'Poseidon, we see you airborne.']], { key: 'liftoff', cooldown: 15 });
     if (airborne(a) && surface(row)) {
       const sink = -Math.min(val(a, 'vertical_speed'), val(row, 'vertical_speed'));
-      say('TOWER', sink > 8 ? 'Hard impact on touchdown!' : sink > 4 ? 'Touchdown, that was a firm one.' : 'Touchdown.', { key: 'touchdown', cooldown: 4, priority: sink > 8 ? 'warning' : sink > 4 ? 'caution' : 'info' });
+      say('TOWER', sink > 8 ? 'Hard impact on touchdown!' : sink > 4 ? 'Touchdown, that was a firm one.' : 'Touchdown.', { key: 'touchdown', cooldown: 30, priority: sink > 8 ? 'warning' : sink > 4 ? 'caution' : 'info' });
     }
     if (surface(row) && speed < 1 && val(a, 'surface_speed') >= 1 && time - startedAt > 10) say('TOWER', 'Wheels stop.', { key: 'stop', cooldown: 60 });
 
@@ -260,7 +266,8 @@ export function createCaller({ chatter = 'standard' } = {}) {
       else if (altBefore > level && alt <= level) say('FIDO', `${km(level)}, coming down.`, { key: `down:${level}`, cooldown: 120 });
     }
     // Routine reports fill the quiet stretches, never over the landing itself.
-    if (time - lastSpoke > (REPORT_INTERVAL[mode] ?? Infinity) && !(height < 600 && vs < 0)) {
+    const quietCoast = q < .001 && /orbiting|sub_orbital|escaping/i.test(row.vessel_status || '') ? 8 : 1;
+    if (time - lastSpoke > (REPORT_INTERVAL[mode] ?? Infinity) * quietCoast && !(height < 600 && vs < 0)) {
       const report = statusReport(row, turn++);
       if (report) say(report[0], report[1], { key: 'report', cooldown: 0 });
     }

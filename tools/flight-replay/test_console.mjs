@@ -181,3 +181,23 @@ test('takeoff and entry are announced from the samples POS really logs', () => {
   const entry = caller.feed({ ...base, step: 'reentry_low', altitude: '69800', vessel_status: 'SUB_ORBITAL' }, 5).map(c => c.text);
   assert.ok(entry.includes('Entry interface. All stations, monitor.') && entry.includes('All stations, go no go for entry.'));
 });
+
+test('no repeats or false calls: brake, bounce, waypoints, burn, wheels stop, early poll', () => {
+  const caller = createCaller();
+  const early = caller.event(entry('team_handoff', 'distance=18000'), -1).map(c => c.text);
+  assert.ok(!early.some(t => /go no go/.test(t)));
+  const said = [...caller.feed({ ...base, step: 'landing' }, 0)];
+  assert.ok(said.some(c => c.text === 'All stations, go no go for landing.'), 'the poll waits for the first sample');
+  const events = (list, from) => list.flatMap(([name, detail], i) => caller.event(entry(name, detail), from + i * 30)).map(c => c.text);
+  assert.deepEqual(events([['approach_brake', 'command=False'], ['approach_brake', 'command=True'], ['approach_brake', 'command=True'], ['approach_brake', 'command=False']], 10),
+    ['Speed brake out.', 'Speed brake in.']);
+  assert.deepEqual(events([1, 2, 3, 4].map(i => ['departure_waypoint', `index=${i}|count=5`]), 200), ['Departure route, 5 waypoints.', 'Last departure waypoint.']);
+  assert.deepEqual(events([['maneuver_phase', 'from=waiting|to=cutoff'], ['maneuver_phase', 'from=cutoff|to=burning']], 400), ['Ignition. Good burn.']);
+  const ground = (status, speed) => ({ ...base, step: 'landing', vessel_status: status, surface_speed: String(speed), radar_altitude: '1', vertical_speed: '-1' });
+  const roll = [['FLYING', 100], ['LANDED', 100], ['FLYING', 99], ['LANDED', 98], ['LANDED', 0.5]]
+    .flatMap(([status, speed], i) => caller.feed(ground(status, speed), 600 + i)).map(c => c.text);
+  assert.equal(roll.filter(t => t === 'Touchdown.').length, 1);
+  assert.ok(!roll.includes('Liftoff.'));
+  const outcome = caller.event(entry('landing_outcome', 'success=True'), 606).map(c => c.text);
+  assert.ok(roll.includes('Wheels stop.') && !outcome.some(t => /wheels stop\.$/i.test(t) && !/^Copy/.test(t)));
+});

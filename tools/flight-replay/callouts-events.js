@@ -40,7 +40,12 @@ export const EVENT_CALLS = {
   takeoff_brake_release: (d, { say }) => say([['PROP', 'Thrust stable, all engines.'], ['CREW', 'Brake release. Rolling.']], { cooldown: 60 }),
   v1: (d, { say }) => say('FIDO', 'V one. Committed.'),
   takeoff_screen_height: (d, { say }) => say('FIDO', 'Positive climb.', { cooldown: 60 }),
-  departure_waypoint: (d, { say }) => say('FIDO', `Departure waypoint ${num(d.index) + 1} of ${d.count}, course ${Math.round(num(d.course))}.`, { key: `waypoint:${d.index}` }),
+  // A departure can have dozens of waypoints: say the route and its end.
+  departure_waypoint: (d, { say, state }) => {
+    if (!state.has('route')) say('FIDO', `Departure route, ${d.count} waypoints.`);
+    else if (num(d.index) === num(d.count) - 1) say('FIDO', 'Last departure waypoint.');
+    state.set('route', true);
+  },
 
   // ------------------------------------------------------------ ascent and aborts
   orbit_target: (d, { say }) => say('FIDO', `Target orbit ${orbit(d)}, inclination ${d.inclination}.`),
@@ -71,15 +76,15 @@ export const EVENT_CALLS = {
   maneuver_execute_requested: (d, { say }) => say([['FIDO', `Maneuver loaded, delta V ${num(d.dv).toFixed(1)} metres per second.`], ['CAPCOM', 'Poseidon, you are go for the burn.'], ['CREW', 'Go for the burn, Poseidon.']], { cooldown: 30 }),
   maneuver_phase: (d, { say }) => {
     // Alignment and coast alternate while the autopilot settles; say them rarely.
-    const call = { aligning: ['GNC', 'Maneuvering to burn attitude.'], coasting: ['GNC', 'Burn attitude. Holding.'], burning: ['PROP', 'Ignition. Good burn.'], cutoff: ['PROP', 'Cutoff.'] }[d.to];
-    if (call) say(call[0], call[1], { key: `maneuver:${d.to}`, cooldown: d.to === 'burning' || d.to === 'cutoff' ? 10 : 600 });
+    const call = { aligning: ['GNC', 'Maneuvering to burn attitude.'], coasting: ['GNC', 'Burn attitude. Holding.'], burning: ['PROP', 'Ignition. Good burn.'] }[d.to];
+    if (call) say(call[0], call[1], { key: `maneuver:${d.to}`, cooldown: d.to === 'burning' ? 10 : 600 });
   },
   maneuver_sample: (d, { say, state }) => {
     if (d.phase === 'burning') return;
     const mark = crossed(state, 'tig', num(d.eta), BURN_MARKS);
     if (mark) say('FIDO', `T I G minus ${mark >= 120 ? `${mark / 60} minutes` : `${mark} seconds`}.`, { key: `tig:${mark}` });
   },
-  maneuver_execution_returned: (d, { say }) => say([['GNC', `Burn residual ${num(d.last_remaining_dv).toFixed(2)} metres per second.`], ['FIDO', `New orbit ${orbit(d)}.`]], { cooldown: 10 }),
+  maneuver_execution_returned: (d, { say }) => say([['PROP', 'Cutoff.'], ['GNC', `Burn residual ${num(d.last_remaining_dv).toFixed(2)} metres per second.`], ['FIDO', `New orbit ${orbit(d)}.`]], { cooldown: 10 }),
 
   // ------------------------------------------------------------ deorbit
   deorbit_plan_started: (d, { say }) => say('FIDO', `Computing deorbit for ${runwayName(d.target)}.`),
@@ -119,7 +124,14 @@ export const EVENT_CALLS = {
     if (text) say('PROP', `Powered assist, ${text}.`, { key: `assist:${d.to}`, cooldown: 60 });
   },
   terminal_fuel_dump: (d, { say }) => say('PROP', yes(d.active) ? 'Fuel dump open.' : 'Fuel dump closed.', { key: `dump:${d.active}`, cooldown: 60 }),
-  approach_brake: (d, { say }) => say('GNC', yes(d.command) ? 'Speed brake out.' : 'Speed brake in.', { key: 'speedbrake', cooldown: 45 }),
+  // The event repeats, and the brake can cycle quickly. Report a position that
+  // differs from the last one reported, at most every 30 seconds.
+  approach_brake: (d, { say, state, heard }) => {
+    const out = yes(d.command);
+    if (out === (state.get('brake') ?? false) || heard('speedbrake', 30)) return;
+    state.set('brake', out);
+    say('GNC', out ? 'Speed brake out.' : 'Speed brake in.', { key: 'speedbrake', cooldown: 30 });
+  },
   terminal_pitch_saturation: (d, { say }) => yes(d.active) && say('GNC', 'Flight, GNC, pitch command is saturated.', { priority: 'caution', key: 'saturated', cooldown: 60 }),
   landing_gate_ready: (d, { say }) => say('GNC', 'Landing gate ready.', { key: 'gate', cooldown: 60 }),
   landing_handoff: (d, { say }) => say([['GNC', 'Autoland engaged.'], ['TOWER', 'Poseidon, runway is clear, you are cleared to land.'], ['CREW', 'Cleared to land, Poseidon.']], { key: 'cleared', cooldown: 60 }),
@@ -127,8 +139,8 @@ export const EVENT_CALLS = {
   landing_flare_start: (d, { say }) => say('CREW', 'Flare.', { cooldown: 30 }),
   landing_commit_rejected: (d, { say }) => say('GNC', 'Landing gate refused, not stable.', { priority: 'caution' }),
   landing_contact_state: (d, { say }) => /bounce|recontact/.test(d.state) && say('TOWER', d.state === 'bounce' ? 'Bounce.' : 'Back on the runway.', { priority: d.state === 'bounce' ? 'caution' : 'info', cooldown: 4 }),
-  landing_outcome: (d, { say }) => yes(d.success)
-    ? say([['CREW', 'Control, Poseidon, wheels stop.'], ['CAPCOM', 'Copy wheels stop, Poseidon. Welcome home.'], ['FLIGHT', 'All stations, begin safing.'], ['PROP', 'Engines safe.'], ['EECOM', 'Systems safe.'], ['INCO', 'Recorder stays on.']], { key: 'outcome', cooldown: 60 })
+  landing_outcome: (d, { say, heard, mark }) => yes(d.success)
+    ? say([...(heard('stop') ? [] : [['CREW', 'Control, Poseidon, wheels stop.']]), ['CAPCOM', 'Copy wheels stop, Poseidon. Welcome home.'], ['FLIGHT', 'All stations, begin safing.'], ['PROP', 'Engines safe.'], ['EECOM', 'Systems safe.'], ['INCO', 'Recorder stays on.']], { key: 'outcome', cooldown: 60 }, mark('stop'))
     : say([['TOWER', `Poseidon, ${words(d.reason)}. Emergency crews rolling.`], ['FLIGHT', 'All stations, lock the doors. Save your data.']], { priority: 'warning', key: 'outcome', cooldown: 60 }),
   runway_parked: (d, { say }) => say('CREW', 'Parked. Brakes set, autopilot off.'),
 
