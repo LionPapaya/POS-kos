@@ -1151,7 +1151,7 @@ until running = false{
                     "|success="+runway_stop_valid+"|reason="+landing_result_reason).
             }
             set step to "end".
-            if ship:body:name = "Laythe" { terminal_route_park(). }
+            if body_profile_has("wheeled_circuit") { terminal_route_park(). }
             if runway_stop_valid { log_status("Runway landing completed"). }
             else if on_pavement { log_status("Runway landing failed: stopped off centerline"). }
             else { log_status("Runway landing failed: stopped outside runway"). }
@@ -1191,7 +1191,7 @@ until running = false{
         }
         // The Duna controller already cut thrust and restored engine limits.
         // A generic reset would re-enable the RAPIERs or relock pilot throttle.
-        local laythe_runway_stopped is ship:body:name = "Laythe" and landing_ground_contact_seen and
+        local laythe_runway_stopped is body_profile_has("wheeled_circuit") and landing_ground_contact_seen and
             reentry_ground_complete(ship:status,ship:groundspeed).
         if not recovery_owns_cleanup and not substep:startswith("duna_") and not laythe_runway_stopped and
            recovery_result["reason"] <> "laythe_fuel_handoff" { reset_sys(). }

@@ -1,3 +1,4 @@
+RUNONCEPATH("0:/Libraries/lib_body_env.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/terrain_navigation.ks").
 
 
@@ -630,7 +631,7 @@ function vessel_monopropellant_amount {
 }
 
 function envelope_duna_aero_coast {
-    return ship:body:name = "Duna" and defined step and defined landing_method and landing_method = "powered" and
+    return body_profile_has("powered_landing") and defined step and defined landing_method and landing_method = "powered" and
         not (defined abort_state and abort_state:haskey("managed") and abort_state["managed"]) and
         (step:startswith("reentry_") or (step = "ATM_LAND" and defined substep and
             (substep = "duna_glide" or substep = "duna_pitch_prep"))).

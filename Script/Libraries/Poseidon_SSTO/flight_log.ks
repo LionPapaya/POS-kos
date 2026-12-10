@@ -3,8 +3,7 @@
 // Configure this before starting POS:
 //   global POS_LOGGING_MODE is "none" | "low" | "medium" | "high".
 // This file assigns a mode only when the pilot has not set one.  That
-// default is none.  A defined POS_LOGGING_ENABLED true still selects high,
-// and the legacy flag is forced false below so old log statements stay quiet.
+// default is none.
 //
 // All normal-flight records use the same CSV schema so the local replay UI
 // can replay either medium (one sample per second) or high (one sample per
@@ -12,13 +11,7 @@
 // trajectory simulations: simulations must remain free of logging overhead.
 
 if not(defined POS_LOGGING_MODE) {
-    // Preserve the old opt-in switch for existing launch scripts.  The old
-    // flag meant "all diagnostics", which now corresponds to high.
-    if defined POS_LOGGING_ENABLED and POS_LOGGING_ENABLED {
-        global POS_LOGGING_MODE is "high".
-    } else {
-        global POS_LOGGING_MODE is "none".
-    }
+    global POS_LOGGING_MODE is "none".
 }
 
 global POS_LOG_LEVEL is 0.
@@ -26,11 +19,6 @@ if POS_LOGGING_MODE = "low" { set POS_LOG_LEVEL to 1. }
 if POS_LOGGING_MODE = "medium" { set POS_LOG_LEVEL to 2. }
 if POS_LOGGING_MODE = "high" { set POS_LOG_LEVEL to 3. }
 global POS_LOG_ASCENT_DISPLAY_TRANSITION_READY is true.
-
-// The legacy boolean is kept false so old ad-hoc log statements do not create
-// extra files outside the per-flight folder.  A true legacy setting above still
-// selects the new high mode, whose structured per-tick CSV supersedes them.
-set POS_LOGGING_ENABLED to false.
 
 global POS_LOG_DIRECTORY is "/POS_logs".
 global POS_LOG_FLIGHT_FILE is "".

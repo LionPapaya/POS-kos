@@ -1,3 +1,4 @@
+RUNONCEPATH("0:/Libraries/lib_body_env.ks").
 global landing_sites_loaded is true.
 
 // Landing sites for the body POS is currently flying.
@@ -140,12 +141,11 @@ function landing_atmosphere_rejects_guess {
 }
 
 function landing_preset_seeds {
-    local name is ship:body:name.
-    if name = "Duna" {
-        return list(
-            lex("name", "Lowlands", "lat", 0.4, "lng", -30.5, "heading", 90, "length", 2000),
-            lex("name", "Plains", "lat", -28.5, "lng", 36.0, "heading", 90, "length", 2000)
-        ).
+    local presets is body_profile_value("preset_sites", list()).
+    if presets:length > 0 {
+        local seeds is list().
+        for preset in presets { seeds:add(preset:copy). }
+        return seeds.
     }
     if landing_atmosphere_rejects_guess() { return list(). }
     // One surveyed fallback. Latitude 0, longitude 0 is often ocean.
@@ -291,7 +291,7 @@ function landing_rocket_budget {
 }
 
 function landing_uses_duna_profile {
-    return ship:body:name = "Duna" and not (defined abort_state and abort_state:haskey("managed") and abort_state["managed"]).
+    return body_profile_has("powered_landing") and not (defined abort_state and abort_state:haskey("managed") and abort_state["managed"]).
 }
 
 // Conservative full-flow windows covering the powered part of flight 556.
@@ -587,7 +587,7 @@ function landing_prepare_body {
     global landing_method is "".
     global landing_speed_scale is 1.
     global landing_touchdown_speed is 80.
-    if ship:body:name = "Laythe" {
+    if body_profile_has("survey_scan") {
         local scanned_site is landing_load_laythe_scan().
         if scanned_site = "" { print "No saved Laythe runway sites. Run 0:/POS_Laythe_Survey.ks to find strips.". }
         else { global landing_preferred_site is scanned_site. }

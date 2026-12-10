@@ -5,8 +5,41 @@ global body_environment_loaded is true.
 // from the live kOS body: atmosphere height, pressure and oxygen.
 // Vehicle limits stay in AVES. This file only describes the body.
 
+// Per-body behavior table. Name a body here instead of testing ship:body:name
+// in guidance code. An unlisted body takes the generic atmospheric or airless
+// path driven by its live kOS atmosphere data.
+//   home_tuning      Kerbin's historical literals, runway database and entry charts.
+//   wheeled_circuit  Terminal-route circuit and localizer refinements (Laythe).
+//   survey_scan      Loads strips saved by POS_Laythe_Survey.ks.
+//   powered_landing  Glide, then NERV and closed-cycle RAPIER braking (Duna).
+//   preset_sites     Built-in landing seeds offered by the return GUI.
+global body_profiles is lex(
+    "Kerbin", lex("home_tuning", true),
+    "Laythe", lex("wheeled_circuit", true, "survey_scan", true),
+    "Duna", lex(
+        "powered_landing", true,
+        "preset_sites", list(
+            lex("name", "Lowlands", "lat", 0.4, "lng", -30.5, "heading", 90, "length", 2000),
+            lex("name", "Plains", "lat", -28.5, "lng", 36.0, "heading", 90, "length", 2000)
+        )
+    )
+).
+
+function body_profile_value {
+    parameter key, fallback.
+    local name is ship:body:name.
+    if not body_profiles:haskey(name) { return fallback. }
+    if not body_profiles[name]:haskey(key) { return fallback. }
+    return body_profiles[name][key].
+}
+
+function body_profile_has {
+    parameter key.
+    return body_profile_value(key, false).
+}
+
 function body_is_kerbin {
-    return ship:body:name = "Kerbin".
+    return body_profile_has("home_tuning").
 }
 
 function body_has_atmosphere {

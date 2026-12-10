@@ -1,3 +1,4 @@
+RUNONCEPATH("0:/Libraries/lib_body_env.ks").
 // Four-RAPIER-loss recovery with monitored NERV insertion and powered entry.
 // Initial atmospheric margins require KSP/FAR flight calibration.
 function contingency_config {
@@ -963,7 +964,7 @@ function contingency_update {
     }
     // A bound atmosphere-clear orbit is already a successful recovery. Cut
     // thrust and finish without deorbiting or depending on orbit eligibility.
-    if ship:body:name = "Kerbin" and ship:status <> "LANDED" and ship:status <> "SPLASHED" and
+    if body_is_kerbin() and ship:status <> "LANDED" and ship:status <> "SPLASHED" and
        ship:altitude >= ship:body:atm:height and ship:periapsis >= ship:body:atm:height and
        ship:orbit:eccentricity < 1 and
        (not state["orbit_eligible"] or state["orbit_abandoned"] or
@@ -973,7 +974,7 @@ function contingency_update {
         contingency_finish(state,reason,true).
         return.
     }
-    if ship:body:name = "Kerbin" and ship:status <> "LANDED" and ship:status <> "SPLASHED" and
+    if body_is_kerbin() and ship:status <> "LANDED" and ship:status <> "SPLASHED" and
        state["phase"] <> "ocean_ditch" and ship:liquidfuel <= state["lf_reserve"] {
         contingency_release_reserve(state,cfg,"reserve_needed_for_recovery").
     }
@@ -1016,7 +1017,7 @@ function contingency_update {
         }
         return.
     }
-    if ship:body:name <> "Kerbin" {
+    if not body_is_kerbin() {
         contingency_finish(state,"unsupported_body",false,true).
         return.
     }

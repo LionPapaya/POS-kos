@@ -1,3 +1,4 @@
+RUNONCEPATH("0:/Libraries/lib_body_env.ks").
 // Libraries/Poseidon_SSTO/entry_guid.ks
 // Purpose: entry guidance helpers that integrate trajectory simulation with the TEAM interface.
 // - Functions here run `simulate_trajectory*` and use `calc_entry_traj` solver to produce bank profiles.
@@ -1140,7 +1141,7 @@ function reentry_recovery_update {
     // Once at/below the interface, retain entry control while the existing
     // handoff speed gate is pending. There is no descending entry plan to solve.
     local solver_floor is AVES["TEAMAltitude"].
-    if ship:body:name <> "Kerbin" and defined body_environment_loaded and defined runway_altitude {
+    if not body_is_kerbin() and defined runway_altitude {
         set solver_floor to runway_altitude + body_team_agl().
     }
     if ship:altitude <= solver_floor {

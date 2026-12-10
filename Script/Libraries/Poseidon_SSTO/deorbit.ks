@@ -1,3 +1,4 @@
+RUNONCEPATH("0:/Libraries/lib_body_env.ks").
 // Analytic impulsive two-body planner. No nodes, controls, trajectory simulator,
 // or logger calls: caller owns review, finite-burn admission and event logging.
 // target_site is a GeoCoordinates on the current body. Distances are metres.
@@ -24,7 +25,7 @@ function deorbit_config {
     local max_entry_angle is -0.1.
     // Kerbin keeps the literals above. Other atmospheres scale the corridor
     // with pressure, atmosphere height and body radius.
-    if defined body_environment_loaded and ship:body:name <> "Kerbin" and ship:body:atm:exists {
+    if not body_is_kerbin() and ship:body:atm:exists {
         // Named copies of the Kerbin corridor above. The Kerbin return path
         // keeps its own literals. A Laythe or Duna flight replaces these.
         local kerbin_interface_alt is 60000.
@@ -144,7 +145,7 @@ function deorbit_empty {
 // raise periapsis with departure height to avoid a steep high-energy entry.
 function deorbit_periapsis_for_height {
     parameter height_m.
-    if ship:body:name = "Kerbin" or not ship:body:atm:exists {
+    if body_is_kerbin() or not ship:body:atm:exists {
         if height_m < 200000 { return -10000+20000*max(0,(height_m-80000)/120000). }
         return min(30000,10000+20000*(height_m-200000)/800000).
     }

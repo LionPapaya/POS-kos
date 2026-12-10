@@ -2,9 +2,6 @@
 // Purpose: top-level launcher/menu for Poseidon scripts.
 // - Loads shared libraries and selects the appropriate Poseidon sub-script (orbit, reentry, docking) based on vessel conditions.
 set CONFIG:IPU to 2000.
-if not(defined(POS_LOGGING_ENABLED)) {
-    global POS_LOGGING_ENABLED is false.
-}
 //run "POS_AI.ks".
 RUNONCEPATH("0:/Libraries/rsvp/main.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/flight_log.ks").
@@ -19,6 +16,16 @@ RUNONCEPATH("0:/Libraries/lib_input_terminal.ks").
 RUNONCEPATH("0:/Libraries/lib_aerostr.ks").
 RUNONCEPATH("0:/Libraries/lib_location_constants.ks").
 RUNONCEPATH("0:/Libraries/lib_aerosim.ks").
+
+// True when stopped on a mapped Kerbin runway, close enough to its threshold
+// that the ascent program's runway geometry applies.
+function pos_on_departure_runway {
+    if not body_is_kerbin() { return false. }
+    if ship:groundspeed > 2 { return false. }
+    local runway is find_active_runway().
+    if runway["heading"] < 0 { return false. }
+    return calcdistance_m(ship:geoposition, runway["start"]) < 3000.
+}
 
 global manual_logging_active is false.
 local manual_saved_log_mode is POS_LOGGING_MODE.
@@ -82,22 +89,17 @@ until closed{
         poseidon_gui_main:show().
     }
     if main_step = "findstep"{
-        
-        if ship:body:atm:exists{
-        if ship:altitude > ship:body:atm:HEIGHT{
-            set main_step to "ask_Step".
+        // Airborne in an atmosphere: return/landing. Space or airless: menu.
+        // Landed: start the runway ascent only when parked on a Kerbin runway;
+        // after a landing anywhere else, stay in the menu.
+        set main_step to "ask_Step".
+        if ship:body:atm:exists {
+            if alt:radar < 10 {
+                if pos_on_departure_runway() { set main_step to "POS1". }
+            } else if ship:altitude < ship:body:atm:height {
+                set main_step to "POS3".
+            }
         }
-        if ship:altitude < ship:body:atm:HEIGHT{
-            set main_step to "POS3".
-        }
-        if alt:radar < 10{
-            set main_step to "POS1".
-        }
-        }else{
-            set main_step to "ask_Step".
-        }
-        
-
     }
     if main_step = "ask_Step"{
         poseidon_gui_main:show().
@@ -140,6 +142,16 @@ until closed{
     if main_step = "POS2"{
         poseidon_gui_main:hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Docking.ks").
+        set main_step to "ask_Step".
+    }
+    if main_step = "Undock"{
+        poseidon_gui_main:hide().
+        runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Undock.ks").
+        set main_step to "ask_Step".
+    }
+    if main_step = "Budget"{
+        poseidon_gui_main:hide().
+        runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Budget.ks").
         set main_step to "ask_Step".
     }
     wait 0.

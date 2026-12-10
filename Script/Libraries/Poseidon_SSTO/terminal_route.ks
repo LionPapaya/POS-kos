@@ -1,3 +1,4 @@
+RUNONCEPATH("0:/Libraries/lib_body_env.ks").
 // Terminal-area route and energy manager for Poseidon.
 //
 // The planner deliberately separates energy management from final approach:
@@ -966,7 +967,7 @@ function terminal_route_geometry {
     local bearing_from_threshold is heading_between(runway_start,ship:geoposition).
     local bearing_error is normalized_heading_error(bearing_from_threshold,outward_heading).
     local along_track is distance * cos(bearing_error).
-    if ship:body:name = "Laythe" and along_track > 25 {
+    if body_profile_has("wheeled_circuit") and along_track > 25 {
         // The inbound course on this near-polar runway changes along the
         // extended centerline. Compare ground track with the local course.
         local course_reference is get_geoposition_along_heading(runway_start,outward_heading,along_track).
@@ -1040,7 +1041,7 @@ function terminal_route_go_around_allowed {
 
 function terminal_laythe_retry_allowed {
     parameter route, retry_reason.
-    if ship:body:name <> "Laythe" { return true. }
+    if not body_profile_has("wheeled_circuit") { return true. }
 
     // The previous Laythe retry spent about 136 LF before reaching base.
     // Use that as a floor and retain fuel for final and flare. Consumption
@@ -1640,7 +1641,7 @@ function terminal_route_final_energy_check {
     local horizontal_speed is sqrt(max(0,ship:velocity:surface:mag^2-ship:verticalspeed^2)).
     local closure_speed is horizontal_speed * max(0,cos(geometry["heading_error"])).
     local hold_geometry_ok is true.
-    if ship:body:name = "Laythe" {
+    if body_profile_has("wheeled_circuit") {
         // Sideways motion on base does not give us infinite descent time.
         // Budget for the actual speed after turning onto the localizer.
         set closure_speed to max(horizontal_speed,reference_speed).
@@ -1676,7 +1677,7 @@ function terminal_route_init {
     local alignment_error is abs(arrival_geometry["heading_error"]).
     local alignment_factor is (1 - cos(alignment_error)) / 2.
     local base_offset is geometry_config["wide_base_offset"] * alignment_factor.
-    if ship:body:name = "Laythe" {
+    if body_profile_has("wheeled_circuit") {
         // Capture the inbound ground track while there is still room to
         // descend, and give the turn a usable lateral lead even on retries.
         set final_distance to max(final_distance,18000).
@@ -2237,7 +2238,7 @@ function terminal_route_update {
     terminal_route_measure_energy(route).
     local geometry is terminal_route_geometry().
     set route["geometry"] to geometry.
-    if ship:body:name = "Laythe" and route["phase"] = "base" and not route["laythe_localizer_active"] and
+    if body_profile_has("wheeled_circuit") and route["phase"] = "base" and not route["laythe_localizer_active"] and
        (calcdistance_m(ship:geoposition,route["base_fix"]) < 9000 or
         abs(geometry["heading_error"]) < 30 and abs(geometry["cross_track"]) < 3500) {
         set route["laythe_localizer_active"] to true.
@@ -2282,7 +2283,7 @@ function terminal_route_update {
         set target_altitude to max(target_altitude, runway_altitude + 100).
     }
     local laythe_base_ceiling is 0.
-    if ship:body:name = "Laythe" and (route["phase"] = "base" or route["phase"] = "downwind") {
+    if body_profile_has("wheeled_circuit") and (route["phase"] = "base" or route["phase"] = "downwind") {
         local capture_distance is AVES["glideslope"]["preflare_start"].
         local capture_profile is calculate_glideslope_profile(capture_distance).
         local final_fix_distance is calcdistance_m(route["final_fix"],runway_start).
@@ -2375,7 +2376,7 @@ function terminal_route_update {
         terminal_route_change_phase(route,"base").
     } else if route["phase"] = "base" and phase_elapsed > config_TR["phase_change_delay"] {
         local join_final is captured_target.
-        if ship:body:name = "Laythe" {
+        if body_profile_has("wheeled_circuit") {
             local capture_distance is AVES["glideslope"]["preflare_start"].
             set join_final to route["laythe_localizer_active"] and geometry["along_track"] > capture_distance and
                 abs(geometry["cross_track"]) <= 1000 and abs(geometry["heading_error"]) <= 15.
@@ -2680,7 +2681,7 @@ function terminal_route_update {
     set brake_decision["command"] to brake_timing["command"].
     if brake_timing["delayed"] { set brake_decision["reason"] to "engagement_delay". }
     set route["recovery_throttle_floor"] to terminal_recovery_throttle_floor(route["phase"],descent_recovery_active,config_TR).
-    local laythe_circuit_descent is ship:body:name = "Laythe" and
+    local laythe_circuit_descent is body_profile_has("wheeled_circuit") and
         (route["phase"] = "base" or route["phase"] = "downwind") and
         ship:altitude > route["target_altitude"] + 200 and alt:radar > 800.
     if laythe_circuit_descent <> route["laythe_circuit_descent"] {

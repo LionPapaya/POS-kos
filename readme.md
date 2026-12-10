@@ -28,6 +28,8 @@ Same-body rendezvous plans and executes a two-burn intercept and matches the tar
 
 The Docking program handles the close-range approach. It selects compatible docking ports, approaches a stand-off point on the target port's axis, aligns the craft, and uses RCS translation for final closure. The docking window provides Pause/Resume and Abort controls.
 
+**Undock and Depart** reverses a docking. It releases the docked port, holds attitude, and backs away on RCS along the port axis to a stand-off distance, 75 m by default. The default back-away speed is 0.5 m/s, with a maximum of 1 m/s. It then nulls the relative velocity. An optional small RCS separation burn of up to 5 m/s follows. The main engines are never used. If Poseidon is already free but another vessel is within 300 m, only the back-away runs. The undock release itself has not been tested in KSP or the simulator.
+
 ## Atmospheric return and runway landing
 
 The return program plans and executes a deorbit maneuver and guides the Poseidon to a landing on the atmosphere-bearing body it is currently orbiting. Airless bodies stay on the vacuum landing program.
@@ -44,11 +46,19 @@ On a Duna trajectory that already enters the atmosphere, open POS3 with DAP in A
 
 Terrain protection monitors the projected flight path and can command a recovery pull-up. The return GUI combines flight data, guidance status, energy-versus-range charts, predicted trajectory markers, and terminal-area approach displays. The chart pages change with the entry and approach phase.
 
-## Aerobraking
+## Aerobraking and aerocapture
 
-The Aerobraking program controls one atmospheric pass with either the AVES angle-of-attack schedule or a fixed angle of attack, together with a pilot-selected bank. Its GUI predicts the final apoapsis for the selected settings and updates the prediction as the flight progresses.
+The Aerobraking program has three modes, selected in its window. Every mode uses the AVES angle-of-attack schedule or a fixed angle of attack and never deploys the air or wheel brakes. The automatic modes work on any body with an atmosphere (Kerbin, Laythe, Duna, Eve); atmosphere height and pressure come from the live body.
 
-Cancel returns to the POS launcher and restores CSS if it was previously selected; otherwise control returns to OFF. A completed atmospheric exit returns to the launcher. If apoapsis falls below the top of the atmosphere, the program hands control to the atmospheric return program.
+- **Manual pass** flies one atmospheric pass with a pilot-selected bank. The GUI predicts the final apoapsis for the selected settings and updates it as the flight progresses.
+- **Aerocapture** starts from a hyperbolic or highly eccentric arrival whose periapsis lies inside the atmosphere. Enter the capture apoapsis and press **Engage automatic guidance**. POS predicts the pass from the atmosphere interface and adjusts the bank magnitude continuously: more bank lowers the exit apoapsis, less bank raises it. A predicted crash or a pass that never leaves the atmosphere counts as too low and an escape as too high, so guidance avoids both whenever the bank range allows. Where a crash and the target lie close together, guidance favours the side that leaves the atmosphere. The GUI shows the predicted exit apoapsis against the target. After the exit POS can raise periapsis above the atmosphere with a NERV burn at apoapsis.
+- **Campaign** reduces a closed orbit to a final apoapsis over several passes. Each pass targets the current apoapsis minus the per-pass maximum drop, which also limits heating. If periapsis is above the requested pass periapsis, POS lowers it first with a small NERV burn at apoapsis. Between passes it time-warps to just before the next atmosphere entry. If the bank reaches its limit and the pass misses its target, POS trims periapsis by a small burn before the next pass. When apoapsis is within tolerance of the final target, or the pass limit is reached, POS raises periapsis with a NERV burn at apoapsis. The default tolerance is the larger of 5 km and 3% of the target.
+
+The slider sign selects which side the automatic bank is flown on. Burns run through the normal POS maneuver executor and cannot be cancelled while they run. The bank predictor uses the same FAR force queries as the manual preview, with 4 s Heun steps at Kerbin pressure and finer steps in denser atmospheres such as Eve. It has a bounded per-tick cost and a 10 s solve budget.
+
+Cancel returns to the POS launcher and restores CSS if it was previously selected; otherwise control returns to OFF. A completed manual pass returns to the launcher. If a closed orbit's apoapsis falls below the top of the atmosphere, the program hands control to the atmospheric return program.
+
+Aerocapture and the campaign have been exercised only in the local simulator, not in KSP with FAR. Use conservative targets and watch the first passes.
 
 ## Flight recovery
 
@@ -76,6 +86,12 @@ Begin from a stable orbit with sufficient NERV thrust and fuel. The program requ
 
 Vacuum ascent accepts a circular-orbit altitude and inclination. RCS pitches the landed craft onto its rear support. A short closed-cycle RAPIER boost lifts it clear of the tail and landing gear, after which it retracts the gear and climbs on NERV propulsion. Guidance builds apoapsis and executes circularization before returning to the POS menu.
 
+## Delta-v and fuel budget
+
+**Delta-v Budget** in the program selector opens a read-only page. It shows current mass, liquid fuel and oxidizer, and the vacuum delta-v and TWR for NERV-only and closed-cycle-RAPIER-only flight. It also shows a combined figure that uses closed cycle on all oxidizer, then the NERVs on the remaining fuel. Live engine ISP and thrust are used. While the RAPIERs are in air-breathing mode, their closed-cycle figures fall back to stock values; the page says when it does this.
+
+The mission budget subtracts a deorbit estimate: the burn at apoapsis that lowers periapsis to half the atmosphere height. On Duna it also holds back the powered-landing propellant reserve from `lib_landing_sites.ks`. On airless bodies it reserves about 1.15 times orbital speed for deorbit and powered descent. Kerbin and Laythe wheeled landings need no powered reserve. The page shows the spare NERV delta-v and whether the reserves are met. All figures are estimates. The page never changes engines, modes or controls.
+
 ## Installation and operation
 
 The scripts are intended for Kerbal Space Program 1.12.5 with kOS, Giulio Dondi's Ferram fork, and the kOS Ferram integration that exposes the aerodynamic-force queries used by guidance.
@@ -88,7 +104,7 @@ The scripts are intended for Kerbal Space Program 1.12.5 with kOS, Giulio Dondi'
 runpath("0:/POS.ks").
 ```
 
-The launcher chooses its initial program from the vessel's altitude and atmospheric state. Its program selector provides access to Launch, Landing, Aerobraking, Orbital Maneuvering, Docking, vacuum landing, vacuum ascent, and manual flight recording. The control selector offers automatic guidance, control-stick steering (CSS), and OFF.
+The launcher chooses its initial program from the vessel's situation: stopped on a Kerbin runway it opens Launch, in flight inside an atmosphere it opens Landing, and otherwise (in space, or landed anywhere else, such as after a Laythe or Duna landing) it shows the program selector. Its program selector provides access to Launch, Landing, Aerobraking (manual pass, aerocapture and multi-pass campaign), Orbital Maneuvering, Docking, Undock and Depart, Delta-v Budget, vacuum landing, vacuum ascent, and manual flight recording. The control selector offers automatic guidance, control-stick steering (CSS), and OFF.
 
 The scripts use the `0:/` archive path. Keep the libraries and images at the corresponding paths when copying the files.
 
@@ -102,9 +118,9 @@ The scripts use the `0:/` archive path. Keep the libraries and images at the cor
 | `Script/POS4.ks` | Vacuum landing at supplied coordinates |
 | `Script/POS5.ks` | Vacuum landing at a convenient site |
 | `Script/POS6.ks` | Vacuum ascent |
-| `Script/POS7.ks` | Aerobraking |
+| `Script/POS7.ks` | Aerobraking, aerocapture and aerobraking campaign |
 
-Orbital Maneuvering and Docking are available through the main launcher.
+Orbital Maneuvering, Docking, Undock and Depart, and Delta-v Budget are available through the main launcher.
 
 ## Flight recording
 
@@ -119,6 +135,10 @@ The modes are `none`, `low` for events and state changes, `medium` for events pl
 
 Manual Flight Logging records a pilot-flown session from the main menu, with OFF for manual control or CSS for assisted steering. Stopping the recording returns to the program selector.
 
+## Validation status
+
+[docs/validation.md](docs/validation.md) lists which flows have been flown in KSP, which rest on fitted or estimated numbers, and what still needs flight evidence.
+
 ## Code and assets
 
 | Path | Contents |
@@ -128,7 +148,7 @@ Manual Flight Logging records a pilot-flown session from the main menu, with OFF
 | `Script/Libraries/Poseidon_SSTO/` | Vehicle configuration, control, guidance, recovery, and GUI code |
 | `Script/Libraries/rsvp/` | Orbital transfer and maneuver calculations |
 | `Script/Libraries/gui_images/` | GUI backgrounds, charts, markers, and controls |
-| `Script/Libraries/lib_*.ks` | Shared navigation, aerodynamics, math, and input helpers |
+| `Script/Libraries/lib_*.ks` | Shared navigation, aerodynamics, math, and input helpers; `lib_body_env.ks` holds the per-body behaviour table |
 | `Poseidon SSTO Block 2.craft` | Poseidon reference craft |
 
 ## Credits

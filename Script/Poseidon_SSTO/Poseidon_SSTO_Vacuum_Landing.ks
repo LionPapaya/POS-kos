@@ -64,7 +64,6 @@ function pdi_run {
         global vacuum_landing_active is true.
     } else { set vacuum_landing_active to true. }
     if not (defined rapier_mode) { global rapier_mode is "off". }
-    if not (defined POS_LOGGING_ENABLED) { global POS_LOGGING_ENABLED is false. }
     flight_log_begin("vacuum_landing").
     rapiersoff(). nervson().
     sas off. rcs on.

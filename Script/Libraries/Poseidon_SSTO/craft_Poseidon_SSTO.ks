@@ -64,10 +64,12 @@ function reset_sys{
 }
 
 function check_inputs{
-    if TargetApoapsis < TargetPeriapsis or TargetPeriapsis < 75000 or TargetInclination < 0 or TargetInclination > 180 or TargetApoapsis > BODY:soiradius{
+    // Lowest accepted periapsis: 75 km on Kerbin, atmosphere top + 5 km elsewhere.
+    local min_periapsis is body_entry_gate("init").
+    if TargetApoapsis < TargetPeriapsis or TargetPeriapsis < min_periapsis or TargetInclination < 0 or TargetInclination > 180 or TargetApoapsis > BODY:soiradius{
     set step to "end".
     set Lastest_status to "wrong setup".
-    flight_log_event("input_invalid","apoapsis=" + TargetApoapsis + "|periapsis=" + TargetPeriapsis + "|inclination=" + TargetInclination).
+    flight_log_event("input_invalid","apoapsis=" + TargetApoapsis + "|periapsis=" + TargetPeriapsis + "|inclination=" + TargetInclination + "|min_periapsis=" + min_periapsis).
     }
 }
 
