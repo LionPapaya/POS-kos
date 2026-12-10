@@ -39,4 +39,14 @@ button{cursor:pointer}button:hover{border-color:var(--ice)}button[aria-pressed=t
 .feed time{color:var(--dim);margin-right:8px}.feed b{color:var(--ice);margin-right:8px;font-weight:600}
 .feed .caution{color:#ffd27a}.feed .warning{color:#ff9d91;font-weight:600}.feed .warning b{color:#ff9d91}
 .note{color:var(--dim);font-size:11px;margin:6px 0 0}
+.procedures{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px;align-items:start}
+.procedures article{background:var(--panel2);border-radius:5px;padding:8px 10px}
+.procedures h3{margin:0 0 4px;font:600 12px var(--disp);letter-spacing:.14em;text-transform:uppercase;display:flex;justify-content:space-between}
+.procedures h3 small{color:var(--dim);font-weight:400}
+.procedures ol{list-style:none;margin:0;padding:0;font:12px/1.5 var(--mono)}
+.procedures li{display:grid;grid-template-columns:12px 52px 1fr auto;gap:6px;align-items:baseline;padding:2px 0;color:var(--dim)}
+.procedures li i::before{content:'○'}.procedures li b{font-weight:400;font-size:10px}.procedures li time{font-size:10px}
+.procedures li.done{color:var(--txt)}.procedures li.done i::before{content:'✓';color:#2fd45a}
+.procedures li.next{color:#ffd27a}.procedures li.next i::before{content:'▸'}
+.procedures li.unseen i::before{content:'–'}
 @media (max-width:1000px){.card{grid-column:span 12}#board{grid-template-columns:repeat(3,minmax(0,1fr))}}

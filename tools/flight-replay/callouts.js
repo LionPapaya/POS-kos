@@ -2,8 +2,10 @@
 // station board, all derived from logged telemetry. These are a viewer effect.
 // POS neither makes nor hears them, and the thresholds are not flight limits.
 // Pure functions; node --test covers them.
-import { raw, activeBankCommand, bankSign, SENTINEL, humanize, SURFACE_GRAVITY } from './replay-analysis.js';
+import { raw, bankSign, SENTINEL, humanize, SURFACE_GRAVITY } from './replay-analysis.js';
 import { aoaError, bankError } from './replay-anomalies.js';
+import { runwayDistance } from './replay-compare.js';
+import { EVENT_CALLS, eventDetail } from './callouts-events.js';
 
 export const STATIONS = {
   FLIGHT: { name: 'Flight Director', pitch: .85, rate: 1.02 },
@@ -14,6 +16,7 @@ export const STATIONS = {
   EECOM: { name: 'Systems', pitch: 1.08, rate: 1 },
   INCO: { name: 'Telemetry', pitch: 1.25, rate: 1.05 },
   TOWER: { name: 'Tower', pitch: .9, rate: 1.15 },
+  CREW: { name: 'Poseidon', pitch: 1.12, rate: 1.1 },
   GPWS: { name: 'Cockpit warning', pitch: .65, rate: 1.18 },
 };
 
@@ -27,35 +30,126 @@ const gLoad = row => Math.hypot(val(row, 'acceleration_x'), val(row, 'accelerati
 const gearKnownUp = row => row.terminal_gear !== undefined && row.terminal_gear !== '' && !truthy(row.terminal_gear);
 const ALTITUDE_CALLS = [2500, 1000, 500, 300, 200, 100, 50, 40, 30, 20, 10];
 
+// What is said when the flight program enters a step: one line or an exchange.
 const PHASE_CALLS = {
-  launch: ['TOWER', 'Poseidon, you are cleared for takeoff.'],
-  rotate: ['FIDO', 'Rotate.'],
-  speed_build: ['FIDO', 'Speed build, trajectory nominal.'],
-  high_altitude_climb: ['FIDO', 'High altitude climb.'],
-  Deorbit: ['FIDO', 'Deorbit sequence in work.'],
-  reentry_high: ['FLIGHT', 'Entry interface. All stations, monitor.'],
-  reentry_mid: ['FIDO', 'Mid entry, ranging to the site.'],
-  reentry_low: ['FIDO', 'Low entry. Energy management active.'],
-  TEAM: ['CAPCOM', 'Poseidon, terminal area. Energy management is yours.'],
-  landing: ['TOWER', 'Poseidon, runway in sight, continue.'],
-  end: ['FLIGHT', 'Sequence complete.'],
+  launch: [['TOWER', 'Poseidon, Tower, you are cleared for takeoff.'], ['CREW', 'Cleared for takeoff, Poseidon.']],
+  rotate: [['FIDO', 'Rotate.']],
+  ascent_alignment: [['GNC', 'Turning to the ascent heading.']],
+  speed_build: [['FIDO', 'Speed build, trajectory nominal.']],
+  high_altitude_climb: [['FIDO', 'High altitude climb.'], ['CAPCOM', 'Poseidon, negative return.'], ['CREW', 'Negative return.']],
+  closed_cycle_climb: [['PROP', 'Closed cycle climb, oxidizer flowing.'], ['CAPCOM', 'Poseidon, press to orbit.'], ['CREW', 'Press to orbit.']],
+  nerv_assist: [['PROP', 'NERV assist.']],
+  apoapsis_build: [['FIDO', 'Building apoapsis.']],
+  circ: [['FIDO', 'Circularization next.']],
+  rendezvous_window: [['FIDO', 'Waiting for the rendezvous window.']],
+  Deorbit: [['FLIGHT', 'All stations, deorbit preparation.']],
+  coast_to_atmosphere: [['FIDO', 'Coasting to the atmosphere.']],
+  aerobraking: [['FIDO', 'Aerobraking.']],
+  reentry_high: [['FLIGHT', 'Entry interface. All stations, monitor.']],
+  reentry_mid: [['FIDO', 'Mid entry, ranging to the site.']],
+  reentry_low: [['FIDO', 'Low entry. Energy management active.']],
+  TEAM: [['CAPCOM', 'Poseidon, terminal area. Energy management is yours.'], ['CREW', 'Terminal area, Poseidon.']],
+  ATM_LAND: [['FIDO', 'Powered atmospheric landing sequence.']],
+  landing: [['TOWER', 'Poseidon, Tower, runway in sight, continue.']],
+  end: [['FLIGHT', 'Sequence complete.']],
+  manual_flight: [['CAPCOM', 'Poseidon, manual flight, you have control.'], ['CREW', 'I have control.']],
+  vacuum_node_review: [['FIDO', 'Deorbit node ready for review.']],
+  vacuum_node_coast: [['FIDO', 'Coasting to the descent burn.']],
+  vacuum_node_burn: [['PROP', 'Descent orbit insertion.']],
+  vacuum_coast: [['FIDO', 'Coasting to powered descent initiation.']],
+  vacuum_pdi: [['FLIGHT', 'All stations, go for powered descent.'], ['CAPCOM', 'Poseidon, you are go for powered descent.'], ['CREW', 'Go for powered descent.']],
+  vacuum_pitch_over: [['GNC', 'Pitch over. Landing site in view.']],
+  vacuum_translate: [['GNC', 'Translating to the pad.']],
+  vacuum_terminal_align: [['GNC', 'Terminal alignment.']],
+  vacuum_emergency_brake: [['GNC', 'Flight, GNC, emergency braking.']],
+  vacuum_ascent_orient_vertical: [['CREW', 'Liftoff sequence, going vertical.']],
+  vacuum_ascent_nerv_climb: [['PROP', 'NERV climb.']],
+  vacuum_ascent_circularize: [['FIDO', 'Circularizing.']],
+  rtls: [['FIDO', 'Return to launch site in work.']],
+  contingency_abort: [['FLIGHT', 'Contingency abort in work.']],
 };
 
-export function createCaller() {
-  let previous = null, startedAt = 0, ready = false, sign = -1;
-  const last = new Map(), since = new Map();
-  let lowestCall = Infinity;
+// Polls Flight runs on its own before a point of no return.
+const MILESTONES = { launch: 'takeoff', reentry_high: 'entry' };
 
-  function reset() { previous = null; ready = false; last.clear(); since.clear(); lowestCall = Infinity; }
+// A routine station report, from whatever the sample holds for this phase.
+function statusReport(row, turn) {
+  const step = row.step || '', speed = val(row, 'surface_speed'), alt = val(row, 'altitude'), vs = val(row, 'vertical_speed');
+  const aoa = val(row, 'aoa_actual'), range = runwayDistance(row, row);
+  const trend = vs > 5 ? `climbing ${Math.round(vs)}` : vs < -5 ? `descending ${Math.round(-vs)}` : 'level';
+  const reports = [];
+  const add = (station, text) => reports.push([station, text]);
+  if (!airborne(row)) return null;
+  if (/TEAM|landing/.test(step)) {
+    const profile = val(row, 'terminal_profile_altitude'), delta = alt - profile;
+    if (profile > 0) add('TOWER', `Poseidon, ${Number.isFinite(range) ? `${km(range)} out, ` : ''}${delta > 150 ? `${Math.round(delta)} metres high` : delta < -150 ? `${Math.round(-delta)} metres low` : 'on profile'}.`);
+    if (Number.isFinite(val(row, 'airspeed'))) add('CREW', `${Math.round(val(row, 'airspeed'))} metres per second, ${trend}.`);
+    const cross = val(row, 'terminal_cross_track');
+    if (/final/i.test(row.terminal_phase || '') && Number.isFinite(cross)) add('GNC', Math.abs(cross) < 20 ? 'On centreline.' : `${Math.round(Math.abs(cross))} metres off centreline.`);
+  } else if (/reentry|Deorbit|aerobraking/.test(step) && alt < 70000) {
+    const pct = val(row, 'entry_energy_reference') > 0 ? -100 * val(row, 'entry_energy_error') : NaN;
+    add('FIDO', `${Number.isFinite(range) ? `Range ${Math.round(range / 1000)}, ` : ''}altitude ${Math.round(alt / 1000)}, speed ${Math.round(speed)}${Number.isFinite(pct) ? Math.abs(pct) < 3 ? ', energy on reference' : `, energy ${Math.abs(pct).toFixed(0)} percent ${pct > 0 ? 'high' : 'low'}` : ''}.`);
+    if (Number.isFinite(aoa) && Number.isFinite(val(row, 'roll'))) add('GNC', `Angle of attack ${Math.round(aoa)}, bank ${Math.round(Math.abs(val(row, 'roll')))}, ${Math.abs(aoaError(row)) > 5 ? 'working to the command' : 'tracking'}.`);
+    if (Number.isFinite(gLoad(row))) add('EECOM', `Loads ${gLoad(row).toFixed(1)} g.`);
+    add('INCO', 'Flight, INCO, data is solid.');
+  } else if (row.program === 'ascent') {
+    add('FIDO', `Altitude ${(alt / 1000).toFixed(1)}, speed ${Math.round(speed)}, ${trend}.`);
+    if (Number.isFinite(val(row, 'thrust'))) add('PROP', `${Math.round(val(row, 'thrust'))} kilonewtons of thrust.`);
+    if (Number.isFinite(val(row, 'heading'))) add('GNC', `Guidance is good, heading ${Math.round(val(row, 'heading'))}.`);
+    if (Number.isFinite(val(row, 'mass'))) add('EECOM', `Mass ${val(row, 'mass').toFixed(1)} tonnes, systems nominal.`);
+  } else if (/orbiting|sub_orbital|escaping/i.test(row.vessel_status || '')) {
+    add('FIDO', `Tracking good, altitude ${Math.round(alt / 1000)} kilometres.`);
+    add('EECOM', 'Flight, EECOM, systems nominal.');
+    add('INCO', 'Flight, INCO, good link.');
+    add('GNC', 'Attitude stable.');
+  }
+  const usable = reports.filter(([, text]) => !text.includes('NaN'));
+  return usable.length ? usable[turn % usable.length] : null;
+}
+
+// `chatter`: 'essential' keeps only cautions, warnings and cockpit calls,
+// 'standard' adds the radio exchanges, 'busy' reports more often.
+const REPORT_INTERVAL = { standard: 75, busy: 30 };
+
+export function createCaller({ chatter = 'standard' } = {}) {
+  let previous = null, startedAt = 0, ready = false, sign = -1, mode = chatter;
+  const last = new Map(), since = new Map(), marks = new Map();
+  let lowestCall = Infinity, lastSpoke = 0, turn = 0, calls = [];
+
+  function reset() { previous = null; ready = false; last.clear(); since.clear(); marks.clear(); lowestCall = Infinity; lastSpoke = 0; turn = 0; }
+
+  // `say(station, text, options)` or `say([[station, text], ...], options)`.
+  // `key` throttles a repeat: nothing with the same key for `cooldown` seconds.
+  const sayAt = time => (station, text, options) => {
+    const exchange = Array.isArray(station);
+    const lines = exchange ? station : [[station, text]];
+    const { priority = 'info', key = `${lines[0][0]}:${lines[0][1]}`, cooldown = 20 } = (exchange ? text : options) || {};
+    if (time - (last.get(key) ?? -Infinity) < cooldown) return;
+    last.set(key, time);
+    if (mode === 'essential' && priority === 'info' && lines[0][0] !== 'GPWS' && lines[0][1] !== 'Touchdown.') return;
+    lastSpoke = time;
+    // A value the log left empty must never be read out.
+    for (const [from, line] of lines) if (!/NaN|undefined/.test(line)) calls.push({ time, station: from, text: line, priority });
+  };
+
+  // A go/no-go round before a milestone, once per milestone.
+  const goPollAt = time => milestone => {
+    if (mode === 'essential' || !previous || time - (last.get(`poll:${milestone}`) ?? -Infinity) < 600) return;
+    last.set(`poll:${milestone}`, time);
+    lastSpoke = time;
+    calls.push(...poll(stationBoard(previous.row, { bankConvention: sign }), time, milestone));
+  };
+
+  // One decision event from events.csv.
+  function event(entry, time) {
+    calls = [];
+    EVENT_CALLS[entry.event]?.(eventDetail(entry.detail), { say: sayAt(time), goPoll: goPollAt(time), state: marks });
+    return calls;
+  }
 
   function feed(row, time) {
-    const calls = [];
-    // `key` throttles a repeat: nothing with the same key for `cooldown` s.
-    const say = (station, text, { priority = 'info', key = `${station}:${text}`, cooldown = 20 } = {}) => {
-      if (time - (last.get(key) ?? -Infinity) < cooldown) return;
-      last.set(key, time);
-      calls.push({ time, station, text, priority });
-    };
+    calls = [];
+    const say = sayAt(time);
     // True once a condition has held for `seconds`.
     const held = (key, condition, seconds) => {
       if (!condition) { since.delete(key); return false; }
@@ -77,8 +171,8 @@ export function createCaller() {
 
     // ------------------------------------------------ transitions
     if (row.step && row.step !== a.step) {
-      const [station, text] = PHASE_CALLS[row.step] || ['FIDO', `${humanize(row.step)}.`];
-      say(station, text, { key: `step:${row.step}`, cooldown: 30 });
+      say(PHASE_CALLS[row.step] || [['FIDO', `${humanize(row.step)}.`]], { key: `step:${row.step}`, cooldown: 30 });
+      if (MILESTONES[row.step]) goPollAt(time)(MILESTONES[row.step]);
     }
     if (row.terminal_phase && row.terminal_phase !== a.terminal_phase && !inactive(row.terminal_phase)) {
       if (/go_around/i.test(row.terminal_phase)) say('TOWER', 'Poseidon, go around. I say again, go around.', { priority: 'caution', cooldown: 15 });
@@ -98,7 +192,7 @@ export function createCaller() {
     if (row.vacuum_phase && row.vacuum_phase !== a.vacuum_phase && !inactive(row.vacuum_phase)) say('GNC', `${humanize(row.vacuum_phase)}.`, { key: `vacuum:${row.vacuum_phase}` });
     const status = String(row.vessel_status || '').toUpperCase();
     if (status === 'ORBITING' && String(a.vessel_status).toUpperCase() !== 'ORBITING') say('FIDO', 'We show a stable orbit.', { cooldown: 120 });
-    if (surface(a) && flying) say('TOWER', 'Liftoff.', { key: 'liftoff', cooldown: 15 });
+    if (surface(a) && flying) say([['TOWER', 'Liftoff.'], ['CAPCOM', 'Poseidon, we see you airborne.']], { key: 'liftoff', cooldown: 15 });
     if (airborne(a) && surface(row)) {
       const sink = -Math.min(val(a, 'vertical_speed'), val(row, 'vertical_speed'));
       say('TOWER', sink > 8 ? 'Hard impact on touchdown!' : sink > 4 ? 'Touchdown, that was a firm one.' : 'Touchdown.', { key: 'touchdown', cooldown: 4, priority: sink > 8 ? 'warning' : sink > 4 ? 'caution' : 'info' });
@@ -107,7 +201,7 @@ export function createCaller() {
 
     // ------------------------------------------------ cockpit warnings
     const descending = flying && vs < -1;
-    if (truthy(row.gpws_pullup_active)) say('GPWS', 'Pull up! Pull up!', { priority: 'warning', key: 'pullup', cooldown: 3 });
+    if (truthy(row.gpws_pullup_active)) say('GPWS', 'Pull up! Pull up!', { priority: 'warning', key: 'pullup', cooldown: 6 });
     else if (/warning|caution/i.test(row.gpws_state || '') && flying) say('GPWS', 'Terrain, terrain.', { priority: 'caution', key: 'terrain', cooldown: 8 });
     if (held('sink', descending && atmospheric && height < 400 && -vs > Math.max(10, height / 6), .6)) say('GPWS', 'Sink rate.', { priority: 'warning', key: 'sink', cooldown: 5 });
     if (held('bank', flying && height < 300 && Math.abs(val(row, 'roll')) > 35, .8)) say('GPWS', 'Bank angle.', { priority: 'caution', key: 'bank', cooldown: 6 });
@@ -143,10 +237,22 @@ export function createCaller() {
       const peak = Math.max(since.get('qpeak') ?? 0, q); since.set('qpeak', peak);
       if (q < peak * .92) say('FIDO', 'Passing max Q.', { cooldown: 600 });
     }
+    const mach = val(row, 'mach'), machBefore = val(a, 'mach');
+    if (flying && vs < 0 && /reentry|TEAM/.test(row.step || '')) {
+      for (const [limit, text] of [[5, 'Mach five.'], [2.5, 'Mach two point five, taking air data.'], [1, 'Subsonic.']]) if (machBefore > limit && mach <= limit) say('CREW', text, { key: `mach:${limit}`, cooldown: 120 });
+    } else if (flying && vs > 0 && row.program === 'ascent') {
+      for (const limit of [1, 3, 5]) if (machBefore < limit && mach >= limit) say('FIDO', `Mach ${limit}.`, { key: `mach:${limit}`, cooldown: 120 });
+    }
+    if (flying && truthy(row.terminal_gear) && a.terminal_gear && !truthy(a.terminal_gear)) say([['CREW', 'Gear down.'], ['EECOM', 'Gear indicates down.']], { key: 'gear-down', cooldown: 30 });
     const alt = val(row, 'altitude'), altBefore = val(a, 'altitude');
     for (const level of [10000, 20000, 30000, 50000, 70000]) {
       if (altBefore < level && alt >= level) say('FIDO', `Passing ${km(level)} on the way up.`, { key: `up:${level}`, cooldown: 120 });
       else if (altBefore > level && alt <= level) say('FIDO', `${km(level)}, coming down.`, { key: `down:${level}`, cooldown: 120 });
+    }
+    // Routine reports fill the quiet stretches, never over the landing itself.
+    if (time - lastSpoke > (REPORT_INTERVAL[mode] ?? Infinity) && !(height < 600 && vs < 0)) {
+      const report = statusReport(row, turn++);
+      if (report) say(report[0], report[1], { key: 'report', cooldown: 0 });
     }
     return calls;
   }
@@ -159,19 +265,21 @@ export function createCaller() {
     return [];
   }
 
-  return { feed, link, reset, setBankSign: rows => { sign = bankSign(rows); } };
+  return { feed, event, link, reset, setBankSign: rows => { sign = bankSign(rows); }, setChatter: value => { mode = value; } };
 }
 
 // Controller answers to a go/no-go poll, from the current board.
-export function poll(board, time) {
+export function poll(board, time, milestone = '') {
   const order = ['FIDO', 'GNC', 'PROP', 'EECOM', 'INCO'];
-  const calls = [{ time, station: 'FLIGHT', text: 'All stations, go no go.', priority: 'info' }];
+  const calls = [{ time, station: 'FLIGHT', text: `All stations, go no go${milestone ? ` for ${milestone}` : ''}.`, priority: 'info' }];
   for (const station of order) {
     const state = board[station];
     calls.push({ time, station, priority: state.level === 'nogo' ? 'caution' : 'info', text: state.level === 'nogo' ? `${station} is no go. ${state.text}.` : state.level === 'caution' ? `${station} go, watching ${state.text}.` : `${station} go.` });
   }
   const stop = order.filter(station => board[station].level === 'nogo');
-  calls.push({ time, station: 'FLIGHT', priority: stop.length ? 'caution' : 'info', text: stop.length ? `Copy. We have a no go from ${stop.join(' and ')}.` : 'Copy, we are go.' });
+  calls.push({ time, station: 'FLIGHT', priority: stop.length ? 'caution' : 'info', text: stop.length ? `Copy. We have a no go from ${stop.join(' and ')}.` : `Copy, we are go${milestone ? ` for ${milestone}` : ''}.` });
+  // CAPCOM passes the answer up and the vehicle reads it back.
+  if (milestone && !stop.length) calls.push({ time, station: 'CAPCOM', priority: 'info', text: `Poseidon, Control, you are go for ${milestone}.` }, { time, station: 'CREW', priority: 'info', text: `Go for ${milestone}, Poseidon.` });
   return calls;
 }
 

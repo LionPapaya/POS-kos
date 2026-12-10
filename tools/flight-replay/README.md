@@ -57,11 +57,26 @@ a new one when a flight starts. Scrubbing leaves the live edge; **● Back to
 live** returns. It needs `medium` or `high` logging.
 
 Mission Control has the same live source, or plays a recorded flight. Screens:
-big board, FIDO, GNC, PROP, EECOM, TOWER approach, vacuum lander, radio loop and
-the 3D view. **Open in new window** puts a screen on another monitor. **Voice**
+big board, FIDO, GNC, PROP, EECOM, TOWER approach, vacuum lander, procedures,
+radio loop and the 3D view. **Open in new window** puts a screen on another monitor. **Voice**
 speaks controller calls and cockpit warnings with the browser's speech voices,
 **Alarms** adds tones, and **Master alarm** acknowledges. Both start off because
 browsers need a click before playing sound; each window has its own switches.
+
+**Calls** sets how talkative the loop is: *Essential* (cautions, warnings,
+cockpit callouts), *Standard* (adds radio exchanges, readbacks, go/no-go polls
+before takeoff, deorbit, entry and landing, and a report after a quiet stretch)
+or *Busy loop* (reports more often). Calls come from telemetry
+(`callouts.js`) and from POS decision events (`callouts-events.js`).
+
+**Procedures** (`procedures.js`) are checklists for takeoff, ascent, abort,
+orbital burn, docking, deorbit, entry, approach and powered descent. Steps tick
+off from the log; a dash marks a step the log never showed, which does not
+prove it was skipped. Docking logs carry events only, so they work live but are
+not in the recorded source list.
+
+All of this is invented by the viewer. POS neither says nor hears it, and no
+check here is a flight limit or an approved procedure.
 
 The calls are invented by the viewer from logged values. POS neither makes nor
 hears them.
@@ -115,7 +130,7 @@ Absolute terrain elevations still use the separately cached Kittopia reference h
 
 ```sh
 node --test tools/flight-replay/test_replay.mjs      # needs the local assets
-node --test tools/flight-replay/test_console.mjs     # anomalies, compare, live, callouts
+node --test tools/flight-replay/test_console.mjs     # anomalies, compare, live, callouts, procedures
 python3 tests/test_flight_logbook.py                 # logbook index and server
 node --check tools/flight-replay/replay.js
 ```

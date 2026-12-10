@@ -7,6 +7,7 @@ import { replayClock, intervalAt } from './replay-timing.js';
 import { findAnomalies } from './replay-anomalies.js';
 import { runwayDistance, runwayReference } from './replay-compare.js';
 import { createCaller, stationBoard, poll, bodyGravity, STATIONS } from './callouts.js';
+import { createProcedures } from './procedures.js';
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -23,13 +24,14 @@ const clockText = seconds => {
 // ------------------------------------------------------------- flight data
 const data = { id: '', mode: 'live', rows: [], clock: [], events: [], cursor: -1, time: 0, age: Infinity, caughtUp: false, sign: -1, origin: NaN, anomalies: [] };
 let tail = null, playing = false, playSpeed = 1, comm = [], dirty = true, lastAnomalyScan = 0;
-const caller = createCaller();
+const caller = createCaller(), procedures = createProcedures();
+let nextEvent = 0;
 const row = () => data.rows[data.cursor];
 const eventTime = event => Number.isFinite(raw(event, 'ut')) ? raw(event, 'ut') - data.origin : NaN;
 
 function clearFlight(id) {
   Object.assign(data, { id, rows: [], clock: [], events: [], cursor: -1, time: 0, age: Infinity, caughtUp: false, origin: NaN, anomalies: [] });
-  comm = []; caller.reset(); dirty = true;
+  comm = []; caller.reset(); procedures.reset(); nextEvent = 0; dirty = true;
   $('replay-link').href = id ? `index.html?${data.mode === 'live' ? 'live' : 'flight'}=${id}` : 'index.html';
 }
 
@@ -44,15 +46,35 @@ function addRows(rows) {
   }
 }
 
-// Move the "now" line forward, feeding every sample to the controllers.
-// `quiet` catches up without anyone talking (backlog or a seek).
+function deliver(calls, quiet) {
+  if (!calls.length) return;
+  if (!quiet) calls.forEach(speak);
+  comm.push(...calls);
+  dirty = true;
+}
+
+// Events up to `time`, in log order.
+function drainEvents(time, quiet) {
+  for (; nextEvent < data.events.length; nextEvent++) {
+    const event = data.events[nextEvent], at = eventTime(event);
+    if (at > time) break;
+    if (!Number.isFinite(at)) continue;
+    procedures.event(event, at);
+    deliver(caller.event(event, at), quiet);
+  }
+}
+
+// Move the "now" line forward, feeding every sample and event to the
+// controllers. `quiet` catches up without anyone talking (backlog or a seek).
 function advanceTo(index, quiet) {
   for (let i = data.cursor + 1; i <= index; i++) {
-    const calls = caller.feed(data.rows[i], data.clock[i]);
-    if (!quiet) calls.forEach(speak);
-    comm.push(...calls);
+    drainEvents(data.clock[i], quiet);
+    procedures.feed(data.rows[i], data.clock[i]);
+    deliver(caller.feed(data.rows[i], data.clock[i]), quiet);
   }
   data.cursor = Math.max(data.cursor, index);
+  // The closing events of a flight are often written after its last sample.
+  if (data.mode !== 'live' && data.cursor === data.rows.length - 1) drainEvents(Infinity, quiet);
   if (data.mode === 'live') data.time = data.clock[data.cursor] ?? 0;
   if (comm.length > 600) comm = comm.slice(-500);
   dirty = true;
@@ -66,7 +88,13 @@ function followLive(id) {
       const before = data.rows.length;
       addRows(rows); data.events.push(...events); data.age = age;
       if (before < 200 && data.rows.length) { data.sign = bankSign(data.rows); caller.setBankSign(data.rows); }
-      if (data.rows.length > before) advanceTo(data.rows.length - 1, !data.caughtUp || data.rows.length - before > 40);
+      const quiet = !data.caughtUp || data.rows.length - before > 40;
+      if (data.rows.length > before) advanceTo(data.rows.length - 1, quiet);
+      // Events can reach the file after the last sample they belong to.
+      // Docking logs hold events only, so the first event can start the clock.
+      if (!Number.isFinite(data.origin) && data.events.length) data.origin = raw(data.events[0], 'ut');
+      if (Number.isFinite(data.origin)) drainEvents(Infinity, quiet);
+      if (!data.rows.length && data.events.length) data.time = eventTime(data.events.at(-1)) || 0;
       data.caughtUp ||= caughtUp;
       caller.link(age, data.time).forEach(call => { comm.push(call); speak(call); dirty = true; });
       dirty = true;
@@ -101,7 +129,7 @@ async function openRecorded(id) {
 function seek(time) {
   data.time = Math.max(0, Math.min(data.clock.at(-1) || 0, time));
   const index = intervalAt(data.clock, data.time);
-  data.cursor = -1; comm = []; caller.reset();
+  data.cursor = -1; comm = []; caller.reset(); procedures.reset(); nextEvent = 0;
   advanceTo(index, true);
   comm = comm.slice(-60);
 }
@@ -120,21 +148,43 @@ function beep(frequency, duration = .16, delay = 0) {
   gain.gain.setValueAtTime(.07, start); gain.gain.exponentialRampToValueAtTime(.001, start + duration);
   oscillator.connect(gain).connect(audio.destination); oscillator.start(start); oscillator.stop(start + duration);
 }
-let queued = 0;
+// One voice at a time. Lines wait their turn and are dropped once stale, so
+// the loop never narrates something long past.
+const pending = [], STALE_MS = { info: 15000, caution: 30000, warning: 30000 };
+let talking = null;
+// Quindar tones bracket the uplink, as on the Apollo air-to-ground loop.
+function pump() {
+  if (talking) return;
+  let next;
+  do next = pending.shift(); while (next && performance.now() - next.queued > STALE_MS[next.call.priority]);
+  if (!next) return;
+  const { call } = next, station = STATIONS[call.station] || STATIONS.CAPCOM;
+  const utterance = new SpeechSynthesisUtterance(call.text);
+  utterance.pitch = station.pitch; utterance.rate = station.rate;
+  if (voices.length) utterance.voice = voices[Object.keys(STATIONS).indexOf(call.station) % voices.length] || voices[0];
+  talking = { utterance, urgent: call.priority === 'warning' };
+  utterance.onstart = () => { if (call.station === 'CAPCOM') beep(2525, .25); };
+  utterance.onend = utterance.onerror = () => {
+    if (talking?.utterance !== utterance) return;
+    if (call.station === 'CAPCOM') beep(2475, .25);
+    talking = null; pump();
+  };
+  speechSynthesis.speak(utterance);
+}
+function hush() { pending.length = 0; talking = null; window.speechSynthesis?.cancel(); }
 function speak(call) {
   if (call.priority === 'warning') { alarmUntilAck = true; $('alarm').classList.add('on'); beep(880); beep(660, .16, .18); beep(880, .16, .36); }
   else if (call.priority === 'caution') beep(520, .22);
   if (!voiceOn || !('speechSynthesis' in window) || playSpeed > 4 && data.mode !== 'live') return;
-  // A warning cuts in; routine chatter is dropped when the loop is busy.
-  if (call.priority === 'warning') { speechSynthesis.cancel(); queued = 0; }
-  else if (queued > (call.priority === 'caution' ? 4 : 2)) return;
-  const station = STATIONS[call.station] || STATIONS.CAPCOM;
-  const utterance = new SpeechSynthesisUtterance(call.text);
-  utterance.pitch = station.pitch; utterance.rate = station.rate;
-  if (voices.length) utterance.voice = voices[Object.keys(STATIONS).indexOf(call.station) % voices.length] || voices[0];
-  queued++;
-  utterance.onend = utterance.onerror = () => { queued = Math.max(0, queued - 1); };
-  speechSynthesis.speak(utterance);
+  const item = { call, queued: performance.now() };
+  if (call.priority !== 'warning') { if (pending.length < 24) pending.push(item); }
+  else {
+    // A warning cuts off routine talk and queues behind any earlier warnings.
+    const at = pending.findIndex(other => other.call.priority !== 'warning');
+    pending.splice(at < 0 ? pending.length : at, 0, item);
+    if (talking && !talking.urgent) { talking = null; speechSynthesis.cancel(); }
+  }
+  pump();
 }
 
 // ----------------------------------------------------------------- widgets
@@ -340,6 +390,21 @@ function feed(title, span, height, items) {
   } };
 }
 const commFeed = (span, height = 260) => feed('Communications loop', span, height, () => comm.slice(-80).reverse());
+// Checklists; `limit` keeps only the newest few.
+function checklists(span, limit = Infinity) {
+  const element = card('Procedures', span, '<div class="procedures"></div>');
+  const box = element.lastChild;
+  let signature = '';
+  return { element, update() {
+    const lists = procedures.list().slice(0, limit);
+    const next = lists.map(list => `${list.id}:${list.steps.map(s => `${s.status}${s.time}`).join()}`).join(';') || 'none';
+    if (next === signature) return;
+    signature = next;
+    box.innerHTML = lists.length ? lists.map(list => `<article><h3>${esc(list.title)}<small>${list.count} / ${list.steps.length}</small></h3><ol>${list.steps.map(s =>
+      `<li class="${s.status}"${s.status === 'unseen' ? ' title="The log never showed this step"' : ''}><i></i><b>${esc(s.station)}</b><span>${esc(s.text)}</span><time>${s.time === null ? '' : clockText(s.time)}</time></li>`).join('')}</ol></article>`).join('')
+      : '<p class="note">No procedure has started.</p>';
+  } };
+}
 const eventFeed = (span, height = 260) => feed('POS decision events', span, height, () => {
   const now = data.time, lines = [];
   for (let i = data.events.length - 1; i >= 0 && lines.length < 60; i--) {
@@ -385,7 +450,7 @@ const SCREENS = {
   overview: ['Big board', () => [
     mainTiles(12), groundTrack('Ground track', 5, 250), attitude('Attitude', 3, 250),
     strip('Altitude', 4, [['alt', r => val(r, 'altitude')]], { window: 180, height: 110, unit: ' m' }),
-    commFeed(7), anomalyFeed(5, 260),
+    commFeed(7), checklists(5, 1), anomalyFeed(12, 180),
   ]],
   fido: ['FIDO · trajectory', () => [
     tiles('Trajectory', 12, [
@@ -470,6 +535,7 @@ const SCREENS = {
     plot('Approach to the pad', 8, { x: r => val(r, 'vacuum_target_distance') || NaN, series: [['clearance', r => val(r, 'vacuum_surface_clearance') || NaN]], xLabel: 'm', yLabel: 'm', flipX: true, height: 240 }),
     attitude('Attitude', 4, 240),
   ]],
+  procedures: ['Procedures', () => [checklists(8), commFeed(4, 620)]],
   comm: ['CAPCOM · loop', () => [commFeed(6, 620), eventFeed(6, 620)]],
   view3d: ['3D view', () => [view3d('Spacecraft', 12)]],
 };
@@ -502,7 +568,7 @@ function render() {
     if (!live) setLink('go', `${data.id} · recorded · ${clockText(data.time)} / ${clockText(data.clock.at(-1))}`);
     else if (data.age <= 3) setLink('go', `${data.id} · live`);
     else setLink(data.age > 12 ? 'nogo' : 'caution', `${data.id} · last write ${fmt(data.age)} s ago`);
-  } else if (live && data.id) setLink('caution', `${data.id} · waiting for samples (medium or high logging)`);
+  } else if (live && data.id) setLink('caution', `${data.id} · ${data.events.length ? 'events only, no telemetry samples' : 'waiting for samples (medium or high logging)'}`);
   if (!live) $('seek').value = data.time;
   for (const widget of widgets) widget.update(current);
 }
@@ -525,19 +591,20 @@ function frame(now) {
 
 $('voice').onclick = () => {
   voiceOn = !voiceOn; $('voice').textContent = voiceOn ? 'Voice on' : 'Voice off'; $('voice').setAttribute('aria-pressed', String(voiceOn));
-  if ('speechSynthesis' in window) { speechSynthesis.cancel(); queued = 0; if (voiceOn) speak({ station: 'FLIGHT', text: 'Voice loop open.', priority: 'info' }); }
+  if ('speechSynthesis' in window) { hush(); if (voiceOn) speak({ station: 'FLIGHT', text: 'Voice loop open.', priority: 'info' }); }
 };
 $('tones').onclick = () => {
   tonesOn = !tonesOn; $('tones').textContent = tonesOn ? 'Alarms on' : 'Alarms off'; $('tones').setAttribute('aria-pressed', String(tonesOn));
   if (tonesOn) { audio ||= new AudioContext(); audio.resume(); beep(520); }
 };
-$('alarm').onclick = () => { alarmUntilAck = false; $('alarm').classList.remove('on'); speechSynthesis?.cancel(); queued = 0; };
+$('alarm').onclick = () => { alarmUntilAck = false; $('alarm').classList.remove('on'); hush(); };
 $('poll').onclick = () => {
   const calls = poll(stationBoard(row(), { age: data.age, live: data.mode === 'live', bankConvention: data.sign }), data.time);
-  for (const call of calls) { comm.push(call); queued = 0; speak(call); }
-  dirty = true;
+  hush();
+  deliver(calls, false);
 };
 $('play').onclick = () => { if (data.time >= data.clock.at(-1)) seek(0); setPlaying(!playing); };
+$('chatter').onchange = event => { caller.setChatter(event.target.value); hush(); };
 $('speed').onchange = event => { playSpeed = Number(event.target.value); };
 $('seek').oninput = event => { if (data.rows.length) seek(Number(event.target.value)); };
 $('source').onchange = event => selectSource(event.target.value);

@@ -6,6 +6,7 @@ import { findAnomalies, oscillations, sustained } from './replay-anomalies.js';
 import { alignFlight, resample, flightStats, runwayDistance } from './replay-compare.js';
 import { createCsvStream, createTail } from './replay-live.js';
 import { createCaller, stationBoard, poll } from './callouts.js';
+import { createProcedures } from './procedures.js';
 
 const base = { vessel_status: 'FLYING', steering_mode: 'aoa', dynamic_pressure: '0.1', aoa_actual: '10', aoa_target: '10',
   smooth_aoa: '10', roll: '0', bank_target: '0', smooth_bank: '0', altitude: '5000', radar_altitude: '4900', vertical_speed: '-20',
@@ -122,4 +123,52 @@ test('the station board turns no-go and the poll says so', () => {
   assert.equal(bad.INCO.level, 'nogo');
   assert.match(poll(bad, 0).at(-1).text, /no go from GNC and INCO/);
   assert.equal(stationBoard(null).PROP.level, 'off');
+});
+
+const entry = (event, detail = '') => ({ event, detail });
+
+test('events become radio exchanges with readbacks, polls and countdowns', () => {
+  const caller = createCaller();
+  caller.feed({ ...base }, 0);
+  const abort = caller.event(entry('abort_detected', 'phase=rotate|scenario=1RO; |mode=rtls'), 10);
+  assert.deepEqual(abort.map(c => c.station), ['PROP', 'FIDO', 'FLIGHT', 'CAPCOM', 'CREW']);
+  assert.match(abort[0].text, /1 RAPIER out/);
+  assert.ok(abort.every(c => c.priority === 'warning'));
+  const deorbit = caller.event(entry('deorbit_plan_ready', 'dv=100.8'), 20).map(c => c.text);
+  assert.ok(deorbit.includes('All stations, go no go for deorbit burn.'));
+  assert.ok(deorbit.includes('Go for deorbit burn, Poseidon.'));
+  const countdown = [70, 59, 40, 29, 9].flatMap((eta, i) => caller.event(entry('maneuver_sample', `phase=coasting|eta=${eta}`), 30 + i));
+  assert.deepEqual(countdown.map(c => c.text), ['T I G minus 60 seconds.', 'T I G minus 30 seconds.', 'T I G minus 10 seconds.']);
+  assert.equal(caller.event(entry('team_handoff', ''), 700).some(c => /NaN/.test(c.text)), false);
+});
+
+test('essential calls keep warnings and drop chatter; busy adds reports', () => {
+  const quiet = createCaller({ chatter: 'essential' });
+  quiet.feed({ ...base }, 0);
+  assert.equal(quiet.event(entry('deorbit_plan_ready', 'dv=100'), 5).length, 0);
+  assert.ok(quiet.event(entry('abort_detected', 'mode=ato'), 6).length > 0);
+  const reports = chatter => {
+    const caller = createCaller({ chatter });
+    let count = 0;
+    for (let t = 0; t < 400; t++) count += caller.feed({ ...base, program: 'ascent', step: 'speed_build', thrust: '900', mass: '40', heading: '90' }, t).length;
+    return count;
+  };
+  assert.ok(reports('busy') > reports('standard') && reports('standard') > reports('essential'));
+});
+
+test('checklists open from the log and mark what was never seen', () => {
+  const procedures = createProcedures();
+  assert.deepEqual(procedures.list(), []);
+  procedures.feed({ ...base, program: 'ascent', step: 'launch', vessel_status: 'PRELAUNCH', surface_speed: '0' }, 0);
+  procedures.event(entry('takeoff_brake_release'), 5);
+  procedures.feed({ ...base, program: 'ascent', step: 'rotate' }, 20);
+  const takeoff = procedures.list().find(l => l.id === 'takeoff');
+  const status = Object.fromEntries(takeoff.steps.map(s => [s.text, s.status]));
+  assert.equal(status['Brake release'], 'done');
+  assert.equal(status['V1, committed'], 'unseen');
+  assert.equal(status['Liftoff'], 'done');
+  assert.equal(status['Clear of screen height'], 'next');
+  procedures.reset();
+  procedures.event(entry('recovery_outcome', 'mode=rtls|success=true'), 1);
+  assert.equal(procedures.list()[0].steps.at(-1).status, 'done', 'works with events alone');
 });
