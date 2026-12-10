@@ -172,3 +172,12 @@ test('checklists open from the log and mark what was never seen', () => {
   procedures.event(entry('recovery_outcome', 'mode=rtls|success=true'), 1);
   assert.equal(procedures.list()[0].steps.at(-1).status, 'done', 'works with events alone');
 });
+
+test('takeoff and entry are announced from the samples POS really logs', () => {
+  const takeoff = createCaller().feed({ ...base, program: 'ascent', step: 'launch', vessel_status: 'PRELAUNCH', surface_speed: '0' }, 0);
+  assert.ok(takeoff.some(c => c.text === 'All stations, go no go for takeoff.'));
+  const caller = createCaller();
+  caller.feed({ ...base, step: 'reentry_low', altitude: '70500', vessel_status: 'SUB_ORBITAL' }, 0);
+  const entry = caller.feed({ ...base, step: 'reentry_low', altitude: '69800', vessel_status: 'SUB_ORBITAL' }, 5).map(c => c.text);
+  assert.ok(entry.includes('Entry interface. All stations, monitor.') && entry.includes('All stations, go no go for entry.'));
+});

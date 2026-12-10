@@ -45,9 +45,10 @@ const PHASE_CALLS = {
   Deorbit: [['FLIGHT', 'All stations, deorbit preparation.']],
   coast_to_atmosphere: [['FIDO', 'Coasting to the atmosphere.']],
   aerobraking: [['FIDO', 'Aerobraking.']],
-  reentry_high: [['FLIGHT', 'Entry interface. All stations, monitor.']],
-  reentry_mid: [['FIDO', 'Mid entry, ranging to the site.']],
-  reentry_low: [['FIDO', 'Low entry. Energy management active.']],
+  // POS names these by the apoapsis the return starts from, not by altitude.
+  reentry_low: [['FIDO', 'Entry program running, return from low orbit.']],
+  reentry_mid: [['FIDO', 'Entry program running, return from medium orbit.']],
+  reentry_high: [['FIDO', 'Entry program running, high energy return.']],
   TEAM: [['CAPCOM', 'Poseidon, terminal area. Energy management is yours.'], ['CREW', 'Terminal area, Poseidon.']],
   ATM_LAND: [['FIDO', 'Powered atmospheric landing sequence.']],
   landing: [['TOWER', 'Poseidon, Tower, runway in sight, continue.']],
@@ -70,7 +71,7 @@ const PHASE_CALLS = {
 };
 
 // Polls Flight runs on its own before a point of no return.
-const MILESTONES = { launch: 'takeoff', reentry_high: 'entry' };
+const MILESTONES = { launch: 'takeoff' };
 
 // A routine station report, from whatever the sample holds for this phase.
 function statusReport(row, turn) {
@@ -162,6 +163,11 @@ export function createCaller({ chatter = 'standard' } = {}) {
     if (!ready) {
       ready = true; startedAt = time;
       say('INCO', `Telemetry locked. ${humanize(row.program || 'flight')} program, ${row.body || 'Kerbin'}.`);
+      // A takeoff log usually begins already in the launch step.
+      if (row.step === 'launch' && surface(row) && val(row, 'surface_speed') < 5) {
+        say(PHASE_CALLS.launch, { key: 'step:launch', cooldown: 30 });
+        goPollAt(time)(MILESTONES.launch);
+      }
       return calls;
     }
     const height = val(row, 'radar_altitude'), vs = val(row, 'vertical_speed'), speed = val(row, 'surface_speed');
@@ -245,6 +251,10 @@ export function createCaller({ chatter = 'standard' } = {}) {
     }
     if (flying && truthy(row.terminal_gear) && a.terminal_gear && !truthy(a.terminal_gear)) say([['CREW', 'Gear down.'], ['EECOM', 'Gear indicates down.']], { key: 'gear-down', cooldown: 30 });
     const alt = val(row, 'altitude'), altBefore = val(a, 'altitude');
+    if (flying && vs < 0 && row.body === 'Kerbin' && /reentry|Deorbit/.test(row.step || '') && altBefore > 70000 && alt <= 70000) {
+      say('FLIGHT', 'Entry interface. All stations, monitor.', { key: 'entry-interface', cooldown: 600 });
+      goPollAt(time)('entry');
+    }
     for (const level of [10000, 20000, 30000, 50000, 70000]) {
       if (altBefore < level && alt >= level) say('FIDO', `Passing ${km(level)} on the way up.`, { key: `up:${level}`, cooldown: 120 });
       else if (altBefore > level && alt <= level) say('FIDO', `${km(level)}, coming down.`, { key: `down:${level}`, cooldown: 120 });
