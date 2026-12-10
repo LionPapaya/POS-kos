@@ -166,6 +166,8 @@ function atm_powered_init {
         atm_land:add("pad_half_width", pad_half_width).
         atm_land:add("turn_roof", heading(runway_heading,0):vector * -1).
         atm_land:add("pitch_prep_until", -1).
+        atm_land:add("pitch_up_start_ut", -1).
+        atm_land:add("rotation_assist", false).
         atm_land:add("high_energy_brake_deferred", false).
         atm_land:add("saved_roll_control_range", -1).
         atm_land:add("force_ut", time:seconds).
@@ -694,18 +696,39 @@ function atm_duna_update {
     local runway_passed is pad_along <= 0.
     local runway_approach_ready is pad_along > 0 and pad_along <= 1.4 * stop_range and pad_cross < 4500.
     if atm_land["phase"] = "glide" and not automatic_pad and not high_energy_approach and
-        horizontal_speed > 180 and vertical_speed <= -10 and
-        clearance > gate and clearance <= gate + 1600 and
+        horizontal_speed > 180 and vertical_speed <= -10 and clearance > gate and
+        (clearance <= gate + 1600 or runway_approach_ready and clearance <= gate + 3000) and
         (runway_passed or runway_approach_ready) {
         set atm_land["pitch_prep_until"] to time:seconds + 22.
         local prep_reason is "fixed_runway_braking_approach".
         if runway_passed { set prep_reason to "runway_passed_aero_braking". }
+        else if clearance > gate + 1600 { set prep_reason to "pad_in_range_above_window". }
         atm_duna_set_phase("pitch_prep", prep_reason).
     }
-    if atm_land["phase"] = "pitch_prep" and defer_braking {
+    // The 24 degree pitch-prep attitude itself makes the craft level off or
+    // climb briefly. Treating that climb as excess energy bounced the phase
+    // back to glide, then into a fresh prep window, delaying the brake commit
+    // (simulated Lowlands runs). Only excess ground speed ends the prep.
+    if atm_land["phase"] = "pitch_prep" and not automatic_pad and horizontal_speed > 320 and
+        clearance > hard_floor {
         atm_duna_set_phase("glide", "pitch_prep_energy_high").
     }
-    if atm_land["phase"] = "pitch_prep" and clearance > gate and
+    if atm_land["phase"] = "pitch_prep" and vertical_speed > 0 and not atm_land:haskey("prep_climb_logged") {
+        atm_land:add("prep_climb_logged", true).
+        flight_log_event("duna_pitch_prep_climb", "agl=" + round(clearance,1) + "|gs=" + round(horizontal_speed,1) +
+            "|vs=" + round(vertical_speed,1) + "|pad_along_m=" + round(pad_along) + "|aoa=" + round(vang(ship:facing:vector,ship:velocity:surface),1)).
+    }
+    // Commit once the pad is inside the stopping distance. On the replayed
+    // flight 638 approach the full 22 s prep ended over the pad and the craft
+    // stopped 9.4 km beyond it, just outside the translation capture.
+    local prep_pad_in_range is pad_along > 0 and pad_along <= stop_range + 500 and pad_cross < 2500.
+    if atm_land["phase"] = "pitch_prep" and prep_pad_in_range and not atm_land:haskey("prep_range_logged") {
+        atm_land:add("prep_range_logged", true).
+        flight_log_event("duna_pitch_prep_pad_in_range","pad_along_m="+round(pad_along)+"|stop_range_m="+round(stop_range)+
+            "|pad_cross_m="+round(pad_cross)+"|agl="+round(clearance)+"|gs="+round(horizontal_speed,1)+
+            "|vs="+round(vertical_speed,1)+"|prep_left_s="+round(atm_land["pitch_prep_until"] - time:seconds,1)).
+    }
+    if atm_land["phase"] = "pitch_prep" and clearance > gate and not prep_pad_in_range and
         horizontal_speed > 180 and time:seconds < atm_land["pitch_prep_until"] {
         set dapthrottle to 0.
         rcs off.
@@ -789,10 +812,12 @@ function atm_duna_update {
         }
         local brake_reason is "braking_height".
         if capture_gate { set brake_reason to "pad_stop_range". }
+        if atm_land["phase"] = "pitch_prep" and prep_pad_in_range { set brake_reason to "prep_pad_in_range". }
         flight_log_event("duna_brake_commit","pad_along_m="+round(pad_along)+"|pad_cross_m="+round(pad_cross)+
             "|stop_range_m="+round(stop_range)+"|clearance_m="+round(clearance)+"|gate_m="+round(gate)+
             "|groundspeed="+round(horizontal_speed,1)+"|vertical_speed="+round(vertical_speed,1)+
             "|roll_control_range="+steeringmanager:rollcontrolanglerange+"|high_energy="+high_energy_approach).
+        set atm_land["pitch_up_start_ut"] to time:seconds.
         atm_duna_set_phase("pitch_up", brake_reason).
     }
     if atm_land["phase"] = "pitch_up" and facing_up >= 0.6 and
@@ -851,6 +876,36 @@ function atm_duna_update {
     if facing_up > 0.30 and vertical_speed < command["target_vs"] {
         local upward_force is ship:mass * vdot(thrust_vector,local_up) / facing_up.
         set requested_force to max(requested_force, min(upward_force, landing_powered_axial)).
+    }
+    // Unpowered, the airbrakes trim the nose about 17 deg above a level flight
+    // path: flights 632/637/638 needed 105-135 s to reach the 37 deg thrust
+    // gate and passed 25 km beyond the pad meanwhile. Full thrust broke the
+    // same trim on flights 555 and 589 (pitch 10-14 -> 47-76 deg in 3-4 s).
+    // Once the progressive command reaches vertical and the nose is clearly
+    // up, use the whole engine group so the RAPIER gimbals finish the flip.
+    // Keep it through the brake transition until the nose is near the thrust
+    // axis: without thrust, the trim returns the nose to the flight path.
+    local rotation_assist is false.
+    if not automatic_pad and facing_up >= 0.17 and horizontal_speed > 40 {
+        if atm_land["phase"] = "pitch_up" {
+            set rotation_assist to atm_land["pitch_target"] >= 90 and facing_up < 0.6.
+        } else if atm_land["phase"] = "brake" {
+            set rotation_assist to alignment_error > 40.
+        }
+    }
+    if rotation_assist {
+        // Flight 579 completed the flip at 54% throttle; more only adds climb.
+        set requested_force to max(requested_force, 0.5 * landing_powered_axial).
+    }
+    if rotation_assist <> atm_land["rotation_assist"] {
+        set atm_land["rotation_assist"] to rotation_assist.
+        local assist_elapsed is -1.
+        if atm_land["pitch_up_start_ut"] > 0 { set assist_elapsed to time:seconds - atm_land["pitch_up_start_ut"]. }
+        flight_log_event("duna_rotation_assist","active="+rotation_assist+"|phase="+atm_land["phase"]+
+            "|since_pitch_up_s="+round(assist_elapsed,1)+"|pitch="+round(pitch_for(),1)+"|facing_up="+round(facing_up,3)+
+            "|alignment="+round(alignment_error,1)+"|aoa="+round(vang(ship:facing:vector,ship:velocity:surface),1)+
+            "|fpa="+round(arctan2(vertical_speed,max(1,horizontal_speed)),1)+"|agl="+round(clearance)+
+            "|gs="+round(horizontal_speed,1)+"|vs="+round(vertical_speed,1)+"|force_kn="+round(requested_force,1)).
     }
     local force_dt is min(0.25,max(0,time:seconds - atm_land["force_ut"])).
     set atm_land["force_ut"] to time:seconds.
