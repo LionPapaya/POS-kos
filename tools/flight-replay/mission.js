@@ -7,6 +7,7 @@ import { replayClock, intervalAt } from './replay-timing.js';
 import { findAnomalies } from './replay-anomalies.js';
 import { runwayDistance, runwayReference } from './replay-compare.js';
 import { createCaller, stationBoard, poll, bodyGravity, STATIONS } from './callouts.js';
+import { playRadio } from './radio.js';
 import { createProcedures } from './procedures.js';
 
 const $ = id => document.getElementById(id);
@@ -138,7 +139,16 @@ function setPlaying(value) { playing = value; $('play').textContent = value ? 'P
 
 // ------------------------------------------------------------------- audio
 let voiceOn = false, tonesOn = false, audio = null, alarmUntilAck = false, voices = [];
-const loadVoices = () => { voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en')); };
+// Novelty voices (Bad News, Zarvox, ...) are skipped; Enhanced/Premium voices are preferred when installed.
+const NOVELTY_VOICE = /Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Wobble|Good News|Jester|Junior|Organ|Superstar|Ralph|Trinoids|Whisper|Zarvox|Fred|Hysterical|Princess|Pipe Organ/;
+const VOICE_RANK = /Enhanced|Premium|Natural/;
+const STATION_VOICE = { FLIGHT: 'Daniel', CAPCOM: 'Daniel', TOWER: 'Karen', CREW: 'Samantha', GPWS: 'Samantha', FIDO: 'Moira', GNC: 'Tessa', PROP: 'Rishi', EECOM: 'Tara', INCO: 'Aman' };
+const loadVoices = () => {
+  voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en') && !NOVELTY_VOICE.test(v.name))
+    .sort((a, b) => Number(VOICE_RANK.test(b.name)) - Number(VOICE_RANK.test(a.name)) || a.name.localeCompare(b.name));
+};
+// Each station gets its named voice when installed, otherwise a stable fallback from the list.
+const voiceFor = station => voices.find(v => v.name.startsWith(STATION_VOICE[station] || '')) || voices[Object.keys(STATION_VOICE).indexOf(station) % Math.max(1, voices.length)] || null;
 if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 
 function beep(frequency, duration = .16, delay = 0) {
@@ -151,6 +161,26 @@ function beep(frequency, duration = .16, delay = 0) {
 // One voice at a time. Lines wait their turn and are dropped once stale, so
 // the loop never narrates something long past.
 const pending = [], STALE_MS = { info: 15000, caution: 30000, warning: 30000 };
+// Radio settings per station, from the voice lab (voice-lab.html). `rate` is the speed: the server remakes
+// the voice at that speed, so the pitch holds. The cockpit warning (GPWS) keeps the browser voice. If the
+// server cannot make audio, the line falls back to the browser voice.
+const FLIGHT_BAND = { highpass: 20, lowpass: 8450, drive: .05, noise: 0, crackle: 0, squelch: false, quindar: false };
+const RADIO = {
+  FLIGHT: { voice: 'joe', rate: 1.5, ...FLIGHT_BAND },
+  FIDO: { voice: 'norman', rate: 1.5, ...FLIGHT_BAND },
+  GNC: { voice: 'mike', rate: 1.5, ...FLIGHT_BAND },
+  PROP: { voice: 'northern-male', rate: 1.18, ...FLIGHT_BAND },
+  EECOM: { voice: 'lessac', rate: 1.33, ...FLIGHT_BAND, lowpass: 6100 },
+  TOWER: { voice: 'cori-high', rate: 1.33, ...FLIGHT_BAND, lowpass: 6100 },
+  CREW: { voice: 'reza', rate: 1.32, highpass: 300, lowpass: 1900, drive: .35, noise: .06, crackle: .6, squelch: false, quindar: true },
+  CAPCOM_GROUND: { voice: 'mike', rate: 1.32, highpass: 300, lowpass: 3400, drive: .05, noise: 0, crackle: 0, squelch: false, quindar: false },
+  CAPCOM_POSEIDON: { voice: 'mike', rate: 1.32, highpass: 300, lowpass: 1900, drive: .15, noise: .06, crackle: .6, squelch: false, quindar: true },
+  INCO: { voice: 'jenny', rate: 1, highpass: 20, lowpass: 8000, drive: 0, noise: 0, crackle: 0, squelch: false, quindar: false },
+};
+// CAPCOM talks to the crew when the line is addressed to Poseidon, and to ground otherwise.
+const radioFor = call => call.station === 'CAPCOM'
+  ? RADIO[/^Poseidon\b/.test(call.text) ? 'CAPCOM_POSEIDON' : 'CAPCOM_GROUND'] : RADIO[call.station];
+let radioCtx = null;
 let talking = null;
 // Quindar tones bracket the uplink, as on the Apollo air-to-ground loop.
 function pump() {
@@ -159,19 +189,45 @@ function pump() {
   do next = pending.shift(); while (next && performance.now() - next.queued > STALE_MS[next.call.priority]);
   if (!next) return;
   const { call } = next, station = STATIONS[call.station] || STATIONS.CAPCOM;
-  const utterance = new SpeechSynthesisUtterance(call.text);
-  utterance.pitch = station.pitch; utterance.rate = station.rate;
-  if (voices.length) utterance.voice = voices[Object.keys(STATIONS).indexOf(call.station) % voices.length] || voices[0];
-  talking = { utterance, urgent: call.priority === 'warning' };
-  utterance.onstart = () => { if (call.station === 'CAPCOM') beep(2525, .25); };
-  utterance.onend = utterance.onerror = () => {
-    if (talking?.utterance !== utterance) return;
-    if (call.station === 'CAPCOM') beep(2475, .25);
+  const token = { urgent: call.priority === 'warning', stop: null };
+  talking = token;
+  const radio = radioFor(call);
+  // Lines with their own Quindar tones skip the older CAPCOM beeps, so the tones are not doubled.
+  const beeps = call.station === 'CAPCOM' && !radio?.quindar;
+  const onStart = () => { if (beeps) beep(2525, .25); };
+  const onEnd = () => {
+    if (talking !== token) return;
+    if (beeps) beep(2475, .25);
     talking = null; pump();
   };
+  if (radio) speakNeural(call, radio, token, onStart, onEnd);
+  else speakBrowser(call, station, token, onStart, onEnd);
+}
+function speakBrowser(call, station, token, onStart, onEnd) {
+  const utterance = new SpeechSynthesisUtterance(call.text);
+  utterance.pitch = station.pitch; utterance.rate = station.rate;
+  const chosen = voiceFor(call.station); if (chosen) utterance.voice = chosen;
+  token.stop = () => speechSynthesis.cancel();
+  utterance.onstart = onStart;
+  utterance.onend = utterance.onerror = onEnd;
   speechSynthesis.speak(utterance);
 }
-function hush() { pending.length = 0; talking = null; window.speechSynthesis?.cancel(); }
+async function speakNeural(call, radio, token, onStart, onEnd) {
+  let buffer = null;
+  try {
+    const response = await fetch(`api/speak?voice=${radio.voice}&speed=${radio.rate}&text=${encodeURIComponent(call.text)}`);
+    if (response.ok) {
+      radioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+      await radioCtx.resume();
+      buffer = await radioCtx.decodeAudioData(await response.arrayBuffer());
+    }
+  } catch { /* no server or no audio: use the browser voice */ }
+  if (talking !== token) return;
+  if (!buffer) return speakBrowser(call, STATIONS[call.station] || STATIONS.CAPCOM, token, onStart, onEnd);
+  const line = playRadio(radioCtx, buffer, radio, { onStart, onEnd });
+  token.stop = () => line.stop();
+}
+function hush() { pending.length = 0; const current = talking; talking = null; current?.stop?.(); window.speechSynthesis?.cancel(); }
 function speak(call) {
   if (call.priority === 'warning') { alarmUntilAck = true; $('alarm').classList.add('on'); beep(880); beep(660, .16, .18); beep(880, .16, .36); }
   else if (call.priority === 'caution') beep(520, .22);
@@ -182,7 +238,7 @@ function speak(call) {
     // A warning cuts off routine talk and queues behind any earlier warnings.
     const at = pending.findIndex(other => other.call.priority !== 'warning');
     pending.splice(at < 0 ? pending.length : at, 0, item);
-    if (talking && !talking.urgent) { talking = null; speechSynthesis.cancel(); }
+    if (talking && !talking.urgent) { const current = talking; talking = null; current.stop?.(); speechSynthesis.cancel(); }
   }
   pump();
 }
@@ -591,6 +647,8 @@ function frame(now) {
 
 $('voice').onclick = () => {
   voiceOn = !voiceOn; $('voice').textContent = voiceOn ? 'Voice on' : 'Voice off'; $('voice').setAttribute('aria-pressed', String(voiceOn));
+  // Made from the click so the browser lets the radio audio play later.
+  if (voiceOn) { radioCtx ||= new (window.AudioContext || window.webkitAudioContext)(); radioCtx.resume(); }
   if ('speechSynthesis' in window) { hush(); if (voiceOn) speak({ station: 'FLIGHT', text: 'Voice loop open.', priority: 'info' }); }
 };
 $('tones').onclick = () => {

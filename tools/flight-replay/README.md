@@ -142,3 +142,22 @@ python3 tools/flight-replay/build_paint_assets.py --craft '/path/to/Poseidon SST
 ```
 
 This reads the installed game and its final ModuleManager cache but does not modify them. `prepare_model.py` is the Blender-only moving-part extraction helper; its reference object is `POS_Replay_Reference`. Three.js 0.160.0, its OBJ loader, and geometry helpers are vendored with their MIT license in `vendor/`.
+
+## Voices (Piper)
+
+Mission Control and the voice lab speak with local Piper neural voices. The GPWS cockpit warning keeps the browser voice. Setup has two steps.
+
+```sh
+python3 setup_voices.py            # venv with piper-tts, then the voice models (about 1.1 GB)
+python3 setup_voices.py --check    # only report what is missing
+```
+
+The voices go in `POS_VOICE_DIR`, or `~/.local/share/pos-voice` when that is not set. Speech is cached in `<voice folder>/cache`.
+
+Start the server with the logs folder. Plain `python3 serve.py` re-runs itself under the voice venv when piper-tts is missing:
+
+```sh
+python3 serve.py --port 8766 --logs <POS_logs folder>
+```
+
+Then open `http://127.0.0.1:8766/voice-lab.html` to try voices and radio effects, and `mission.html` for Mission Control. `radio.js` holds the radio chain shared by both pages. The per-station voice, speed and effects are in the `RADIO` table at the top of `mission.js`.

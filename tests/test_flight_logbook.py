@@ -101,10 +101,31 @@ class LogbookTest(unittest.TestCase):
         self.assertGreater(int(tail.headers["X-Next-Offset"]), 0)
         for path, headers, status in (("/api/log/flight_2/../../x", {}, 404),
                                       ("/api/log/flight_77/flight.csv", {}, 404),
-                                      ("/api/live", {"Host": "example.com"}, 403)):
+                                      ("/api/live", {"Host": "example.com"}, 403),
+                                      ("/api/speak?voice=nobody&text=hi", {}, 400),
+                                      ("/api/speak?voice=ryan&text=", {}, 400),
+                                      ("/api/speak?voice=ryan&text=" + "x" * 401, {}, 400),
+                                      ("/api/speak?voice=ryan&text=hi&speed=3", {}, 400),
+                                      ("/api/speak?voice=ryan&text=hi&speed=fast", {}, 400)):
             with self.assertRaises(HTTPError) as caught:
                 get(path, **headers)
             self.assertEqual(caught.exception.code, status, path)
+
+    def test_speech_serves_cached_audio(self):
+        original = serve.SPEECH_CACHE
+        serve.SPEECH_CACHE = self.root / "speech"
+        self.addCleanup(setattr, serve, "SPEECH_CACHE", original)
+        cached = serve.speech_cache_path("ryan", "Flight, Tower.")
+        cached.parent.mkdir()
+        cached.write_bytes(b"RIFF-test")
+        server = serve.make_server(0, self.root)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        reply = urlopen(Request(base + "/api/speak?voice=ryan&text=Flight%2C%20Tower."), timeout=10)
+        self.assertEqual(reply.headers["Content-Type"], "audio/wav")
+        self.assertEqual(reply.read(), b"RIFF-test")
 
 
 if __name__ == "__main__":

@@ -22,14 +22,14 @@ body.graphs-hidden .ovl,body.graphs-hidden .ovr{bottom:14px}body.graphs-hidden #
 .compare-scroll{overflow:auto}#compare-stats{font-size:11px;border-collapse:collapse;width:100%;margin-top:8px}#compare-stats td,#compare-stats th{padding:2px 4px;text-align:right}#compare-stats td:first-child{text-align:left;color:var(--dim)}
 body.embed>header,body.embed>.controls,body.embed #source-controls,body.embed .ov,body.embed #chart-dock,body.embed #chart-splitter,body.embed .scene-options,body.embed #render-status{display:none}
 body.embed #stage #scene-wrap{inset:0}
-</style></head><body><header>
+.mode-tabs{display:flex;gap:6px;align-items:center}.mode-tab{font:inherit;font-size:13px;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--ice);cursor:pointer}.mode-tab[aria-pressed=true]{background:rgba(143,211,255,.18);border-color:var(--ice)}#mode-frame{display:none;flex:1;min-height:0;width:100%;border:0}body.mode-frame #mode-frame{display:block}body.mode-frame #stage{display:none}body.mode-frame .controls,body.mode-frame .view-control,body.mode-frame #summary,body.mode-frame #live,body.mode-frame #demo,body.mode-frame #engine-demo,body.mode-frame #sample-return,body.mode-frame #logs-toggle{display:none}</style></head><body><header>
   <div class="brand"><span class="brand-icon" aria-hidden="true">↗</span><div><h1>POSEIDON <span style="font-weight:400;color:#9ab4c3">/ FLIGHT REPLAY</span></h1><div class="subtitle">Local flight analysis</div></div></div>
   <span id="summary" role="status">Choose a flight log</span>
   <label class="view-control">Camera <select id="camera-mode"><option value="chase">Chase follow</option><option value="orbit">Aircraft orbit</option><option value="global">Global route</option></select></label>
-  <button id="live" type="button" aria-pressed="false">● Go live</button><a class="nav-link" href="logbook.html">Logbook</a><a class="nav-link" id="control-link" href="mission.html">Mission Control</a><button id="demo" type="button">Runway demo</button><button id="engine-demo" type="button">Engine demo</button><button id="sample-return" type="button">Return-flight sample</button><button id="logs-toggle" type="button">Open log…</button>
+  <button id="live" type="button" aria-pressed="false">● Go live</button><nav class="mode-tabs" aria-label="Tool mode"><button class="mode-tab" type="button" data-mode="replay" aria-pressed="true">3D replay</button><button class="mode-tab" type="button" data-mode="control" aria-pressed="false">Mission Control</button><button class="mode-tab" type="button" data-mode="logbook" aria-pressed="false">Logbook</button></nav><a id="control-link" href="mission.html" hidden></a><button id="demo" type="button">Runway demo</button><button id="engine-demo" type="button">Engine demo</button><button id="sample-return" type="button">Return-flight sample</button><button id="logs-toggle" type="button">Open log…</button>
 </header>
 <div id="source-controls"><label>Flight <input id="flight-file" type="file" accept=".csv,text/csv"></label><label>Events <input id="event-file" type="file" accept=".csv,text/csv"></label><button id="load" type="button">Load replay</button><span class="hint">Files stay on this device</span><input id="radius" type="number" value="600000" readonly aria-label="Body radius in metres"></div>
-<div id="stage"><section id="scene-wrap" aria-label="3D flight replay">
+<iframe id="mode-frame" title="Mission Control and logbook" hidden></iframe><div id="stage"><section id="scene-wrap" aria-label="3D flight replay">
       <div id="scene"><div class="empty"><strong>Choose a flight log</strong>Kerbin terrain, runway and the painted Poseidon load with the log.</div></div>
       <div id="hud">Awaiting flight log</div><div id="render-status" role="status">Checking graphics…</div>
       <div class="scene-options"><label><input id="smoothing" type="checkbox" checked> Smooth motion &amp; path</label><label><input id="path-visible" type="checkbox" checked> Flight path</label><label><input id="clouds-visible" type="checkbox" checked> Orbital clouds</label><label><input id="graphs-visible" type="checkbox" checked> Graphs</label></div>
@@ -46,4 +46,31 @@ body.embed #stage #scene-wrap{inset:0}
     <section id="chart-dock" aria-label="Variable graphs"></section></div>
 <div class="controls"><button id="play" type="button" disabled>Play</button>
     <select id="speed" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1">1× real time</option><option value="2">2×</option><option value="4">4×</option><option value="16" selected>16×</option><option value="60">60×</option></select>
-    <div class="timeline-wrap"><canvas id="flight-strip" aria-label="Flight phases and key moments"></canvas><input id="timeline" type="range" aria-label="Replay time" min="0" max="0" value="0" disabled></div><span id="time">00:00:00 / 00:00:00</span></div><script type="module" src="replay.js"></script><script type="module" src="sample.js"></script></body></html>
+    <div class="timeline-wrap"><canvas id="flight-strip" aria-label="Flight phases and key moments"></canvas><input id="timeline" type="range" aria-label="Replay time" min="0" max="0" value="0" disabled></div><span id="time">00:00:00 / 00:00:00</span></div><script type="module" src="replay.js"></script><script type="module" src="sample.js"></script><script>
+(() => {
+  const tabs = [...document.querySelectorAll('.mode-tab')];
+  const frame = document.getElementById('mode-frame');
+  const link = document.getElementById('control-link');
+  const params = new URLSearchParams(location.search);
+  const flightOf = () => new URLSearchParams((link.getAttribute('href') || '').split('?')[1] || '').get('flight') || params.get('flight') || '';
+  function show(mode) {
+    const flight = flightOf();
+    const page = mode === 'control' ? 'mission.html' : 'logbook.html';
+    const query = mode === 'control' && flight ? `?embed=1&flight=${encodeURIComponent(flight)}` : '?embed=1';
+    if (mode === 'replay') frame.removeAttribute('src');
+    else if (frame.getAttribute('src') !== page + query) frame.src = page + query;
+    document.body.classList.toggle('mode-frame', mode !== 'replay');
+    tabs.forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.mode === mode)));
+    const next = new URLSearchParams(location.search);
+    if (mode === 'replay') next.delete('mode'); else next.set('mode', mode);
+    const query2 = next.toString();
+    history.replaceState(null, '', query2 ? `?${query2}` : location.pathname);
+    if (mode === 'replay') window.dispatchEvent(new Event('resize'));
+  }
+  tabs.forEach(tab => tab.addEventListener('click', () => show(tab.dataset.mode)));
+  link.addEventListener('click', event => { event.preventDefault(); show('control'); });
+  const requested = params.get('mode');
+  if (requested === 'control' || requested === 'logbook') show(requested);
+})();
+</script>
+</body></html>

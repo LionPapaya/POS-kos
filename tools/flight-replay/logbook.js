@@ -9,7 +9,7 @@ const lastSink = flight => flight.touchdowns.at(-1)?.sink;
 const LEVEL = { landed: 'good', orbit: 'good', 'hard-landing': 'mid', 'off-runway': 'mid', 'airborne-after-touch': 'mid', 'crash-suspected': 'bad', 'landing-failed': 'bad', 'ends-airborne': 'none', 'ground-only': 'none', 'no-telemetry': 'none' };
 
 const COLUMNS = [
-  ['Flight', f => f.number, f => `<a href="index.html?flight=${f.id}" title="Open in 3D replay">${f.number}</a>`, 'num'],
+  ['Flight', f => f.number, f => `<a href="index.html?flight=${f.id}" target="_top" title="Open in 3D replay">${f.number}</a>`, 'num'],
   ['Date', f => f.date || 0, f => date(f.date), 'nowrap'],
   ['Program', f => f.program, f => esc(f.program)],
   ['Body / site', f => `${f.body} ${f.runway}`, f => `${esc(f.body)}${f.runway ? `<br><span class="note">${esc(f.runway)}</span>` : ''}`],
@@ -20,7 +20,7 @@ const COLUMNS = [
   ['Max g', f => f.max.g ?? -Infinity, f => number(f.max.g, 1), 'num'],
   ['Max q kPa', f => f.max.q_kpa ?? -Infinity, f => number(f.max.q_kpa), 'num'],
   ['Schema', f => Number(f.schema) || 0, f => esc(f.schema ?? ''), 'num'],
-  ['Open', null, f => `<a href="mission.html?flight=${f.id}">control</a> · <a href="index.html?flight=${f.id}&compare=pick" title="Open and choose a flight to compare with">compare</a>`, 'nowrap'],
+  ['Open', null, f => `<a href="index.html?mode=control&flight=${f.id}" target="_top">control</a> · <a href="index.html?flight=${f.id}&compare=pick" target="_top" title="Open and choose a flight to compare with">compare</a>`, 'nowrap'],
 ];
 
 let flights = [], sortColumn = 0, sortDirection = -1;

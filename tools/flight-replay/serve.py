@@ -9,11 +9,17 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import argparse
+import hashlib
+import importlib.util
+import io
 import json
+import os
 import re
 import shutil
+import sys
 import threading
 import time
+import wave
 import webbrowser
 
 import logbook
@@ -22,6 +28,56 @@ LOG_ROUTE = re.compile(r"^/api/log/(flight_\d+)/(flight|events)\.csv$")
 TAIL_ROUTE = re.compile(r"^/api/tail/(flight_\d+)/(flight|events)$")
 CHUNK = 4 * 1024 * 1024
 LIVE_SECONDS = 20
+
+# Neural voices for the Piper engine (see ~/.local/share/pos-voice). Keys are what the page asks for.
+VOICE_DIR = Path(os.environ.get('POS_VOICE_DIR') or Path.home() / '.local/share/pos-voice')
+VENV_PYTHON = VOICE_DIR / ('venv/Scripts/python.exe' if os.name == 'nt' else 'venv/bin/python')
+VOICE_MODELS = {'ryan': 'en_US-ryan-medium', 'lessac': 'en_US-lessac-medium',
+                'alan': 'en_GB-alan-medium', 'jenny': 'en_GB-jenny_dioco-medium',
+                'ryan-high': 'en_US-ryan-high', 'lessac-high': 'en_US-lessac-high',
+                'cori-high': 'en_GB-cori-high', 'john': 'en_US-john-medium',
+                'norman': 'en_US-norman-medium', 'northern-male': 'en_GB-northern_english_male-medium',
+                'joe': 'en_US-joe-medium', 'bryce': 'en_US-bryce-medium', 'mike': 'en_US-mike-medium',
+                'hfc-male': 'en_US-hfc_male-medium', 'reza': 'en_US-reza_ibrahim-medium'}
+SPEECH_CACHE = VOICE_DIR / 'cache'
+MAX_SPEECH = 400
+_voices, _voice_lock = {}, threading.Lock()
+
+
+def speech_cache_path(key, text, speed=1.0):
+    digest = hashlib.sha256(f'{VOICE_MODELS[key]}\n{speed:.2f}\n{text}'.encode()).hexdigest()
+    return SPEECH_CACHE / (digest + '.wav')
+
+
+def speech_wav(key, text, speed=1.0):
+    """WAV bytes for one callout. Results are cached on disk, so repeats cost nothing.
+
+    Speed is done by Piper's length scale, so pitch stays the same. Raises RuntimeError
+    when Piper cannot run here; the page then uses the browser voice.
+    """
+    name = VOICE_MODELS[key]
+    cached = speech_cache_path(key, text, speed)
+    if cached.is_file():
+        return cached.read_bytes()
+    try:
+        from piper_tts import PiperVoice, SynthesisConfig
+    except ImportError as error:
+        raise RuntimeError('Piper is not installed for this Python') from error
+    model = VOICE_DIR / 'voices' / f'{name}.onnx'
+    if not model.is_file():
+        raise RuntimeError(f'Voice model missing: {model.name}')
+    with _voice_lock:
+        if name not in _voices:
+            _voices[name] = PiperVoice.load(str(model))
+        voice = _voices[name]
+        config = SynthesisConfig(length_scale=voice.config.length_scale / speed)
+        buffer = io.BytesIO()
+        with wave.open(buffer, 'wb') as wav:
+            voice.synthesize_wav(text, wav, syn_config=config)
+    data = buffer.getvalue()
+    SPEECH_CACHE.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(data)
+    return data
 
 
 def recent_flights(log_dir, count=12, now=None):
@@ -102,6 +158,19 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(500, str(error)[:200])
 
     def api(self, path, query):
+        if path == '/api/speak':
+            key = query.get('voice', [''])[0]
+            text = query.get('text', [''])[0].strip()
+            try:
+                speed = float(query.get('speed', ['1'])[0])
+            except ValueError:
+                speed = 0
+            if key not in VOICE_MODELS or not text or len(text) > MAX_SPEECH or not 0.5 <= speed <= 1.5:
+                return self.send_error(400, 'Unknown voice, text or speed (0.5 to 1.5)')
+            try:
+                return self.send_body(speech_wav(key, text, speed), 'audio/wav')
+            except RuntimeError as error:
+                return self.send_error(503, str(error)[:200])
         if not self.log_dir or not self.log_dir.is_dir():
             return self.send_error(404, 'No log folder: set ksp_root in local.json or pass --logs')
         if path == '/api/live':
@@ -141,6 +210,11 @@ def make_server(port, log_dir):
 
 
 def main():
+    # Piper lives in its own venv. Re-run under it once so plain `python3 serve.py` gets neural voices.
+    if (VENV_PYTHON.exists() and importlib.util.find_spec('piper_tts') is None
+            and not os.environ.get('POS_VOICE_REEXEC')):
+        os.environ['POS_VOICE_REEXEC'] = '1'
+        os.execv(str(VENV_PYTHON), [str(VENV_PYTHON), str(Path(__file__).resolve()), *sys.argv[1:]])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8766)
     parser.add_argument('--open', action='store_true', help='open in the default browser')

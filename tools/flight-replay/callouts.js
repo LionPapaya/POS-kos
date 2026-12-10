@@ -8,16 +8,16 @@ import { runwayDistance } from './replay-compare.js';
 import { EVENT_CALLS, eventDetail } from './callouts-events.js';
 
 export const STATIONS = {
-  FLIGHT: { name: 'Flight Director', pitch: .85, rate: 1.02 },
-  CAPCOM: { name: 'CAPCOM', pitch: 1, rate: 1.05 },
-  FIDO: { name: 'Flight Dynamics', pitch: 1.15, rate: 1.1 },
-  GNC: { name: 'Guidance & Control', pitch: .95, rate: 1.12 },
-  PROP: { name: 'Propulsion', pitch: .75, rate: 1.05 },
-  EECOM: { name: 'Systems', pitch: 1.08, rate: 1 },
-  INCO: { name: 'Telemetry', pitch: 1.25, rate: 1.05 },
-  TOWER: { name: 'Tower', pitch: .9, rate: 1.15 },
-  CREW: { name: 'Poseidon', pitch: 1.12, rate: 1.1 },
-  GPWS: { name: 'Cockpit warning', pitch: .65, rate: 1.18 },
+  FLIGHT: { name: 'Flight Director', pitch: 1, rate: 0.98 },
+  CAPCOM: { name: 'CAPCOM', pitch: 1, rate: 0.98 },
+  FIDO: { name: 'Flight Dynamics', pitch: 1, rate: 0.98 },
+  GNC: { name: 'Guidance & Control', pitch: 1, rate: 0.98 },
+  PROP: { name: 'Propulsion', pitch: 1, rate: 0.98 },
+  EECOM: { name: 'Systems', pitch: 1, rate: 0.98 },
+  INCO: { name: 'Telemetry', pitch: 1, rate: 0.98 },
+  TOWER: { name: 'Tower', pitch: 1, rate: 0.98 },
+  CREW: { name: 'Poseidon', pitch: 1, rate: 0.98 },
+  GPWS: { name: 'Cockpit warning', pitch: 1, rate: 0.98 },
 };
 
 const val = (row, key) => { const v = raw(row, key); return Math.abs(v) >= SENTINEL ? NaN : v; };

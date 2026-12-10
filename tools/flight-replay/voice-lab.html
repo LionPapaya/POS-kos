@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>POS · Voice lab</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 0; background: #101418; color: #dfe6ee; }
+  main { max-width: 900px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { font-size: 20px; margin: 0; }
+  a { color: #8fb8e0; }
+  fieldset { border: 1px solid #2b3540; border-radius: 8px; padding: 12px 16px 16px; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin: 0; }
+  legend { padding: 0 6px; color: #8fa3b8; }
+  label { display: grid; gap: 4px; font-size: 13px; }
+  label.check { grid-template-columns: auto 1fr; align-items: center; }
+  output { color: #8fa3b8; font-variant-numeric: tabular-nums; }
+  select, textarea { background: #0b0f13; color: inherit; border: 1px solid #2b3540; border-radius: 6px; padding: 8px; font: inherit; }
+  textarea { min-height: 80px; grid-column: 1 / -1; resize: vertical; }
+  .wide { grid-column: 1 / -1; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button { background: #1d2a36; color: inherit; border: 1px solid #3a4b5c; border-radius: 6px; padding: 8px 14px; cursor: pointer; font: inherit; }
+  button:hover { border-color: #5a7a96; }
+  button.primary { background: #1f5d3a; border-color: #2e8a57; }
+  .chip { font-size: 12px; padding: 5px 10px; }
+  #status { color: #8fa3b8; font-size: 13px; min-height: 1.4em; }
+  #settings { width: 100%; min-height: 150px; font: 12px ui-monospace, monospace; box-sizing: border-box; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Voice lab</h1>
+    <a href="mission.html">Back to Mission Control</a>
+  </header>
+
+  <fieldset>
+    <legend>Voice and text</legend>
+    <label>Voice <select id="voice"></select></label>
+    <label>Preset <select id="preset"></select></label>
+    <div class="row wide" id="samples"></div>
+    <textarea id="text" aria-label="Text to speak"></textarea>
+  </fieldset>
+
+  <fieldset>
+    <legend>Radio effects</legend>
+    <label>High-pass Hz <input id="highpass" type="range" min="20" max="2000" step="5"><output></output></label>
+    <label>Low-pass Hz <input id="lowpass" type="range" min="300" max="12000" step="50"><output></output></label>
+    <label>Drive <input id="drive" type="range" min="0" max="3" step="0.05"><output></output></label>
+    <label>Static level <input id="noise" type="range" min="0" max="1" step="0.01"><output></output></label>
+    <label>Crackle <input id="crackle" type="range" min="0" max="2" step="0.05"><output></output></label>
+    <label>Speed (pitch kept) <input id="rate" type="range" min="0.5" max="1.5" step="0.01"><output></output></label>
+    <label class="check"><input id="squelch" type="checkbox"> Squelch clicks at start and end</label>
+    <label class="check"><input id="quindar" type="checkbox"> Quindar tones around the call</label>
+  </fieldset>
+
+  <div class="row">
+    <button class="primary" id="play">Play</button>
+    <button id="stop">Stop</button>
+    <button id="copy">Copy settings</button>
+    <span id="status"></span>
+  </div>
+
+  <textarea id="settings" readonly aria-label="Settings as JSON"></textarea>
+</main>
+<script type="module">
+import { playRadio } from './radio.js';
+
+const $ = id => document.getElementById(id);
+// Piper models served by serve.py (VOICE_MODELS). Add a key here after adding it there.
+const VOICES = [
+  ['ryan', 'Ryan (US, medium)'], ['ryan-high', 'Ryan (US, high)'],
+  ['joe', 'Joe (US male)'], ['john', 'John (US male)'], ['norman', 'Norman (US male)'],
+  ['bryce', 'Bryce (US male)'], ['mike', 'Mike (US male)'], ['hfc-male', 'HFC male (US)'],
+  ['reza', 'Reza Ibrahim (US male)'], ['lessac', 'Lessac (US)'], ['lessac-high', 'Lessac (US, high)'],
+  ['alan', 'Alan (UK male)'], ['northern-male', 'Northern English male (UK)'],
+  ['cori-high', 'Cori (UK, high)'], ['jenny', 'Jenny (UK female)'],
+];
+for (const [key, label] of VOICES) $('voice').add(new Option(label, key));
+const SAMPLES = [
+  'Flight, Tower. Vertical speed is positive. Gear up.',
+  'Systems, Propulsion nominal. Throttle holding at ninety five percent.',
+  'CAPCOM, Flight. Poseidon is in the corridor. Confirm the burn window.',
+  'Telemetry: sink rate two point one meters per second at touchdown.',
+];
+const PRESETS = {
+  Clean:    { highpass: 80,  lowpass: 8000, drive: 0,  noise: 0,    crackle: 0,   rate: 1,    squelch: false, quindar: false },
+  Ground:   { highpass: 300, lowpass: 3400, drive: .4, noise: .08,  crackle: .5,  rate: .98,  squelch: true,  quindar: true },
+  Handheld: { highpass: 400, lowpass: 2800, drive: .7, noise: .15,  crackle: .6,  rate: 1,    squelch: true,  quindar: false },
+  Tube:     { highpass: 250, lowpass: 3000, drive: .9, noise: .12,  crackle: 1,   rate: .95,  squelch: true,  quindar: false },
+};
+const RANGES = ['highpass', 'lowpass', 'drive', 'noise', 'crackle', 'rate'];
+const STORE = 'pos-voice-lab';
+
+// ---------------------------------------------------------------- settings
+function settings() {
+  const values = { voice: $('voice').value, squelch: $('squelch').checked, quindar: $('quindar').checked };
+  for (const key of RANGES) values[key] = Number($(key).value);
+  return values;
+}
+function apply(values) {
+  for (const key of RANGES) $(key).value = values[key];
+  $('squelch').checked = values.squelch;
+  $('quindar').checked = values.quindar;
+  refresh();
+}
+function refresh() {
+  for (const input of document.querySelectorAll('input[type=range]')) input.parentElement.querySelector('output').value = input.value;
+  $('settings').value = JSON.stringify(settings(), null, 2);
+  localStorage.setItem(STORE, JSON.stringify({ ...settings(), text: $('text').value }));
+}
+
+// ---------------------------------------------------------------- playback
+let ctx = null, current = null;
+function stop() { current?.stop(); current = null; }
+function setStatus(text) { $('status').textContent = text; }
+
+async function play() {
+  stop();
+  const p = settings(), text = $('text').value.trim();
+  if (!text) return setStatus('Type something to say first.');
+  ctx ??= new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.resume();
+  setStatus('Making the voice…');
+  const started = performance.now();
+  let buffer;
+  try {
+    const response = await fetch(`api/speak?voice=${p.voice}&speed=${p.rate}&text=${encodeURIComponent(text)}`);
+    if (!response.ok) throw new Error(`server answered ${response.status}`);
+    buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+  } catch (error) {
+    return setStatus(`No Piper audio (${error.message}). Is serve.py running?`);
+  }
+  stop();
+  // Speed was applied when the server made the voice, so the browser plays it at 1x and the pitch holds.
+  current = playRadio(ctx, buffer, p, { onEnd: () => setStatus('Done.') });
+  setStatus(`Playing ${p.voice} · ${Math.round(performance.now() - started)} ms to make · ${buffer.duration.toFixed(1)} s`);
+}
+
+// ---------------------------------------------------------------- page setup
+for (const name of Object.keys(PRESETS)) $('preset').add(new Option(name, name));
+$('preset').onchange = () => apply({ ...PRESETS[$('preset').value], voice: $('voice').value });
+for (const sample of SAMPLES) {
+  const button = document.createElement('button');
+  button.className = 'chip'; button.textContent = sample.slice(0, 28) + '…';
+  button.onclick = () => { $('text').value = sample; refresh(); };
+  $('samples').append(button);
+}
+for (const input of document.querySelectorAll('input[type=range], select, input[type=checkbox]')) input.addEventListener('input', refresh);
+$('voice').addEventListener('change', refresh);
+$('text').addEventListener('input', refresh);
+$('play').onclick = play;
+$('stop').onclick = () => { stop(); setStatus('Stopped.'); };
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('settings').value); setStatus('Settings copied.'); }
+  catch { $('settings').select(); setStatus('Select and copy the settings box.'); }
+};
+
+const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
+apply(saved || { ...PRESETS.Ground, voice: 'ryan' });
+$('voice').value = (saved || {}).voice || 'ryan';
+$('text').value = (saved || {}).text || SAMPLES[0];
+$('preset').value = 'Ground';
+refresh();
+</script>
+</body>
+</html>
