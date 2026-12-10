@@ -8,6 +8,8 @@ import { replayClock, interpolateRow, sampleAt } from './replay-timing.js';
 import { runwayFrame, runwayCoordinates, isGrounded, minimumSupport, cockpitRunwaySurface } from './replay-geometry.js';
 import { buildSeries, segments, findMoments, condenseEvents, classifyEvent, parseDetail, assessSituation, bankSign, humanize } from './replay-analysis.js';
 import { createChartDock } from './replay-charts.js';
+import { findAnomalies } from './replay-anomalies.js';
+import { createExtras } from './replay-extras.js';
 
 const $ = id => document.getElementById(id);
 const flightFile = $('flight-file'), eventFile = $('event-file'), radiusInput = $('radius'), cameraModeInput = $('camera-mode');
@@ -18,6 +20,7 @@ const vacuumState = $('vacuum-state'), vacuumValues = $('vacuum-values');
 let rows = [], events = [], clock = [], active = 0, playing = false, lastAnimation = 0;
 let displayedRow = null, smooth = true, lastPanelUpdate = 0, lastRawIndex = -1;
 let series = new Map(), phases = [], moments = [], eventLog = [], eventTimes = [], bankConvention = 1;
+let anomalies = [], ghosts = [], extras = null;
 let momentFilter = 'all', eventFilter = 'key', shownEvents = [], shownMoments = [], lastEventCursor = -1, lastMomentCursor = -1;
 const chartDock = createChartDock($('chart-dock'), { onSeek: time => { lastAnimation = 0; showTime(time, true); } });
 let scene, camera, renderer, vehicle, craft, pathObject, runwayObject, targetObject, planet, drag = null;
@@ -934,6 +937,11 @@ function updatePanels(row, sample) {
   }
   updateSituation(row);
   updateMomentCursor(); updateEventCursor();
+  extras?.update(playbackTime, row);
+}
+function renderAnomalies() {
+  $('anomalies').innerHTML = anomalies.length ? anomalies.map((a, i) => `<button type="button" class="moment ${a.level}" data-index="${i}"><time>${toClock(a.start)}</time><strong>${escapeHtml(a.label)}</strong><br>${escapeHtml(a.detail)}</button>`).join('') : '<span class="hint">Nothing flagged. These are review aids, not proof the flight was clean.</span>';
+  $('anomaly-count').textContent = anomalies.length ? ` (${anomalies.length})` : '';
 }
 // ------------------------------------------------- readouts & lists -------
 const eventClock = event => {
@@ -1019,6 +1027,10 @@ function drawStrip() {
     ctx.fillStyle = { warning: '#ff6b6b', caution: '#fbb315', good: '#3ddc5a', info: '#cfe3ea' }[moment.level];
     ctx.fillRect(Math.round(x(moment.time)) - 1, 0, 2, box.height);
   }
+  for (const anomaly of anomalies) {
+    ctx.fillStyle = anomaly.level === 'warning' ? '#ff6b6b' : '#fbb315';
+    ctx.fillRect(x(anomaly.start), box.height - 3, Math.max(2, x(anomaly.end) - x(anomaly.start)), 3);
+  }
   ctx.fillStyle = '#ffca5c'; ctx.fillRect(Math.round(x(playbackTime)) - 1, 0, 3, box.height);
 }
 function stripTitle(event) {
@@ -1040,7 +1052,7 @@ function showTime(time, forcePanels = false) {
   timeline.value = playbackTime;
   if (selectReplayBody(displayedRow.body)) { calibrateRunwayTerrain(); makePlanet(); buildPath(); updateRenderStatus(); }
   timeLabel.textContent = `${toClock(playbackTime)} / ${toClock(clock.at(-1))}`;
-  hud.textContent = `${activeBody.name} · MET ${toClock(displayedRow.mission_time)} · ${playing ? playbackSpeed + '×' : 'Paused'}`;
+  hud.textContent = `${activeBody.name} · MET ${toClock(displayedRow.mission_time)} · ${extras?.following ? 'LIVE' : playing ? playbackSpeed + '×' : 'Paused'}`;
   const now = performance.now();
   const panels = forcePanels || now - lastPanelUpdate > 100;
   if (panels) { updatePanels(displayedRow, sample); lastPanelUpdate = now; }
@@ -1055,13 +1067,69 @@ function render() {
     enginePlumes?.update(displayedRow, playbackTime, plumeStyle);
     vehicle.updateMatrixWorld(true); updateVehiclePosition(displayedRow);
   }
-  updateCamera(); renderer.render(scene, camera);
+  updateGhosts(); updateCamera(); renderer.render(scene, camera);
+}
+// ------------------------------------------------- compared flights -------
+function disposeGhosts() {
+  for (const ghost of ghosts) {
+    if (ghost.group) { scene?.remove(ghost.group); ghost.material.dispose(); ghost.group = null; }
+    if (ghost.path) { remove(ghost.path); ghost.path = null; }
+  }
+}
+// A see-through copy of the airframe per compared flight, rebuilt when the
+// detailed model arrives. Geometry is shared with the main aircraft.
+function buildGhost(ghost) {
+  if (ghost.group) { scene.remove(ghost.group); ghost.material.dispose(); }
+  ghost.material = new THREE.MeshBasicMaterial({ color: ghost.color, transparent: true, opacity: .38, depthWrite: false, side: THREE.DoubleSide });
+  const body = craft.clone(true);
+  body.traverse(part => { if (part.isMesh) part.material = ghost.material; });
+  body.children.filter(child => child.name === 'Poseidon engine plumes').forEach(child => body.remove(child));
+  ghost.group = new THREE.Group(); ghost.group.add(body); ghost.body = body;
+  ghost.marker = new THREE.Mesh(new THREE.OctahedronGeometry(1), new THREE.MeshBasicMaterial({ color: ghost.color }));
+  ghost.group.add(ghost.marker);
+  ghost.builtFrom = modelState; ghost.scene = scene;
+  scene.add(ghost.group);
+}
+function ghostPath(ghost) {
+  const points = [];
+  const step = Math.max(1, Math.floor(ghost.rows.length / 4000));
+  for (let i = 0; i < ghost.rows.length; i += step) if (bodyKey(ghost.rows[i].body) === activeBodyKey) points.push(scaledPosition(ghost.rows[i]));
+  ghost.path = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color: ghost.color, transparent: true, opacity: .55 }));
+  ghost.pathBody = activeBodyKey; ghost.pathScene = scene; scene.add(ghost.path);
+}
+function updateGhosts() {
+  if (!scene || !craft || !displayedRow) return;
+  for (const ghost of ghosts) {
+    if (!ghost.group || ghost.builtFrom !== modelState || ghost.scene !== scene) buildGhost(ghost);
+    if (!ghost.path || ghost.pathBody !== activeBodyKey || ghost.pathScene !== scene) { if (ghost.path && ghost.pathScene === scene) remove(ghost.path); ghostPath(ghost); }
+    ghost.path.visible = $('path-visible').checked;
+    const time = ghost.map(playbackTime);
+    const sample = Number.isFinite(time) ? sampleAt(ghost.rows, ghost.clock, time, smooth).row : null;
+    ghost.group.visible = Boolean(sample) && bodyKey(sample.body) === activeBodyKey;
+    if (!ghost.group.visible) continue;
+    const forward = lastForward.clone(), up = lastUp.clone();
+    ghost.group.position.copy(scaledPosition(sample));
+    ghost.group.quaternion.copy(vehicleAttitude(sample, active).rotation);
+    lastForward.copy(forward); lastUp.copy(up);
+    ghost.body.rotation.z = -THREE.MathUtils.degToRad(num(sample, 'roll'));
+    ghost.body.scale.setScalar(terrainScale()); ghost.body.visible = cameraMode !== 'global';
+    ghost.marker.visible = cameraMode === 'global';
+    ghost.marker.scale.setScalar(THREE.MathUtils.clamp(camera.position.distanceTo(ghost.group.position) * .005, .06, .7));
+  }
 }
 function animate(timestamp) {
   requestAnimationFrame(animate);
   const elapsed = lastAnimation ? (timestamp - lastAnimation) / 1000 : 0;
   lastAnimation = timestamp;
-  if (!playing || !rows.length || document.hidden) return;
+  if (!rows.length || document.hidden) return;
+  if (extras?.following) {
+    // Trail the newest sample by about a second so motion stays smooth.
+    const behind = clock.at(-1) - playbackTime;
+    const next = behind > 4 ? clock.at(-1) - 1 : playbackTime + elapsed * Math.min(2, Math.max(0, behind - .2));
+    if (next > playbackTime) showTime(next);
+    return;
+  }
+  if (!playing) return;
   showTime(playbackTime + elapsed * playbackSpeed);
   if (playbackTime >= clock.at(-1)) { playing = false; playButton.textContent = 'Play'; showTime(playbackTime, true); }
 }
@@ -1069,6 +1137,7 @@ function openReplay(flightRows, flightEvents = [], label = '') {
   const valid = flightRows.filter(row => ['latitude', 'longitude', 'altitude'].every(key => hasValue(row, key) && Number.isFinite(Number(row[key]))));
   if (!valid.length) throw new Error('No valid positions found. Choose a medium or high flight CSV.');
   const newClock = replayClock(valid);
+  extras?.opened(); disposeGhosts(); ghosts = []; chartDock.setGhosts([]);
   playing = false; playButton.textContent = 'Play'; lastAnimation = 0; displayedRow = null;
   rows = valid; events = flightEvents.slice(); clock = newClock; active = 0; lastRawIndex = -1; playbackTime = 0;
   gearTrack = actuatorTrack(rows, clock, gearCommand, 2.5); brakeTrack = actuatorTrack(rows, clock, brakeCommand, 3.5);
@@ -1083,11 +1152,39 @@ function openReplay(flightRows, flightEvents = [], label = '') {
   series = buildSeries(rows); phases = segments(rows, clock); bankConvention = bankSign(rows);
   moments = findMoments(rows, clock, events, eventClock);
   eventLog = condenseEvents(events, eventClock);
-  chartDock.load(clock, series, { phases, moments, program: rows[0].program, key: rows[0].session });
+  anomalies = findAnomalies(rows, clock); renderAnomalies();
+  chartDock.load(clock.slice(), series, { phases, moments, program: rows[0].program, key: rows[0].session });
   renderMoments(); renderEvents();
   const alerts = moments.filter(m => m.level === 'warning').length;
   summary.textContent = `${label || rows[0].session || 'Flight'} · ${rows.length.toLocaleString()} samples · ${events.length.toLocaleString()} events · ${series.size} graphable variables${alerts ? ` · ${alerts} alert${alerts > 1 ? 's' : ''}` : ''}`;
   updateRenderStatus(); showTime(0, true);
+}
+// ------------------------------------------------- live log ---------------
+let analysedAt = 0, pathBuiltAt = 0;
+function appendReplay(flightRows, flightEvents = []) {
+  const first = num(rows[0], clockKey);
+  for (const row of flightRows) {
+    if (!['latitude', 'longitude', 'altitude'].every(key => hasValue(row, key) && Number.isFinite(Number(row[key])))) continue;
+    const time = num(row, clockKey, NaN) - first;
+    if (time >= clock.at(-1)) { rows.push(row); clock.push(time); }
+  }
+  events.push(...flightEvents.filter(event => Number.isFinite(eventClock(event))));
+  timeline.max = clock.at(-1);
+  gearTrack = actuatorTrack(rows, clock, gearCommand, 2.5); brakeTrack = actuatorTrack(rows, clock, brakeCommand, 3.5);
+}
+// The costly passes over the whole log run less often as it grows.
+function refreshReplay(force = false) {
+  const now = performance.now();
+  if (!runway && now - pathBuiltAt > 4000) { calibrateRunwayTerrain(); if (runway) { makePlanet(); buildPath(); pathBuiltAt = now; } }
+  if (force || now - pathBuiltAt > Math.max(2000, rows.length / 4)) { pathBuiltAt = now; buildPath(); }
+  if (!force && now - analysedAt < Math.max(5000, rows.length)) return;
+  analysedAt = now;
+  phases = segments(rows, clock); bankConvention = bankSign(rows);
+  moments = findMoments(rows, clock, events, eventClock); eventLog = condenseEvents(events, eventClock);
+  anomalies = findAnomalies(rows, clock);
+  if ($('graphs-visible').checked && !document.body.classList.contains('embed')) { series = buildSeries(rows); chartDock.extend(clock.slice(), series, { phases, moments }); }
+  renderMoments(); renderEvents(); renderAnomalies(); lastRawIndex = -1;
+  summary.textContent = `${rows[0].session || 'Flight'} · live · ${rows.length.toLocaleString()} samples · ${events.length.toLocaleString()} events`;
 }
 async function loadReplay() {
   await localTexturesReady;
@@ -1142,8 +1239,9 @@ $('plume-style').onchange = event => {
   try { localStorage.setItem('pos-replay-plume-style', plumeStyle); } catch {}
   if (rows.length) showTime(playbackTime, true);
 };
-timeline.oninput = () => { lastAnimation = 0; showTime(timeline.value, true); };
+timeline.oninput = () => { extras?.detach(); lastAnimation = 0; showTime(timeline.value, true); };
 playButton.onclick = () => {
+  extras?.detach();
   if (playbackTime >= clock.at(-1)) showTime(0, true);
   playing = !playing; lastAnimation = 0; playButton.textContent = playing ? 'Pause' : 'Play'; showTime(playbackTime, true);
 };
@@ -1162,6 +1260,7 @@ const seekList = (container, items) => container.onclick = event => {
   lastAnimation = 0; showTime(items()[Number(index)].time, true);
 };
 seekList($('moments'), () => shownMoments); seekList(eventList, () => shownEvents);
+$('anomalies').onclick = event => { const index = event.target.closest('[data-index]')?.dataset.index; if (index == null) return; extras?.detach(); lastAnimation = 0; showTime(anomalies[Number(index)].start, true); };
 const bindFilter = (id, apply) => $(id).onclick = event => {
   const button = event.target.closest('[data-filter]'); if (!button) return;
   for (const other of $(id).querySelectorAll('button')) other.setAttribute('aria-pressed', String(other === button));
@@ -1212,6 +1311,15 @@ cameraModeInput.onchange = () => {
 if (location.protocol === 'file:') { renderError = 'Open over local HTTP: python3 tools/flight-replay/serve.py'; updateRenderStatus(); }
 else updateRenderStatus('Ready · local aircraft and Kerbin maps · WebGL required');
 requestAnimationFrame(animate);
+extras = createExtras({
+  ready: () => localTexturesReady, open: openReplay, append: appendReplay, refresh: refreshReplay,
+  seek: time => { lastAnimation = 0; showTime(time, true); },
+  pause: () => { playing = false; playButton.textContent = 'Play'; },
+  chartDock,
+  setGhosts: next => { disposeGhosts(); ghosts = next; chartDock.setGhosts(next); if (rows.length) showTime(playbackTime, true); },
+  get rows() { return rows; }, get clock() { return clock; }, get time() { return playbackTime; },
+  fail: message => { summary.textContent = message; },
+});
 
 export function getReplayDiagnostics() {
   const height = runway && vehicle ? runwayCoordinates(vehicle.position, runway).height : null;
@@ -1223,5 +1331,6 @@ export function getReplayDiagnostics() {
     recordedPosition: displayedRow ? scaledPosition(displayedRow).toArray() : null, positionOffsetMetres: displayedRow && vehicle ? vehicle.position.distanceTo(scaledPosition(displayedRow))/terrainScale() : null, body: activeBody.name, planetTexture: activeBody.colorUrl, renderer: renderer?.capabilities.isWebGL2 ? 'WebGL2' : 'WebGL',
     gearExtension: currentGear, airbrakeExtension: currentBrake, gearAssemblies: actuatorRig?.gearCount, airbrakePanels: actuatorRig?.airbrakeCount,
     enginePlumes: enginePlumes?.diagnostics(), plumeError,
+    anomalies: anomalies.length, ghosts: ghosts.map(g => ({ label: g.label, visible: g.group?.visible ?? false })), live: extras?.following ?? false,
     position: vehicle?.position.toArray(), pathVertices: pathObject?.geometry.getAttribute('position').count };
 }

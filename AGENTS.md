@@ -22,6 +22,7 @@ flight files from the public `LionPapaya/POS-kos`.
 | Task | Read |
 | --- | --- |
 | Set up or sync a machine, find logs | [docs/machines.md](docs/machines.md) |
+| Find a past flight, replay or watch one | [tools/flight-replay](tools/flight-replay/README.md) |
 | Edit KerboScript | the rules below, [docs/offline-testing.md](docs/offline-testing.md) |
 | Install into KSP, test in game | [docs/ksp-testing.md](docs/ksp-testing.md) |
 | Publish to players | [docs/releasing.md](docs/releasing.md) |

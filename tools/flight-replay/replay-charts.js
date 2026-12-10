@@ -53,6 +53,8 @@ export function createChartDock(root, { onSeek = () => {}, storageKey = 'pos-rep
   const followInput = root.querySelector('.chart-follow-input');
   let clock = [], series = new Map(), phases = [], moments = [], charts = [], view = [0, 1], time = 0, logKey = '';
   let targetChart = null, follow = false, followSpan = 120;
+  // Compared flights: [{ label, dash, values(key) -> Float64Array on this clock }]
+  let ghosts = [];
   const duration = () => clock.at(-1) || 1;
 
   // Graph layouts are remembered per POS program (reentry, ascent, …).
@@ -164,7 +166,10 @@ export function createChartDock(root, { onSeek = () => {}, storageKey = 'pos-rep
     for (const key of chart.keys) {
       const values = series.get(key)?.values; if (!values) continue;
       const sign = chart.inverted.has(key) ? -1 : 1;
-      for (let i = i0; i <= i1; i++) { const v = sign * values[i]; if (v < min) min = v; if (v > max) max = v; }
+      for (const line of [values, ...ghosts.map(ghost => ghost.values(key))]) {
+        if (!line) continue;
+        for (let i = i0; i <= i1; i++) { const v = sign * line[i]; if (v < min) min = v; if (v > max) max = v; }
+      }
     }
     if (!Number.isFinite(min)) return [0, 1];
     if (max - min < 1e-9) { const pad = Math.abs(min) * .05 || 1; return [min - pad, max + pad]; }
@@ -274,6 +279,20 @@ export function createChartDock(root, { onSeek = () => {}, storageKey = 'pos-rep
       }
       ctx.stroke();
     });
+    // Compared flights: same colour as the line they belong to, but dashed.
+    for (const ghost of ghosts) chart.keys.forEach((key, s) => {
+      const values = ghost.values(key); if (!values) return;
+      const sign = chart.inverted.has(key) ? -1 : 1, step = Math.max(1, Math.floor((i1 - i0) / (pixels * 2)));
+      ctx.strokeStyle = SERIES_COLORS[s % SERIES_COLORS.length]; ctx.globalAlpha = .7; ctx.lineWidth = 1.2; ctx.setLineDash(ghost.dash);
+      ctx.beginPath();
+      let pen = false;
+      for (let i = i0; i <= i1; i += step) {
+        const v = sign * values[i]; if (!Number.isFinite(v)) { pen = false; continue; }
+        const x = xOf(chart, clock[i]), y = yOf(v);
+        if (pen) ctx.lineTo(x, y); else { ctx.moveTo(x, y); pen = true; }
+      }
+      ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+    });
     ctx.restore();
   }
   function valueAt(key, t, chart) {
@@ -323,7 +342,11 @@ export function createChartDock(root, { onSeek = () => {}, storageKey = 'pos-rep
     chart.tip.innerHTML = `<time>${clockText(t)}</time>` + chart.keys.map((key, s) => {
       const v = valueAt(key, t, chart), spec = series.get(key);
       const swatch = chart.kind === 'numeric' ? `<i style="background:${SERIES_COLORS[s % SERIES_COLORS.length]}"></i>` : '';
-      return `<div>${swatch}${chart.inverted.has(key) ? '−' : ''}${esc(spec?.label || key)} <b>${typeof v === 'string' ? esc(v) : `${formatValue(v, span)} ${esc(spec?.unit || '')}`}</b></div>`;
+      const others = chart.kind === 'numeric' ? ghosts.map(ghost => {
+        const other = ghost.values(key)?.[intervalAt(clock, t)];
+        return Number.isFinite(other) ? ` · ${esc(ghost.label)} ${formatValue(chart.inverted.has(key) ? -other : other, span)}` : '';
+      }).join('') : '';
+      return `<div>${swatch}${chart.inverted.has(key) ? '−' : ''}${esc(spec?.label || key)} <b>${typeof v === 'string' ? esc(v) : `${formatValue(v, span)} ${esc(spec?.unit || '')}`}</b>${others}</div>`;
     }).join('') + near.map(m => `<div class="tip-moment ${m.level}">◆ ${esc(m.label)}</div>`).join('');
     chart.tip.hidden = false;
     const tipWidth = chart.tip.offsetWidth;
@@ -432,6 +455,15 @@ export function createChartDock(root, { onSeek = () => {}, storageKey = 'pos-rep
     for (const chart of initial) for (const group of splitByUnit(chart.keys)) charts.push(makeChart(group, chart.title, chart.inverted?.filter(key => group.includes(key))));
     layout(); setView(0, duration());
   }
+  // New samples of a live log: keep the layout and zoom, and keep the right
+  // edge on the newest sample if it was there.
+  function extend(nextClock, nextSeries, { phases: nextPhases = [], moments: nextMoments = [] } = {}) {
+    const atEnd = view[1] >= duration() - 1e-6, whole = atEnd && view[0] <= 1e-6, span = view[1] - view[0];
+    clock = nextClock; series = nextSeries; phases = nextPhases; moments = nextMoments;
+    if (!charts.length) return load(nextClock, nextSeries, { phases, moments, program: logKey });
+    if (whole) setView(0, duration()); else if (atEnd) setView(duration() - span, duration()); else setView(view[0], view[1]);
+  }
+  function setGhosts(next) { ghosts = next; charts.forEach(chart => { drawBase(chart); drawOverlay(chart); }); }
   function setTime(t, legends = true) {
     time = t;
     if (follow && clock.length) {
@@ -440,5 +472,5 @@ export function createChartDock(root, { onSeek = () => {}, storageKey = 'pos-rep
     }
     charts.forEach(chart => { if (legends) updateLegend(chart); drawOverlay(chart); });
   }
-  return { load, setTime, addVariable, has: key => series.has(key), redraw: () => charts.forEach(refreshChart), get charts() { return charts.map(c => c.keys.slice()); } };
+  return { load, extend, setGhosts, setTime, addVariable, has: key => series.has(key), redraw: () => charts.forEach(refreshChart), get charts() { return charts.map(c => c.keys.slice()); } };
 }

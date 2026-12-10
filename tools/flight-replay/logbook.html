@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>POS · Logbook</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&display=swap">
+<link rel="stylesheet" href="skin.css"><link rel="stylesheet" href="console.css">
+<style>
+.filters{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px;align-items:center;position:sticky;top:0;background:var(--ink);z-index:2;border-bottom:1px solid var(--line)}
+#search{flex:1;min-width:220px}
+.table-wrap{padding:0 14px 20px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #18223a;vertical-align:top}
+th{position:sticky;top:51px;background:var(--panel);cursor:pointer;font:600 11px var(--disp);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);white-space:nowrap}
+td.num{font-family:var(--mono);text-align:right;white-space:nowrap}
+td.nowrap{white-space:nowrap}
+td.summary{min-width:320px}
+.tag-chip{display:inline-block;font-size:10px;color:var(--dim);border:1px solid var(--line);border-radius:9px;padding:0 6px;margin:2px 3px 0 0}
+.outcome{white-space:nowrap}
+.outcome.good{color:#5fe085}.outcome.bad{color:#ff9d91}.outcome.mid{color:#ffd27a}.outcome.none{color:var(--dim)}
+@media (max-width:1100px){.table-wrap{overflow-x:auto}th{position:static}}
+</style></head><body>
+<header class="top"><h1>POSEIDON <span>/ LOGBOOK</span></h1><span id="status" role="status">Reading flight logs… the first run takes a moment.</span><span class="spacer"></span><a href="index.html">3D replay</a><a href="mission.html">Mission Control</a></header>
+<div class="filters">
+  <input id="search" type="search" placeholder="Search descriptions, tags, runway, flight number…  (words must all match; -word excludes)" aria-label="Search flights">
+  <select id="program" aria-label="Program"><option value="">All programs</option></select>
+  <select id="body" aria-label="Body"><option value="">All bodies</option></select>
+  <select id="outcome" aria-label="Outcome"><option value="">All outcomes</option></select>
+  <label><input id="empty" type="checkbox"> Include empty runs</label>
+  <span id="count" class="note"></span>
+</div>
+<div class="table-wrap"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
+<script type="module" src="logbook.js"></script>
+</body></html>

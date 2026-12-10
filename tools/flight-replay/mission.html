@@ -1,0 +1,23 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>POS · Mission Control</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&display=swap">
+<link rel="stylesheet" href="skin.css"><link rel="stylesheet" href="console.css"></head><body>
+<header class="top">
+  <h1>POSEIDON <span>/ MISSION CONTROL</span></h1>
+  <div class="clock"><small>MISSION TIME</small><span id="met">--:--:--</span></div>
+  <div id="link"><span class="lamp"></span><span id="link-text">Waiting for a flight</span></div>
+  <span class="spacer"></span>
+  <label>Source <select id="source"><option value="live">Live: the log being written now</option></select></label>
+  <span id="playback" hidden><button id="play" type="button">Play</button>
+    <select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="16">16×</option><option value="60">60×</option></select>
+    <input id="seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Playback time"></span>
+  <button id="voice" type="button" aria-pressed="false">Voice off</button>
+  <button id="tones" type="button" aria-pressed="false">Alarms off</button>
+  <button id="poll" type="button">Go / no-go poll</button>
+  <button id="alarm" type="button">MASTER ALARM</button>
+  <a href="index.html" id="replay-link">3D replay</a><a href="logbook.html">Logbook</a>
+</header>
+<section id="board" aria-label="Station status"></section>
+<nav id="tabs" aria-label="Console screens"></nav>
+<main id="screen"></main>
+<script type="module" src="mission.js"></script>
+</body></html>

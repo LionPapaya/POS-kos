@@ -21,6 +21,9 @@ cp local.example.json local.json      # then set this machine's KSP path
 
 On Windows run the simulator with `py -3 -X utf8`.
 
+The GamingPC has no Node. T3 Code's executable runs the replay's JavaScript
+tests when `ELECTRON_RUN_AS_NODE=1` is set.
+
 ## Syncing
 
 - Code, tests, docs: this repo. Pull before starting, push when stopping.
@@ -33,6 +36,7 @@ On Windows run the simulator with `py -3 -X utf8`.
 | Data | Location |
 | --- | --- |
 | In-game logs | `<KSP>/Ships/Script/POS_logs/` (about 2 GB on the GamingPC) |
+| Flight logbook (index and descriptions) | `<KSP>/Ships/Script/POS_logs/_logbook/`; search `LOGBOOK.md` |
 | Roll archive database | MacBook `~/.local/share/POS-kos/roll_archive.sqlite3` |
 | Flight evidence | GamingPC `C:\Users\Leon\POS-kos-flight-evidence` |
 | Raw logs, replay assets and Blender files, calibration, old results | MacBook `~/Developer/POS-data/` (see its README; only copy, not backed up) |

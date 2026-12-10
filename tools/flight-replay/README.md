@@ -1,10 +1,70 @@
 # Local POS Flight Replay
 
-Run from the POS-kos root:
+Run from the repository root (on Windows use `py -3` instead of `python3`):
 
 ```sh
 python3 tools/flight-replay/serve.py --open
 ```
+
+The server reads logs from `ksp_root` in `local.json` (or `--logs <folder>`),
+listens on this computer only and never changes a log. It serves three pages:
+
+| Page | Address | Use |
+| --- | --- | --- |
+| Replay | `/` | 3D replay, graphs, anomalies, comparison, live follow |
+| Logbook | `/logbook.html` | Every flight, searchable; opens into the other two |
+| Mission Control | `/mission.html` | Console screens and simulated radio, live or recorded |
+
+`--page logbook` or `--page mission` chooses what `--open` shows.
+
+## Logbook
+
+`logbook.py` indexes each `flight_N` folder (outcome, touchdowns, peaks,
+warnings) and caches it in `POS_logs/_logbook/`, next to the logs and outside
+git. The logbook page refreshes the index itself. `LOGBOOK.md` in that folder is
+the same list as plain text, for searching without the server. The outcome is a
+heuristic: a log can stop because the pilot quit.
+
+Descriptions are written separately, by a small language model reading compact
+statistics. To describe new flights:
+
+```sh
+python3 tools/flight-replay/logbook.py --digest <dir>   # facts for undescribed flights
+# write <dir2>/*.json as {"flight_N": {"summary": "...", "tags": ["..."]}}
+python3 tools/flight-replay/logbook.py --merge <dir2>
+```
+
+## Anomaly finder
+
+The **Anomalies** panel (and the lines under the timeline) lists sustained AoA
+or bank tracking loss, bank or AoA oscillation, energy shortfall or surplus,
+steering and throttle saturation, high sink near the ground, GPWS pull-ups,
+envelope upsets, hard touchdowns, bounces, go-arounds and telemetry gaps. Click
+one to jump to it. The thresholds in `replay-anomalies.js` are review aids, not
+flight limits; an empty list does not prove a clean flight.
+
+## Comparing flights
+
+Open **Compare flights** and add up to three logs. Align them by touchdown,
+distance to the runway start (final 60 km), the start of a phase, liftoff or log
+start. Each appears as a coloured see-through aircraft and path, dashed lines in
+the graphs, live differences and a side-by-side table.
+
+## Live view
+
+**● Go live** follows whichever log kOS is writing at that moment and switches to
+a new one when a flight starts. Scrubbing leaves the live edge; **● Back to
+live** returns. It needs `medium` or `high` logging.
+
+Mission Control has the same live source, or plays a recorded flight. Screens:
+big board, FIDO, GNC, PROP, EECOM, TOWER approach, vacuum lander, radio loop and
+the 3D view. **Open in new window** puts a screen on another monitor. **Voice**
+speaks controller calls and cockpit warnings with the browser's speech voices,
+**Alarms** adds tones, and **Master alarm** acknowledges. Both start off because
+browsers need a click before playing sound; each window has its own switches.
+
+The calls are invented by the viewer from logged values. POS neither makes nor
+hears them.
 
 Open **http://127.0.0.1:8766** in Safari or another WebGL browser. Keep the terminal running; Ctrl-C stops it. The viewer needs HTTP because Safari restricts modules and asset fetches from `file://`. All scripts, the aircraft, paint textures, and stock body color/normal maps are bundled locally. Blender is an authoring tool and is not needed to use the replay.
 
@@ -54,7 +114,9 @@ Absolute terrain elevations still use the separately cached Kittopia reference h
 ## Validation and authoring
 
 ```sh
-node --test tools/flight-replay/test_replay.mjs
+node --test tools/flight-replay/test_replay.mjs      # needs the local assets
+node --test tools/flight-replay/test_console.mjs     # anomalies, compare, live, callouts
+python3 tests/test_flight_logbook.py                 # logbook index and server
 node --check tools/flight-replay/replay.js
 ```
 

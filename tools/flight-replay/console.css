@@ -1,0 +1,42 @@
+/* Shared look of Mission Control and the logbook; colours come from skin.css. */
+*{box-sizing:border-box}
+body{margin:0;color:var(--txt);background:var(--ink);font-size:13px}
+a{color:var(--ice);text-decoration:none}a:hover{text-decoration:underline}
+button,select,input{font:inherit;color:var(--txt);background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:5px 10px}
+button{cursor:pointer}button:hover{border-color:var(--ice)}button[aria-pressed=true]{background:#29395c;border-color:var(--ice)}
+.top{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:9px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+.top h1{margin:0;font-size:17px;letter-spacing:.12em}.top h1 span{color:var(--dim);font-weight:400}
+.top .spacer{flex:1}
+.clock{font:600 24px var(--mono);color:var(--ice);min-width:10ch;font-variant-numeric:tabular-nums}
+.clock small{display:block;font-size:9px;color:var(--dim);letter-spacing:.18em;font-weight:400}
+.lamp{display:inline-block;width:9px;height:9px;border-radius:50%;background:#3b4a68;margin-right:6px}
+.go .lamp,.lamp.go{background:#2fd45a;box-shadow:0 0 8px #2fd45a}
+.caution .lamp,.lamp.caution{background:#fbb315;box-shadow:0 0 8px #fbb315}
+.nogo .lamp,.lamp.nogo{background:#ff4d4d;box-shadow:0 0 10px #ff4d4d}
+#board{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;padding:8px 14px}
+#board div{background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:6px 10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#board strong{font-family:var(--disp);letter-spacing:.14em;font-size:12px}#board span.state{display:block;color:var(--dim);font-size:11px}
+#board .caution{border-color:#8a6510;background:#241d0b}#board .nogo{border-color:#a33;background:#2c1114}
+#tabs{display:flex;flex-wrap:wrap;gap:4px;padding:0 14px 8px;align-items:center}
+#alarm{border-color:var(--line);font-family:var(--disp);letter-spacing:.1em}
+#alarm.on{background:#b3262c;border-color:#ff7b7b;color:#fff;animation:blink .8s steps(2,start) infinite}
+@keyframes blink{50%{background:#4a1417}}
+@media (prefers-reduced-motion:reduce){#alarm.on{animation:none}}
+#screen{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:8px;padding:0 14px 14px;align-content:start}
+.card{grid-column:span var(--span,4);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px;min-width:0}
+.card h2{margin:0 0 7px;font:600 11px var(--disp);letter-spacing:.18em;color:var(--dim);text-transform:uppercase}
+.card canvas{display:block;width:100%;height:var(--height,150px)}
+.card iframe{width:100%;height:calc(100vh - 210px);min-height:420px;border:0;border-radius:4px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:6px}
+.tile{background:var(--panel2);border-radius:5px;padding:7px 9px;border-left:3px solid transparent}
+.tile label{display:block;font:10px var(--disp);letter-spacing:.13em;color:var(--dim);text-transform:uppercase}
+.tile b{font:500 19px var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}.tile small{font-size:10px;color:var(--dim);margin-left:3px}
+.tile.caution{border-color:#fbb315}.tile.nogo{border-color:#ff4d4d;background:#2c1114}.tile.go{border-color:#2fd45a}
+.lamps{display:flex;flex-wrap:wrap;gap:6px}
+.lamps span{background:var(--panel2);border-radius:5px;padding:6px 10px;font:12px var(--mono);text-transform:uppercase}
+.feed{max-height:var(--height,260px);overflow:auto;scrollbar-width:thin;font:12px/1.55 var(--mono)}
+.feed div{padding:2px 0;border-bottom:1px solid #18223a;overflow-wrap:anywhere}
+.feed time{color:var(--dim);margin-right:8px}.feed b{color:var(--ice);margin-right:8px;font-weight:600}
+.feed .caution{color:#ffd27a}.feed .warning{color:#ff9d91;font-weight:600}.feed .warning b{color:#ff9d91}
+.note{color:var(--dim);font-size:11px;margin:6px 0 0}
+@media (max-width:1000px){.card{grid-column:span 12}#board{grid-template-columns:repeat(3,minmax(0,1fr))}}
