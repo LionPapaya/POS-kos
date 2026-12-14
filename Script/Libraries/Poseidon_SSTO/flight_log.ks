@@ -1244,6 +1244,7 @@ function flight_log_inclination_observe {
         "|inclination_error="+abs(ship:orbit:inclination-requested_inclination)+
         "|latitude="+current_latitude+"|latitude_excess="+command["latitude_error"]+
         "|heading_command="+command["heading"].
+    if command:haskey("southward_track") { set detail to detail+"|southward_track="+round(command["southward_track"],2). }
     if changed {
         flight_log_event("ascent_inclination_state",detail).
         set evidence["mode"] to command["mode"].

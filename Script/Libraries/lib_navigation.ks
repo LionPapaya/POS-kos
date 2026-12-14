@@ -162,9 +162,14 @@ function choose_hac{
 // azimuth exists. Preserve the requested plane and never send a sentinel
 // heading to control.
 function ascent_inclination_guidance {
-    parameter requested_inclination, launch_site_latitude, northbound is true.
+    // southward_track is the angle (deg, positive toward the south) between the
+    // ground track and due east/west. It damps the dogleg: the correction acts
+    // on the track, which lags the commanded heading, so a purely latitude-based
+    // turn overshoots the plane after an off-axis departure (flight 56 left a
+    // west runway 1.9 deg north of the equator and ended 2.5 deg inclined).
+    parameter requested_inclination, launch_site_latitude, northbound is true, southward_track is 0.
     local command is lex("valid",false,"heading",-1,"mode","invalid",
-        "northbound",northbound,"latitude_error",0).
+        "northbound",northbound,"latitude_error",0,"southward_track",southward_track).
     if requested_inclination < 0 or requested_inclination > 180 or
        abs(launch_site_latitude) > 90 { return command. }
     local latitude_limit is min(requested_inclination,180-requested_inclination).
@@ -179,6 +184,7 @@ function ascent_inclination_guidance {
         set command["northbound"] to launch_site_latitude < 0.
         local dogleg_turn is min(45,4*latitude_excess).
         if launch_site_latitude < 0 { set dogleg_turn to -dogleg_turn. }
+        set dogleg_turn to max(-45,min(45,dogleg_turn-2*southward_track)).
         if requested_inclination <= 90 {
             set commanded_heading to 90+dogleg_turn.
         } else {

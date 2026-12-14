@@ -13,6 +13,20 @@ function recovery_orbit_config {
         "edr_crossrange_fraction",0.3,"edr_ideal_fraction",0.55).
 }
 
+// Rails warp rate for the coast to an insertion burn. Pure arithmetic.
+// time_to_burn is the game time left until burn start; the rate keeps at least
+// 4 s of that time per rate step so the warp ends well before the burn and
+// the vessel has time to re-align (rails warp does not hold attitude). Below 90 s there is no warp.
+function recovery_coast_warp_rate {
+    parameter time_to_burn.
+    if time_to_burn < 90 { return 1. }
+    local rate is 1.
+    for candidate in list(5,10,50,100,1000,10000) {
+        if candidate*4 <= time_to_burn-60 { set rate to candidate. }
+    }
+    return rate.
+}
+
 function recovery_apsides {
     parameter body_mu, radial_distance, radial_speed, tangent_speed.
     local specific_energy is (radial_speed^2+tangent_speed^2)/2-body_mu/radial_distance.

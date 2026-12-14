@@ -7,18 +7,244 @@ RUNONCEPATH("0:/Libraries/rsvp/main.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/flight_log.ks").
 RUNONCEPATH("0:/Libraries/lib_vacstr.ks").
 
-// Earliest possible arrival at the live angular gate, using the maximum
-// orbital angular speed (at periapsis) plus the launch body's spin rate.
-// This is a conservative warp margin, not a predicted launch timestamp.
+// Direct-ascent insertion model: where the vehicle is when its insertion burn
+// starts, as measured from KSP flights. A table of lists (apoapsis altitude m,
+// seconds after the launch command, degrees flown in the orbit plane) in
+// ascending altitude; values between rows are interpolated and values outside
+// are extrapolated along the nearest segment.
+function rendezvous_insertion_model {
+    parameter table, insertion_altitude.
+    if table:length = 1 { return lex("seconds",table[0][1],"degrees",table[0][2]). }
+    local low is 0.
+    for index in range(0,table:length-1) {
+        if insertion_altitude >= table[index][0] { set low to min(index,table:length-2). }
+    }
+    local row_a is table[low].
+    local row_b is table[low+1].
+    local fraction is (insertion_altitude-row_a[0])/max(1,row_b[0]-row_a[0]).
+    return lex("seconds",row_a[1]+fraction*(row_b[1]-row_a[1]),
+        "degrees",row_a[2]+fraction*(row_b[2]-row_a[2])).
+}
+
+// Launch-window geometry for a direct ascent. All vectors are measured from
+// the body centre in the same frame. site_vector is the launch site now,
+// target_vector/target_velocity the target now, target_at_insertion the target
+// where it will be when the vehicle reaches insertion, and insertion_degrees
+// the angle the vehicle flies in its orbit plane before insertion.
+//   plane_error: degrees the site lies above (+) or below (-) the target plane.
+//   phase_error: degrees the target is ahead (+) of the vehicle's expected
+//                insertion point; zero is a coorbital arrival.
+// Extra seconds before insertion when the climb-out must first turn toward the
+// orbit heading: scales with the heading change up to a full reversal, and only
+// applies when the ascent will run its alignment step.
+function rendezvous_alignment_delay {
+    parameter heading_error, alignment_threshold, route_valid, full_turn_seconds.
+    if not route_valid and heading_error <= alignment_threshold { return 0. }
+    return full_turn_seconds*min(1,max(0,heading_error)/180).
+}
+
+function rendezvous_gate_state {
+    parameter site_vector, target_vector, target_velocity, target_at_insertion, insertion_degrees.
+    local plane_normal is vcrs(target_vector,target_velocity):normalized.
+    local site_height is vdot(site_vector,plane_normal)/max(1,site_vector:mag).
+    local plane_error is arcsin(max(-1,min(1,site_height))).
+    local flat_site is vxcl(plane_normal,site_vector).
+    local flat_target is vxcl(plane_normal,target_at_insertion).
+    local lead is arctan2(vdot(vcrs(flat_site,flat_target),plane_normal),vdot(flat_site,flat_target)).
+    local phase_error is lead-insertion_degrees.
+    until phase_error <= 180 { set phase_error to phase_error-360. }
+    until phase_error > -180 { set phase_error to phase_error+360. }
+    return lex("plane_error",plane_error,"phase_error",phase_error).
+}
+
+// Conservative seconds until the launch gate can open: the site reaches the
+// target plane no faster than the body spins, and the phase closes no faster
+// than the target's fastest angular rate plus the body spin. Zero when open.
+function rendezvous_window_margin {
+    parameter plane_error, phase_error, plane_limit, phase_limit, phase_rate, body_rate.
+    if abs(plane_error) > plane_limit { return (abs(plane_error)-plane_limit)/max(0.00001,body_rate). }
+    return max(0,abs(phase_error)-phase_limit)/max(0.00001,phase_rate).
+}
+
+// Rails warp rate while holding on the ground for the window. KSP takes a
+// second or two of real time to bring the rate back to 1x (flight 53 sailed
+// through a 1 degree gate at 50x), so a rate is used only while the margin
+// holds three real seconds of that rate. The window is then entered at 1x.
 function rendezvous_window_warp_rate {
-    parameter phase_error, gate_angle, maximum_rate, ground_hold.
-    if not ground_hold or maximum_rate <= 0 { return 1. }
-    local margin_seconds is max(0,phase_error-gate_angle)/maximum_rate.
-    if margin_seconds > 300 { return 100. }
-    if margin_seconds > 150 { return 50. }
-    if margin_seconds > 60 { return 10. }
-    if margin_seconds > 30 { return 5. }
-    return 1.
+    parameter margin_seconds, ground_hold.
+    if not ground_hold { return 1. }
+    local rate is 1.
+    for candidate in list(5,10,50,100,1000,10000,100000) {
+        if margin_seconds >= candidate*3 { set rate to candidate. }
+    }
+    return rate.
+}
+
+// Signed in-plane angle (degrees) from the ship's burn point r1 to the target's
+// position at time t, positive when the target is ahead along the ship's motion.
+function rendezvous_lead_angle {
+    parameter target_vessel, r1, plane_normal, at_time.
+    local flat_target is vxcl(plane_normal,positionat(target_vessel,at_time)-ship:body:position).
+    return arctan2(vdot(vcrs(r1,flat_target),plane_normal),vdot(r1,flat_target)).
+}
+
+// Phasing plan for two vessels that already share (nearly) one orbit, which is
+// what a direct ascent delivers. One burn along the velocity at burn_ut changes
+// the period so that the ship is back at the burn point after N revolutions at
+// the moment the target passes it; a second burn there matches velocities.
+// Lambert/RSVP is degenerate for this geometry (a one-orbit transfer between
+// almost the same point picks an arbitrary plane and wastes tens of m/s on a
+// plane change), so near-coorbital cases use this instead.
+// floor_radius is the lowest radius the phasing orbit may reach; the plan is
+// rejected when the target's orbit is not close enough to the ship's for the
+// arrival burn to be small (miss_limit m of position, dv_limit m/s total).
+function rendezvous_phasing_plan {
+    parameter target_vessel, burn_ut, floor_radius, maximum_revolutions, miss_limit, dv_limit.
+    local result is lex("valid",false,"reason","no_revolution_count_fits").
+    local mu is ship:body:mu.
+    local r1 is positionat(ship,burn_ut)-ship:body:position.
+    local v1 is velocityat(ship,burn_ut):orbit.
+    local plane_normal is vcrs(r1,v1):normalized.
+    local target_period is target_vessel:orbit:period.
+    local lead_now is rendezvous_lead_angle(target_vessel,r1,plane_normal,burn_ut).
+    local best_cost is 1e9.
+    for revolutions in range(1,maximum_revolutions+1) {
+        // Two ways to meet: close the gap forwards, or let the target come round.
+        for lead_choice in list(lead_now,lead_now-360) {
+            local phasing_period is target_period*(revolutions-lead_choice/360)/revolutions.
+            // Refine the closed-form guess against the target's real position.
+            for pass in range(0,3) {
+                local remaining is rendezvous_lead_angle(target_vessel,r1,plane_normal,burn_ut+revolutions*phasing_period).
+                if remaining > 180 { set remaining to remaining-360. }
+                if remaining < -180 { set remaining to remaining+360. }
+                set phasing_period to phasing_period-remaining/360*target_period/revolutions.
+            }
+            local semi_major is (mu*(phasing_period/(2*constant:pi))^2)^(1/3).
+            local radius_here is r1:mag.
+            local speed_squared is mu*(2/radius_here-1/semi_major).
+            if speed_squared > 0 and phasing_period > 0 {
+                local other_apsis is 2*semi_major-radius_here.
+                local lowest is min(radius_here,other_apsis).
+                if lowest >= floor_radius {
+                    local burn_dv is v1:normalized*(sqrt(speed_squared)-v1:mag).
+                    local arrival_ut is burn_ut+revolutions*phasing_period.
+                    local arrival_velocity is v1+burn_dv.
+                    local arrival_gap is (r1-(positionat(target_vessel,arrival_ut)-ship:body:position)):mag.
+                    local match_dv is (velocityat(target_vessel,arrival_ut):orbit-arrival_velocity):mag.
+                    local cost is burn_dv:mag+match_dv.
+                    // Prefer the cheapest plan; each extra revolution is worth ~4 m/s
+                    // of patience (about 90 game minutes at low orbit).
+                    if arrival_gap <= miss_limit and cost <= dv_limit and cost+revolutions*4 < best_cost {
+                        set best_cost to cost+revolutions*4.
+                        set result to lex("valid",true,"reason","ok","burn_ut",burn_ut,"burn_dv",burn_dv,
+                            "arrival_ut",arrival_ut,"revolutions",revolutions,"period",phasing_period,
+                            "gap",arrival_gap,"cost",cost,"lead",lead_now).
+                    }
+                }
+            }
+        }
+    }
+    return result.
+}
+
+// Try a phasing plan for a near-coorbital target and, when one fits, create the
+// departure node plus a placeholder arrival node (rendezvous_midcourse rebuilds
+// the arrival burn from the real post-departure orbit). Returns the plan lexicon;
+// "valid" is false (and no node exists) when RSVP/Lambert should be used instead.
+function rendezvous_phasing_nodes {
+    parameter target_vessel.
+    local plan is lex("valid",false,"reason","not_coorbital").
+    local ship_normal is vcrs(ship:position-ship:body:position,ship:velocity:orbit):normalized.
+    local target_normal is vcrs(target_vessel:position-ship:body:position,target_vessel:velocity:orbit):normalized.
+    local plane_angle is vang(ship_normal,target_normal).
+    local semi_major_gap is abs(ship:orbit:semimajoraxis-target_vessel:orbit:semimajoraxis).
+    if plane_angle <= 3 and semi_major_gap <= 30000 {
+        local burn_ut is time:seconds+180.
+        local floor_radius is ship:body:radius+ship:body:atm:height+10000.
+        set plan to rendezvous_phasing_plan(target_vessel,burn_ut,floor_radius,6,30000,80).
+        if plan["valid"] {
+            local prograde_dv is plan["burn_dv"]:mag.
+            if vdot(plan["burn_dv"],velocityat(ship,burn_ut):orbit) < 0 { set prograde_dv to -prograde_dv. }
+            for old_node in allnodes { remove old_node. }
+            add node(plan["burn_ut"],0,0,prograde_dv).
+            add node(plan["arrival_ut"],0,0,0).
+        }
+    }
+    local detail is "valid="+plan["valid"]+"|reason="+plan["reason"]+"|plane_angle_deg="+round(plane_angle,2)+
+        "|sma_gap_m="+round(semi_major_gap,0).
+    if plan["valid"] {
+        set detail to detail+"|lead_deg="+round(plan["lead"],2)+"|revolutions="+plan["revolutions"]+
+            "|burn_dv="+round(plan["burn_dv"]:mag,3)+"|cost="+round(plan["cost"],3)+"|gap_m="+round(plan["gap"],1).
+    }
+    flight_log_event("rendezvous_phasing",detail).
+    return plan.
+}
+
+// Predicted separation (m) at arrival_ut if the ship follows its current orbit.
+function rendezvous_predicted_miss {
+    parameter target_vessel, arrival_ut.
+    return (positionat(ship,arrival_ut)-positionat(target_vessel,arrival_ut)):mag.
+}
+
+// Mid-course correction between the two transfer burns. The departure burn is
+// executed with a small error that grows with the coast, so re-solve the
+// Lambert transfer from the actual orbit to the target's arrival position and
+// burn the (small) difference early. The arrival node is always rebuilt from
+// the actual orbit, so its dv also absorbs whatever error remains. Needs the
+// arrival node as the next node. Returns the miss before/after and the dv.
+function rendezvous_midcourse {
+    parameter target_vessel, skip_miss_m, minimum_dv, maximum_dv.
+    local result is lex("applied",false,"miss_before",-1,"miss_after",-1,"dv",0,"reason","").
+    if not hasnode {
+        set result["reason"] to "no_arrival_node".
+        return result.
+    }
+    local arrival_ut is nextnode:time.
+    // Predictions must not see the planned arrival node.
+    for old_node in allnodes { remove old_node. }
+    set result["miss_before"] to rendezvous_predicted_miss(target_vessel,arrival_ut).
+    local lead_s is arrival_ut-time:seconds.
+    if lead_s < 400 { set result["reason"] to "arrival_too_close". }
+    else if result["miss_before"] < skip_miss_m { set result["reason"] to "miss_within_limit". }
+    else {
+        local correction_ut is time:seconds+max(150,min(600,lead_s*0.1)).
+        local state_position is positionat(ship,correction_ut)-ship:body:position.
+        local state_velocity is velocityat(ship,correction_ut):orbit.
+        local goal_position is positionat(target_vessel,arrival_ut)-ship:body:position.
+        local best_dv is v(0,0,0).
+        local best_mag is 1e9.
+        for flip in list(false,true) {
+            local solution is rsvp:lambert(state_position,goal_position,arrival_ut-correction_ut,ship:body:mu,flip).
+            local candidate is solution:v1-state_velocity.
+            if candidate:mag < best_mag {
+                set best_mag to candidate:mag.
+                set best_dv to candidate.
+            }
+        }
+        set result["dv"] to best_mag.
+        if best_mag < minimum_dv or best_mag > maximum_dv {
+            set result["reason"] to "correction_dv_outside_limits".
+        } else {
+            rsvp:create_maneuver(ship,correction_ut,best_dv).
+            flight_log_event("rendezvous_midcourse_planned","ut="+round(correction_ut,1)+"|dv="+round(best_mag,3)+
+                "|miss_before_m="+round(result["miss_before"],1)).
+            if pos_execute_node() {
+                set result["applied"] to true.
+                set result["reason"] to "applied".
+            } else {
+                for old_node in allnodes { remove old_node. }
+                set result["reason"] to "correction_burn_failed".
+            }
+        }
+    }
+    set result["miss_after"] to rendezvous_predicted_miss(target_vessel,arrival_ut).
+    // Rebuild the arrival burn from the actual orbit.
+    local arrival_dv is velocityat(target_vessel,arrival_ut):orbit-velocityat(ship,arrival_ut):orbit.
+    rsvp:create_maneuver(ship,arrival_ut,arrival_dv).
+    flight_log_event("rendezvous_midcourse","reason="+result["reason"]+"|applied="+result["applied"]+
+        "|miss_before_m="+round(result["miss_before"],1)+"|miss_after_m="+round(result["miss_after"],1)+
+        "|correction_dv="+round(result["dv"],3)+"|arrival_dv="+round(arrival_dv:mag,3)).
+    return result.
 }
 
 function rendezvous_same_body {
@@ -65,7 +291,11 @@ function rendezvous_same_body {
         "max_time_of_flight",ship:orbit:period*2,
         "verbose",true
     ).
-    local plan is rsvp:goto(target_vessel,transfer_options).
+    // A direct ascent leaves the ship nearly coorbital with the target, which
+    // is where Lambert is degenerate; use a coplanar phasing plan there.
+    local phasing is rendezvous_phasing_nodes(target_vessel).
+    local plan is lex("success",phasing["valid"]).
+    if not phasing["valid"] { set plan to rsvp:goto(target_vessel,transfer_options). }
     if not plan:success {
         set result["reason"] to "transfer_planning_failed".
         flight_log_event("rendezvous_plan_failed","reason="+result["reason"]).
@@ -74,7 +304,7 @@ function rendezvous_same_body {
     }
 
     set Lastest_status to "Rendezvous transfer: departure burn".
-    flight_log_event("rendezvous_plan_ready","nodes=2").
+    flight_log_event("rendezvous_plan_ready","nodes=2|method="+(choose "phasing" if phasing["valid"] else "lambert")).
     flight_log_capture_rendezvous(target_vessel,"departure_burn",2,false).
     flight_log_tick("orbital_maneuver","rendezvous","departure_burn").
     if not pos_execute_node() {
@@ -84,8 +314,10 @@ function rendezvous_same_body {
         return result.
     }
 
-    set Lastest_status to "Rendezvous transfer: matching target velocity".
+    set Lastest_status to "Rendezvous transfer: mid-course correction".
     flight_log_event("rendezvous_departure_complete","").
+    rendezvous_midcourse(target_vessel,150,0.05,60).
+    set Lastest_status to "Rendezvous transfer: matching target velocity".
     flight_log_capture_rendezvous(target_vessel,"arrival_burn",1,false).
     flight_log_tick("orbital_maneuver","rendezvous","arrival_burn").
     if not pos_execute_node() {

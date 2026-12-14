@@ -801,9 +801,15 @@ Poseidon_SSTO:add("Ascent",lex(
     "apoapsis_margin",500,
     "inclination_heading_fallback",90,
     // Ground-hold phasing for an ascent that has a same-body rendezvous target.
-    // Tune these from flight logs if the vehicle's normal insertion time changes.
-    "rendezvous_nominal_insertion_time",480,
-    "rendezvous_window_angle",3
+    // The table gives, per insertion apoapsis altitude (m), the seconds from the
+    // launch command to the start of the insertion burn and the degrees flown in
+    // the orbit plane by then (ascent_insertion events in the flight log).
+    // Re-fit it from flight logs whenever the ascent profile changes.
+    "rendezvous_insertion_table",list(list(100000,1260,212.1),list(150000,1302,210.2),list(250000,1558,240.8)),
+    "rendezvous_turn_seconds",192,
+    "rendezvous_window_angle",0.3,
+    "rendezvous_plane_angle",1.5,
+    "rendezvous_phase_bias",0
 )).
 // Poseidon takeoff model coefficients and evidence limits. The model is
 // advisory outside these measured conditions; update from logged flights.

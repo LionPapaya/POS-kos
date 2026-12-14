@@ -50,6 +50,8 @@ set TargetApoapsis to Target_orbit["Apoapsis"].
 set TargetInclination to Target_orbit["inclination"].
 local ascent_rendezvous_target is 0.
 local ascent_window_warp_rate is 1.
+local ascent_coast_warp_rate is 1.
+local ascent_launch_ut is -1.
 local ascent_rendezvous_enabled is Target_orbit["RendezvousTarget"] <> "None".
 if ascent_rendezvous_enabled {
     set ascent_rendezvous_target to Vessel(Target_orbit["RendezvousTarget"]).
@@ -163,7 +165,18 @@ until running = false{
     if step = "launch" or step = "rotate" or step = "ascent_alignment" or
        step = "speed_build" or step = "high_altitude_climb" or step = "nerv_assist" or
        step = "closed_cycle_climb" or step = "apoapsis_build" {
-        set inclination_command to ascent_inclination_guidance(TargetInclination,ship:latitude,inclination_command["northbound"]).
+        local track_east is vdot(ship:velocity:surface,vcrs(ship:up:vector,ship:north:vector)).
+        local track_north is vdot(ship:velocity:surface,ship:north:vector).
+        local southward_track is 0.
+        // Damp only once the ground track points the way the orbit goes. During
+        // a runway reversal the track is the opposite way and would swing the
+        // commanded heading, so the alignment turn would never complete.
+        local track_matches_orbit is (TargetInclination <= 90 and track_east > 0) or
+            (TargetInclination > 90 and track_east < 0).
+        if track_matches_orbit and ship:velocity:surface:mag > 100 and abs(track_east) > 1 {
+            set southward_track to max(-20,min(20,arctan(-track_north/abs(track_east)))).
+        }
+        set inclination_command to ascent_inclination_guidance(TargetInclination,ship:latitude,inclination_command["northbound"],southward_track).
         flight_log_inclination_observe(inclination_command,TargetInclination,ship:latitude,inclination_log).
     }
     update_readouts().
@@ -174,13 +187,25 @@ until running = false{
     set previous_speed to ship:airspeed.
 
     if step = "rendezvous_window" {
-        // Predict the target's location at nominal insertion time. Holding
-        // here keeps the vehicle on the runway until the target crosses the
-        // launch-site corridor, instead of departing at an arbitrary phase.
-        local nominal_insertion_time is time:seconds+ascent["rendezvous_nominal_insertion_time"].
-        local predicted_target_radius is positionat(ascent_rendezvous_target,nominal_insertion_time)-ship:body:position.
-        local launch_site_radius is ship:position-ship:body:position.
-        local launch_phase_error is vang(predicted_target_radius,launch_site_radius).
+        // Hold on the runway until the launch site lies in the target's orbit
+        // plane and the target is due at the point where this vehicle will
+        // start its insertion burn. The insertion point comes from the flown
+        // ascent model, not from the launch site (rendezvous.ks).
+        local insertion_model is rendezvous_insertion_model(ascent["rendezvous_insertion_table"],TargetApoapsis).
+        // Turning the climb out toward the orbit heading costs time on the way
+        // (a full reversal from a west runway took about 190 s) and the
+        // planet turns meanwhile; the table is for a direct climb-out.
+        local turn_seconds is rendezvous_alignment_delay(abs(normalized_heading_error(launch_heading,runway_heading)),
+            ascent["runway_alignment_heading_threshold"],departure_route["valid"],ascent["rendezvous_turn_seconds"]).
+        set insertion_model["seconds"] to insertion_model["seconds"]+turn_seconds.
+        set insertion_model["degrees"] to insertion_model["degrees"]+turn_seconds*ship:body:angularvel:mag*constant:radtodeg.
+        local nominal_insertion_time is time:seconds+insertion_model["seconds"].
+        local gate is rendezvous_gate_state(ship:position-ship:body:position,
+            ascent_rendezvous_target:position-ship:body:position,ascent_rendezvous_target:velocity:orbit,
+            positionat(ascent_rendezvous_target,nominal_insertion_time)-ship:body:position,
+            insertion_model["degrees"]).
+        local launch_phase_error is gate["phase_error"]-ascent["rendezvous_phase_bias"].
+        local launch_plane_error is gate["plane_error"].
         brakes on.
         set dapthrottle to 0.
         // Reevaluate the live gate while warping. Bound its angular motion
@@ -189,24 +214,28 @@ until running = false{
         local target_eccentricity is ascent_rendezvous_target:orbit:eccentricity.
         local target_peri_radius is ship:body:radius+ascent_rendezvous_target:orbit:periapsis.
         local target_axis_length is ascent_rendezvous_target:orbit:semimajoraxis.
+        local body_spin_rate is ship:body:angularvel:mag*constant:radtodeg.
         local maximum_phase_rate is sqrt(ship:body:mu*target_axis_length*
             (1-target_eccentricity^2))/max(1,target_peri_radius)^2*constant:radtodeg
-            + ship:body:angularvel:mag*constant:radtodeg.
+            + body_spin_rate.
         local ground_hold is (ship:status = "PRELAUNCH" or ship:status = "LANDED")
             and ship:velocity:surface:mag < 0.5 and ship:control:mainthrottle < 0.01.
-        local requested_window_rate is rendezvous_window_warp_rate(
-            launch_phase_error,ascent["rendezvous_window_angle"],maximum_phase_rate,ground_hold).
+        local window_margin is rendezvous_window_margin(launch_plane_error,launch_phase_error,
+            ascent["rendezvous_plane_angle"],ascent["rendezvous_window_angle"],maximum_phase_rate,body_spin_rate).
+        local requested_window_rate is rendezvous_window_warp_rate(window_margin,ground_hold).
         if requested_window_rate <> ascent_window_warp_rate {
             set kuniverse:timewarp:mode to "RAILS".
             set kuniverse:timewarp:rate to requested_window_rate.
             flight_log_event("ascent_window_warp","rate="+requested_window_rate+
-                "|phase_error_deg="+round(launch_phase_error,2)+"|ground_hold="+ground_hold).
+                "|plane_error_deg="+round(launch_plane_error,2)+"|phase_error_deg="+round(launch_phase_error,2)+
+                "|margin_s="+round(window_margin)+"|ground_hold="+ground_hold).
             set ascent_window_warp_rate to requested_window_rate.
         }
         set Lastest_status to "Warp to rendezvous window: "+ascent_window_warp_rate+
-            "x ("+round(launch_phase_error,1)+" deg)".
+            "x (plane "+round(launch_plane_error,1)+" deg, phase "+round(launch_phase_error,1)+" deg)".
         flight_log_capture_rendezvous(ascent_rendezvous_target,"launch_window",0,false).
-        if launch_phase_error <= ascent["rendezvous_window_angle"] {
+        if abs(launch_plane_error) <= ascent["rendezvous_plane_angle"] and
+           abs(launch_phase_error) <= ascent["rendezvous_window_angle"] {
             set warp to 0.
             // Setting warp requests a transition; never ignite until KSP
             // confirms that the actual rate has returned to normal time.
@@ -214,12 +243,16 @@ until running = false{
             rapierson().
             set step to "launch".
             set Lastest_status to "Rendezvous launch window open".
-            flight_log_event("ascent_rendezvous_window","phase_error_deg="+round(launch_phase_error,2)+"|nominal_insertion_ut="+round(nominal_insertion_time,1)).
+            flight_log_event("ascent_rendezvous_window","plane_error_deg="+round(launch_plane_error,2)+
+                "|phase_error_deg="+round(launch_phase_error,2)+"|nominal_insertion_ut="+round(nominal_insertion_time,1)+
+                "|model_seconds="+round(insertion_model["seconds"],1)+"|model_degrees="+round(insertion_model["degrees"],1)+
+                "|launch_ut="+round(time:seconds,1)).
             }
         }
     }
     if step = "launch"{ 
         update_team_dap_gui().
+        if ascent_launch_ut < 0 { set ascent_launch_ut to time:seconds. }
          
         if ship:altitude < liftoff_altitude{
             set dap["aerostr"]["targetPitch"] to 0.
@@ -765,7 +798,8 @@ until running = false{
             if abort_state:haskey("nominal_insertion") and abort_state["nominal_insertion"] {
                 set cfg["target_ap"] to TargetApoapsis.
             }
-            set warp to 0.
+            // The insertion coast owns its rails warp; every other ATO phase stays at 1x.
+            if not (ascent_coast_warp_rate > 1 and abort_state["phase"] = "coast_align") { set warp to 0. }
             abort_set_fuel_dump(false).
             if abort_state["phase"] = "initialize" {
                 if abort_state["scenario"]["nervs_out"] > 0 {
@@ -1004,10 +1038,43 @@ until running = false{
                                 set abort_state["display_altitude_ready"] to ship:altitude >= safe_height.
                                 set abort_state["display_insertion_ut"] to time:seconds.
                                 set dapthrottle to 0.
+                                // Warp the coast to the insertion burn. Only above the atmosphere and
+                                // once aligned; the rate falls back to 1x with 60+ s left so the vessel
+                                // re-aligns before the burn. Rails warp is never used in the burn itself.
+                                local coast_time_to_burn is ship:orbit:eta:apoapsis-abort_state["burn_seconds"]/2-15.
+                                local coast_warp_wanted is 1.
+                                if abort_state["phase"] = "coast_align" and
+                                    ship:altitude >= ship:body:atm:height+2000 and ship:orbit:eccentricity < 1 {
+                                    if abort_state["alignment"] <= cfg["alignment"] or ascent_coast_warp_rate > 1 {
+                                        set coast_warp_wanted to recovery_coast_warp_rate(coast_time_to_burn).
+                                    }
+                                }
+                                if coast_warp_wanted > 1 and coast_warp_wanted = ascent_coast_warp_rate and
+                                    kuniverse:timewarp:issettled and kuniverse:timewarp:rate < coast_warp_wanted/2 {
+                                    // KSP dropped the warp (for example while re-aligning); ask again.
+                                    set kuniverse:timewarp:rate to coast_warp_wanted.
+                                }
+                                if coast_warp_wanted <> ascent_coast_warp_rate {
+                                    if coast_warp_wanted > 1 {
+                                        set kuniverse:timewarp:mode to "RAILS".
+                                        set kuniverse:timewarp:rate to coast_warp_wanted.
+                                    } else { set warp to 0. }
+                                    flight_log_event("ascent_coast_warp","rate="+coast_warp_wanted+
+                                        "|time_to_burn_s="+round(coast_time_to_burn,1)+
+                                        "|alignment_deg="+round(abort_state["alignment"],2)+
+                                        "|altitude_m="+round(ship:altitude)).
+                                    set ascent_coast_warp_rate to coast_warp_wanted.
+                                }
                                 if abort_state["phase"] = "coast_align" and ship:altitude >= safe_height and
                                     ship:orbit:eta:apoapsis <= abort_state["burn_seconds"]/2+15 {
                                     recovery_phase(abort_state,"insert").
                                     set abort_state["orbit_started_ut"] to time:seconds.
+                                    // Evidence for the direct-ascent insertion table (craft file).
+                                    flight_log_event("ascent_insertion","launch_ut="+round(ascent_launch_ut,1)+
+                                        "|seconds="+round(time:seconds-ascent_launch_ut,1)+
+                                        "|latitude="+round(ship:latitude,4)+"|longitude="+round(ship:longitude,4)+
+                                        "|altitude_m="+round(ship:altitude)+"|apoapsis_m="+round(ship:apoapsis)+
+                                        "|periapsis_m="+round(ship:periapsis)+"|inclination_deg="+round(ship:orbit:inclination,3)).
                                 }
                                 if abort_state["phase"] = "insert" and abort_state["alignment"] <= cfg["alignment"] {
                                     // The last metres per second ask for a throttle so small that the
