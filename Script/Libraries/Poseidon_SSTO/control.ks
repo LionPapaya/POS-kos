@@ -446,6 +446,30 @@ function envelope_terrain_recovery_usable {
     return true.
 }
 
+// The glideslope data the central scan needs, only while flying the final.
+function envelope_terrain_final_approach {
+    parameter terrain_config.
+    if not (defined step and step = "TEAM" and defined terminal_route and defined runway_altitude) { return lex(). }
+    if not terminal_route:haskey("phase") or terminal_route["phase"] <> "final" { return lex(). }
+    return lex("start",runway_start,"heading",runway_heading,"altitude",runway_altitude,
+        "margin",terrain_config["final_descent_terrain_margin"],
+        "clearance",terrain_config["final_descent_profile_clearance"]).
+}
+
+// The look-ahead holds the present sink all the way to the ground, as if the
+// aircraft never flared, so a normal final reads as a conflict until it is
+// captured. Flights 457, 473, 563 and 565 pulled up 600-1050 m high this way.
+// On or above the glideslope, with the terrain clear of it, there is nothing to
+// escape. The short-range clearance check is separate and unchanged.
+function envelope_terrain_final_descent_only {
+    parameter scan, terrain_config.
+    if not scan["central_approach_clear"] { return false. }
+    if envelope_terrain_final_approach(terrain_config):length = 0 { return false. }
+    if ship:verticalspeed < envelope_terrain_final_sink_limit(terrain_config,AVES["TerminalRoute"]) { return false. }
+    return ship:altitude - calculate_glideslope_alt(terminal_route_geometry()["distance"]) >=
+        terrain_config["final_inhibit_min_glideslope_error"].
+}
+
 // Scan only at a fixed low rate and retain the result between scans.  The
 // predicted clearance includes descent during the look-ahead interval and a
 // response margin for the scan period plus the aircraft's pull-up delay.
@@ -487,11 +511,15 @@ function envelope_terrain_refresh {
         }
         terrain_scan_start(scan,ship:geoposition,compass_for_prograde(),horizontal_velocity:mag,
             envelope["terrain_bounds"]:bottomalt,ship:verticalspeed,
-            ship:body:mu/(ship:body:radius+ship:altitude)^2,navigation_config,scan_now,roll_for(),capability["acceleration"]).
+            ship:body:mu/(ship:body:radius+ship:altitude)^2,navigation_config,scan_now,roll_for(),capability["acceleration"],
+            envelope_terrain_final_approach(terrain_config)).
         set scan["paths"][0]["recovery_context"] to capability.
     }
     terrain_scan_advance(scan,navigation_config,scan_now).
     local long_threat is scan["central_margin"] < 0.
+    local descent_only is false.
+    if long_threat { set descent_only to envelope_terrain_final_descent_only(scan,terrain_config). }
+    if descent_only { set long_threat to false. }
     local recovery_usable is envelope_terrain_recovery_usable(scan,navigation_config,envelope["terrain_bounds"]:bottomalt).
     local remaining_delay is scan["safe_delay"]-max(0,scan_now-scan["central_ut"]).
     local long_urgent is long_threat.
@@ -499,6 +527,7 @@ function envelope_terrain_refresh {
         set long_urgent to long_threat and remaining_delay <= navigation_config["recovery_reserve_seconds"].
     }
     set scan["trigger_reason"] to "clear".
+    if descent_only { set scan["trigger_reason"] to "final_descent_only". }
     if long_threat { set scan["trigger_reason"] to "future_conflict". }
     if long_urgent {
         set scan["trigger_reason"] to "recovery_margin".
@@ -1181,7 +1210,15 @@ if not (dap:haskey("update")) {
     } else {
         dap_protection_handoff(false).
         if dap["envelope"]["restore_steering"] {
-            lock steering to dap_steering.
+            if dap["dap_mode"] = "off" {
+                // set_off() released STEERING to the pilot/SAS. A protection
+                // takeover must not leave the stale dap_steering lock behind.
+                unlock steering.
+                sas on.
+                flight_log_event("protection_steering_released","mode=off|sas=on").
+            } else {
+                lock steering to dap_steering.
+            }
             set dap["envelope"]["restore_steering"] to false.
         }
     }

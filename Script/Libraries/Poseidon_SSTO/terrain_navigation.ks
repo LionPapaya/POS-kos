@@ -87,12 +87,26 @@ function terrain_path_create {
         "gravity",local_gravity,"initial_roll",initial_roll,"departure",departure_mode,"distance",0,
         "elapsed",0,"range",path_range,"margin",999999,"clearance",999999,
         "conflict_time",999999,"threat_lat",0,"threat_lng",0,"threat_height",0,
-        "done",false,"waypoints",list(),"next_waypoint",1000,
+        "approach",lex(),"approach_blocked",false,"done",false,"waypoints",list(),"next_waypoint",1000,
         "recovery_acceleration",recovery_acceleration,"recovery_margins",recovery_margins,
         "recovery_context",lex("valid",false),"recovery_threat_lat",0,"recovery_threat_lng",0,
         "recovery_threat_height",0,"initial_speed",path_speed,
         "initial_bottom",bottom_height,"worst_distance",0,"worst_bottom",bottom_height,
         "worst_required_clearance",0,"required_gradient",0).
+}
+
+// Does terrain stand in the way of an approach flown down the glideslope?
+// Ahead of the threshold the room under the glideslope is allowed, less a
+// clearance; near and beyond it only ground about level with the runway is.
+function terrain_approach_obstructed {
+    parameter approach, probe_point, probe_height.
+    local excess is probe_height-approach["altitude"].
+    if excess <= approach["margin"] { return false. }
+    local distance is calcdistance_m(approach["start"],probe_point).
+    local bearing_error is normalized_heading_error(heading_between(approach["start"],probe_point),
+        approach["heading"]+180).
+    if distance*cos(bearing_error) <= 0 { return true. }
+    return excess > calculate_glideslope_alt(distance,approach["altitude"])-approach["altitude"]-approach["clearance"].
 }
 
 // One station samples the centre and both corridor edges. Flight code budgets
@@ -174,6 +188,7 @@ function terrain_path_advance {
     local highest_probe_height is -999999.
     local highest_probe_lat is 0.
     local highest_probe_lng is 0.
+    local highest_probe_point is terrain_path_state["point"].
     local corridor_sides is list(0,-1,1).
     local corridor_index is 0.
     until corridor_index >= corridor_sides:length {
@@ -192,6 +207,7 @@ function terrain_path_advance {
             set highest_probe_height to probe_height.
             set highest_probe_lat to probe_point:lat.
             set highest_probe_lng to probe_point:lng.
+            set highest_probe_point to probe_point.
         }
         if terrain_path_state["departure"] {
             set terrain_path_state["required_gradient"] to max(terrain_path_state["required_gradient"],
@@ -208,6 +224,10 @@ function terrain_path_advance {
             set terrain_path_state["threat_height"] to probe_height.
         }
         if probe_margin < 0 { set terrain_path_state["conflict_time"] to min(terrain_path_state["conflict_time"],terrain_path_state["elapsed"]). }
+    }
+    if terrain_path_state["approach"]:haskey("start") and
+       terrain_approach_obstructed(terrain_path_state["approach"],highest_probe_point,highest_probe_height) {
+        set terrain_path_state["approach_blocked"] to true.
     }
     // Every vertical candidate shares this station's footprint. Compare once
     // with its highest terrain probe instead of repeating candidate work for
@@ -368,7 +388,7 @@ function terrain_alignment_pitch {
 function terrain_scan_state {
     return lex("paths",list(),"phase","central","candidate_index",1,"active_offset",0,"started_ut",-999999,"completed_ut",-999999,
         "central_ut",-999999,"central_course",0,"trigger_reason","not_scanned","central_margin",999999,"conflict_ut",999999,
-        "threat_lat",0,"threat_lng",0,"threat_height",0,"range",0,
+        "threat_lat",0,"threat_lng",0,"threat_height",0,"range",0,"central_approach_clear",false,
         "escape_course",0,"escape_offset",0,"escape_margin",-999999,
         "recovery_context",lex("valid",false),"recovery_margin",-999999,"safe_delay",-1,
         "recovery_acceleration",0,"recovery_reason","not_scanned",
@@ -378,7 +398,8 @@ function terrain_scan_state {
 
 function terrain_scan_start {
     parameter scan, origin_point, track_course, path_speed, bottom_height, path_vs,
-        local_gravity, navigation_config, scan_ut, initial_roll is 0, recovery_acceleration is 0.
+        local_gravity, navigation_config, scan_ut, initial_roll is 0, recovery_acceleration is 0,
+        approach is lex().
     set scan["started_ut"] to scan_ut.
     set scan["snapshot_course"] to track_course.
     local candidate_offset is 0.
@@ -388,6 +409,7 @@ function terrain_scan_start {
     set scan["active_offset"] to candidate_offset.
     set scan["paths"] to list(terrain_path_create(origin_point,track_course,track_course+candidate_offset,
         track_course+candidate_offset,path_speed,bottom_height,path_vs,local_gravity,navigation_config,false,initial_roll,recovery_acceleration)).
+    set scan["paths"][0]["approach"] to approach.
 }
 
 function terrain_scan_advance {
@@ -408,6 +430,8 @@ function terrain_scan_advance {
         set scan["threat_lat"] to active_path["threat_lat"].
         set scan["threat_lng"] to active_path["threat_lng"].
         set scan["threat_height"] to active_path["threat_height"].
+        set scan["central_approach_clear"] to active_path["approach"]:haskey("start") and
+            not active_path["approach_blocked"].
         set scan["range"] to active_path["range"].
         set scan["recovery_context"] to active_path["recovery_context"].
         set scan["recovery_acceleration"] to active_path["recovery_acceleration"].

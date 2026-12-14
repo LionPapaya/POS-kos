@@ -246,9 +246,9 @@ function return_render_entry {
         }
         if defined entry_predictive_next_update and entry_predictive_next_update > 0 and
            (entry_predictive_valid or entry_predictive_frozen) {
-            set return_lower:text to "LOWER BANK "+round(entry_predictive_lower_bank,1)+" deg\n"+
+            set return_lower:text to "LOWER BANK "+round(entry_predictive_lower_bank,1)+" deg"+char(10)+
                 return_signed_range(entry_predictive_lower_range_error).
-            set return_upper:text to "UPPER BANK "+round(entry_predictive_upper_bank,1)+" deg\n"+
+            set return_upper:text to "UPPER BANK "+round(entry_predictive_upper_bank,1)+" deg"+char(10)+
                 return_signed_range(entry_predictive_upper_range_error).
         }
     }
@@ -318,7 +318,7 @@ function return_render_team {
             previous_widget,previous_top,previous_height).
         set previous_widget to marker_widget. set previous_height to 12.
     }
-    set return_legend:text to "Runway rectangle / flown track dots / guidance crosses / vehicle circle\n"+
+    set return_legend:text to "Runway rectangle / flown track dots / guidance crosses / vehicle circle"+char(10)+
         "Runway frame span "+round(mapped["scale_m"]/1000,1)+" km / symbols not to scale".
     set return_next:text to "NEXT: Final intercept / GL and GS capture".
 }
@@ -363,7 +363,7 @@ function return_render_final {
     if needles["valid"] {
         local first_top is return_place(return_gl_needle,needles["gl_x"],140,3,150,return_origin,0,1).
         return_place(return_gs_needle,320,needles["gs_y"],260,3,return_gl_needle,first_top,150).
-        set return_detail:text to return_detail:text+"\nGL "+round(needles["gl_angle"],2)+" deg / GS "+round(needles["gs_angle"],2)+" deg".
+        set return_detail:text to return_detail:text+char(10)+"GL "+round(needles["gl_angle"],2)+" deg / GS "+round(needles["gs_angle"],2)+" deg".
     }
     set return_legend:text to "Aircraft angular deviation / GL scale +/-2.5 deg / GS +/-0.7 deg".
     if not needles["valid"] { set return_legend:text to "Threshold passed / angular reference unavailable / metre offsets retained". }

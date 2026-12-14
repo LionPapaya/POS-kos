@@ -1025,7 +1025,12 @@ function calculate_high_energy_final_command {
 // Suppressed requests are logged once per reason, not on every flight tick.
 function terminal_route_go_around_allowed {
     parameter route, reason.
-    if AVES["TerminalRoute"]["GoAround"]["enabled"] {
+    local enabled is AVES["TerminalRoute"]["GoAround"]["enabled"].
+    // A go-around needs thrust. Flights 458 and 485 broke off final with empty
+    // tanks; without engines, the approach being flown is the only one left.
+    local powered is false.
+    if enabled { set powered to ship:liquidfuel >= 1 and terminal_route_healthy_rapier_count() > 0. }
+    if enabled and powered {
         set route["go_around_suppressed_reason"] to "".
         return true.
     }
@@ -1033,7 +1038,10 @@ function terminal_route_go_around_allowed {
         set route["go_around_suppressed_reason"] to "".
     }
     if route["go_around_suppressed_reason"] <> reason {
-        flight_log_event("terminal_go_around_suppressed","reason="+reason+"|enabled=False").
+        local cause is "disabled".
+        if enabled { set cause to "no_thrust". }
+        flight_log_event("terminal_go_around_suppressed","reason="+reason+"|enabled="+enabled+
+            "|cause="+cause+"|lf="+round(ship:liquidfuel,1)).
         set route["go_around_suppressed_reason"] to reason.
     }
     return false.
@@ -2716,6 +2724,17 @@ function terminal_route_update {
             ship:oxidizer,route["dump_lf_floor"],route["dump_ox_floor"],config_TR,
             defined abort_state and abort_state:haskey("active") and abort_state["active"]).
     }
+    // Hysteresis: after leaving closed cycle, stay air-breathing for a while. With one RAPIER
+    // left (flights 652/653) the mode flipped air/closed every 15-20 s, each flip changing the
+    // thrust and the energy plan.
+    if not route:haskey("closed_block_until") { set route["closed_block_until"] to 0. }
+    if route["propulsion_mode"] = "closed" and propulsion_mode <> "closed" {
+        set route["closed_block_until"] to time:seconds+config_TR["RecoveryFuelDump"]["closed_reentry_hold_s"].
+    }
+    if propulsion_mode = "closed" and route["propulsion_mode"] <> "closed" and
+       time:seconds < route["closed_block_until"] and route["phase"] <> "go_around" {
+        set propulsion_mode to "air".
+    }
     local commanded_propulsion_throttle is requested_throttle.
     if propulsion_mode = "closed" and
        route["phase"] <> "go_around" and not descent_recovery_active {
@@ -3201,11 +3220,34 @@ function terminal_route_fly {
     // would double-count the baseline and make the DAP command disagree with
     // the displayed bias.
     set dap["aoa"]["base_pitch_override"] to true.
+    local level_pitch_fraction is 0.
     if route["phase"] ="final"{
+        local final_aoa is target_aoa + config_TR["final_aoa_offset"].
         set dap["aoa"]["base_pitch"] to pitch_bias.
-        set dap["aoa"]["target_aoa"] to target_aoa + config_TR["final_aoa_offset"].
+        set dap["aoa"]["target_aoa"] to final_aoa.
+        // AoA steering points the nose at base_pitch + AoA*cos(bank), but the
+        // final pitch command is already an absolute pitch. Near wings level
+        // that added up to 20 deg, so the command bottomed out near -2 deg and
+        // the craft floated above the glideslope (flights 489, 530, 641).
+        if dap["str_mode"] = "aoa" and active_profile_region = "steep" and
+           not route["high_energy_final_active"] and not preflare_pullup_active {
+            set level_pitch_fraction to max(0,min(1,(20-abs(turn_bank_command))/15)).
+        }
+        if level_pitch_fraction > 0 {
+            set dap["aoa"]["base_pitch"] to pitch_bias - level_pitch_fraction*
+                min(final_aoa,dap["envelope"]["max_aoa"])*cos(turn_bank_command).
+        }
     }else{
         set dap["aoa"]["base_pitch"] to pitch_bias.
+    }
+    if not route:haskey("level_pitch_active") { route:add("level_pitch_active",false). }
+    if (level_pitch_fraction > 0.5) <> route["level_pitch_active"] {
+        set route["level_pitch_active"] to level_pitch_fraction > 0.5.
+        flight_log_event("terminal_final_level_pitch","active="+route["level_pitch_active"]+
+            "|distance="+round(distance,1)+"|altitude="+round(ship:altitude-runway_altitude,1)+
+            "|bank="+round(turn_bank_command,1)+"|pitch_command="+round(pitch_bias,2)+
+            "|aoa="+round(target_aoa,1)+"|base_pitch="+round(dap["aoa"]["base_pitch"],2)+
+            "|vertical_speed="+round(ship:verticalspeed,2)).
     }
     set terminal_route_debug["desired_vertical_speed"] to desired_vertical_speed.
     set terminal_route_debug["profile_altitude"] to route["profile_altitude"].

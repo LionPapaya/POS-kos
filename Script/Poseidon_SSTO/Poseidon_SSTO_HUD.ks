@@ -53,25 +53,25 @@ if defined ship and defined step and ship:altitude < hud_atm and not (step = "re
     Print("|                                 VEHICLE DATA                                 |") at(0,8).
     Print("|                                                                              |") at(0,9).
     if defined ship{
-        Print("| SURFACE SPEED ="+ round(ship:groundspeed)+ "") at(0,10).
+        Print("| SURFACE SPEED ="+ round(ship:groundspeed)+ "   ") at(0,10).
     }else{
         Print("| SURFACE SPEED =" ) at(0,10).
     }
     Print ("|") at(40,10).
     if defined ship{
-        print ("VERTICAL SPEED ="+round(ship:verticalSpeed)+"") at(42,10).
+        print ("VERTICAL SPEED ="+round(ship:verticalSpeed)+"   ") at(42,10).
     }else{
         print ("VERTICAL SPEED =") at(42,10).
     }
     Print ("|") at(79,10). 
     if defined ship{
-        Print("| AIR SPEED ="+ round(ship:airspeed)+ "") at(0,11).
+        Print("| AIR SPEED ="+ round(ship:airspeed)+ "   ") at(0,11).
     }else{
         Print("| AIR SPEED =") at(0,11).
     }
     Print ("|") at(40,11).
     if defined ship{
-        print ("ALTITUDE ="+round(ship:altitude)+"") at(42,11).
+        print ("ALTITUDE ="+round(ship:altitude)+"    ") at(42,11).
     }else{
         print ("ALTITUDE =") at(42,11).
     }
@@ -83,7 +83,7 @@ if defined ship and defined step and ship:altitude < hud_atm and not (step = "re
     }
     Print ("|") at(40,12).
     if defined ship{
-        print ("MASS ="+round(ship:mass)+"") at(42,12).
+        print ("MASS ="+round(ship:mass)+"   ") at(42,12).
     }else{
         print ("MASS =") at(42,12).
     }
@@ -95,7 +95,7 @@ if defined ship and defined step and ship:altitude < hud_atm and not (step = "re
     }
     Print ("|") at(40,13).
     if defined throttle{
-        print ("Throttle ="+throttle+"") at(42,13).
+        print ("Throttle ="+round(throttle,2)+"   ") at(42,13).
     }else{
         print ("Throttle =") at(42,13).
     }
@@ -107,24 +107,24 @@ if defined ship and defined step and ship:altitude < hud_atm and (step = "reentr
     Print("|                                 VEHICLE DATA                                 |") at(0,8).
     Print("|                                                                              |") at(0,9).
     if defined ship{
-        Print("| SURFACE SPEED ="+ round(ship:groundspeed)+ "") at(0,10).
+        Print("| SURFACE SPEED ="+ round(ship:groundspeed)+ "   ") at(0,10).
     }else{ Print("| SURFACE SPEED =") at(0,10). }
     Print ("|") at(40,10).
-    if defined ship{ print ("VERTICAL SPEED ="+round(ship:verticalSpeed)+"") at(42,10). }else{ print ("VERTICAL SPEED =") at(42,10). }
+    if defined ship{ print ("VERTICAL SPEED ="+round(ship:verticalSpeed)+"   ") at(42,10). }else{ print ("VERTICAL SPEED =") at(42,10). }
     Print ("|") at(79,10). 
-    if defined ship{ Print("| AIR SPEED ="+ round(ship:airspeed)+ "") at(0,11). }else{ Print("| AIR SPEED =") at(0,11). }
+    if defined ship{ Print("| AIR SPEED ="+ round(ship:airspeed)+ "   ") at(0,11). }else{ Print("| AIR SPEED =") at(0,11). }
     Print ("|") at(40,11).
-    if defined ship{ print ("ALTITUDE ="+round(ship:altitude)+"") at(42,11). }else{ print ("ALTITUDE =") at(42,11). }
+    if defined ship{ print ("ALTITUDE ="+round(ship:altitude)+"    ") at(42,11). }else{ print ("ALTITUDE =") at(42,11). }
     Print ("|") at(79,11). 
     Print("|") at(0,12).
     if defined d_e {Print ("ENERGY ERROR ="+round(d_e * 100,1)+ "%   ") at(3,12).}
-    Print ("|") at(40,11).
-    if defined ship{ print ("MASS ="+round(ship:mass)+"") at(42,12). }else{ print ("MASS =") at(42,12). }
+    Print ("|") at(40,12).
+    if defined ship{ print ("MASS ="+round(ship:mass)+"   ") at(42,12). }else{ print ("MASS =") at(42,12). }
     Print ("|") at(79,12). 
     Print("|") at(0,13).
     if dap:haskey("aoa") and dap["aoa"]:haskey("target_bank") {Print ("TARGET BANK ="+round(dap["aoa"]["target_bank"],1)+ " deg   ") at(3,13).}
     Print ("|") at(40,13).
-    if defined throttle{ print ("Throttle ="+throttle+"") at(42,13). }else{ print ("Throttle =") at(42,13). }
+    if defined throttle{ print ("Throttle ="+round(throttle,2)+"   ") at(42,13). }else{ print ("Throttle =") at(42,13). }
     Print ("|") at(79,13). 
     Print("|                                                                              |") at(0,14).
 }  
@@ -148,7 +148,7 @@ if defined ship and defined step and ship:altitude < hud_atm and step = "TEAM"{
     Print("|") at(0,13).
     if defined terminal_route_debug and terminal_route_debug:haskey("energy_margin") {Print ("ENERGY MARGIN ="+round(terminal_route_debug["energy_margin"],1)+ " m   ") at(3,13).}else{ Print("ENERGY MARGIN =") at(3,13).}
     Print ("|") at(40,13).
-    if defined throttle{ print ("Throttle ="+throttle+"") at(42,13). }else{ print ("Throttle =") at(42,13). }
+    if defined throttle{ print ("Throttle ="+round(throttle,2)+"   ") at(42,13). }else{ print ("Throttle =") at(42,13). }
     Print ("|") at(79,13). 
     Print("|                                                                              |") at(0,14).
 }  
@@ -156,7 +156,7 @@ if defined ship and ship:altitude > hud_atm{
     Print("|==============================================================================|") at(0,7).
     Print("|                                 VEHICLE DATA                                 |") at(0,8).
     Print("|                                                                              |") at(0,9).
-    if defined ship{ Print("| BODY ="+ ship:body+ "") at(0,10). }else{ Print("| BODY =") at(0,10). }
+    if defined ship{ Print("| BODY ="+ ship:body:name+ "   ") at(0,10). }else{ Print("| BODY =") at(0,10). }
     Print ("|") at(40,10).
     if defined ship{ print ("DELTA-V ="+round(ship:Deltav:current)+"   ") at(42,10). }else{ print ("DELTA-V =") at(42,10). }
     Print ("|") at(79,10). 
@@ -170,16 +170,16 @@ if defined ship and ship:altitude > hud_atm{
     Print ("|") at(79,12). 
     if defined step{ Print("| STEP ="+ step+ "   ") at(0,13). }else{ Print("| STEP =") at(0,13). }
     Print ("|") at(40,13).
-    if defined ship{ print ("MAX THRUST ="+ship:maxThrust+")") at(42,13). }else{ print ("MAX THRUST =") at(42,13). }
+    if defined ship{ print ("MAX THRUST ="+round(ship:maxThrust,1)+" kN   ") at(42,13). }else{ print ("MAX THRUST =") at(42,13). }
     Print ("|") at(79,13). 
     Print("|                                                                              |") at(0,14).
 }  
 Print("|==============================================================================|") at(0,15).
 Print("|                                   ORBIT DATA                                 |") at(0,16).
 Print("|                                                                              |") at(0,17).
-Print("| APOAPSIS ="+ hud_apoapsis+ "") at(0,18). Print ("|") at(40,18). print ("PERIAPSIS ="+hud_periapsis+"") at(42,18). Print ("|") at(79,18).
-Print("| ETA APOAPSIS ="+ hud_eta_apoapsis+ "") at(0,19). Print ("|") at(40,19). print ("ETA PERIAPSIS ="+hud_eta_periapsis+"") at(42,19). Print ("|") at(79,19).
-Print("| INCLINATION ="+ round(ship:orbit:inclination)+ "") at(0,20). Print ("|") at(40,20). print ("Period ="+hud_period+"") at(42,20). Print ("|") at(79,20).
+Print("| APOAPSIS ="+ hud_apoapsis+ "      ") at(0,18). Print ("|") at(40,18). print ("PERIAPSIS ="+hud_periapsis+"      ") at(42,18). Print ("|") at(79,18).
+Print("| ETA APOAPSIS ="+ hud_eta_apoapsis+ "      ") at(0,19). Print ("|") at(40,19). print ("ETA PERIAPSIS ="+hud_eta_periapsis+"      ") at(42,19). Print ("|") at(79,19).
+Print("| INCLINATION ="+ round(ship:orbit:inclination)+ "   ") at(0,20). Print ("|") at(40,20). print ("Period ="+hud_period+"      ") at(42,20). Print ("|") at(79,20).
 Print("|                                                                              |") at(0,21).
 Print("|==============================================================================|") at(0,22).
 Print("|                                   Message BOX                                |") at(0,23).

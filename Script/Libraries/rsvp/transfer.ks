@@ -65,7 +65,7 @@ local function vessel_to_body {
         local duration is rsvp:duration_from_soi_edge(destination, final_orbit_periapsis, details:dv2).
 
         local next is rsvp:transfer_deltav(ship, destination, flip_direction, departure_time, arrival_time - duration, ship:body, offset).
-        local delta is (next:dv2 - details:dv2):mag.
+        set delta to (next:dv2 - details:dv2):mag.
 
         set details to next.
         set iterations to iterations + 1.

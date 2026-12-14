@@ -521,7 +521,7 @@ function landing_admit_site {
     }
     local log_key is ship:body:name.
     if defined Location { set log_key to log_key + "|" + Location. }
-    local log_estimates is defined flight_log_event@.
+    local log_estimates is defined POS_LOG_LEVEL.
     if log_estimates and defined landing_model_logged and landing_model_logged = log_key { set log_estimates to false. }
     if log_estimates {
         if defined landing_model_logged { set landing_model_logged to log_key. }
@@ -543,7 +543,7 @@ function landing_admit_site {
         for logged_key in logged:keys {
             set detail to detail + "|" + logged_key + "=" + logged[logged_key].
         }
-        if defined deorbit_config@ { deorbit_config(). }
+        if defined deorbit_loaded { deorbit_config(). }
         if defined deorbit_body_estimates {
             for deorbit_key in deorbit_body_estimates:keys {
                 set detail to detail + "|deorbit_" + deorbit_key + "=" + deorbit_body_estimates[deorbit_key].

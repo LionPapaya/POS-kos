@@ -235,7 +235,10 @@ function pdi_seed {
         "ut",state["ut"],"last_v",state["v"],"tgo",duration,
         "vgo",arrival["v"]-state["v"]-grav*duration,
         "rgrav",grav*duration^2/2,"rbias",V(0,0,0),
-        "throttle",throttle_set,"steering",-state["v"]:normalized,
+        // Callers read command_throttle next to valid/converged. kOS does
+        // short-circuit AND/OR, but seed the key anyway so it exists even when
+        // a first-iteration pdi_fail never adds it.
+        "throttle",throttle_set,"command_throttle",throttle_set,"steering",-state["v"]:normalized,
         "lambda",V(1,0,0),"lambda_dot",V(0,0,0),"jol",0,
         "position_error",1e9,"velocity_error",1e9,"prediction",lex("valid",false)
     ).

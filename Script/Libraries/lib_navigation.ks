@@ -433,7 +433,8 @@ function calc_turn_radius {
     }
 
     // Calculate the turn radius using the formula: R = d / (2 * sin(Δθ / 2))
-    local denom is 2 * sin(delta_heading / 2).
+    // kOS sin() takes degrees; delta_heading is in radians here.
+    local denom is 2 * sin(delta_heading * constant:radtodeg / 2).
     if abs(denom) < 1e-9 {
         return 0.
     }

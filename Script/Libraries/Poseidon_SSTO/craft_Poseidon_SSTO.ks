@@ -28,8 +28,16 @@ function reset_sys{
     //Set wheel brakes to 200%
     for gear_part in ship:partstitledpattern("GEAR") {
     //log  gear_part:allmodules to "mods.log".
-    local brake_mod is gear_part:getmodule("ModuleWheelBrakes").
-    brake_mod:setfield("brakes",200).
+    // The craft file already stores 200%.  kOS aborts the whole script with
+    // "Labels are read-only" when the field is a label (it can be one in
+    // flight), and a script cannot catch that, so only write a value that
+    // actually differs and skip modules that do not expose the field.
+    if gear_part:hasmodule("ModuleWheelBrakes") {
+        local brake_mod is gear_part:getmodule("ModuleWheelBrakes").
+        if brake_mod:hasfield("brakes") and abs(brake_mod:getfield("brakes")-200) > 0.5 {
+            brake_mod:setfield("brakes",200).
+        }
+    }
     }
 
 
@@ -683,6 +691,13 @@ function abort_select_runway {
     local selection_ut is time:seconds.
     local runways is location_constants["kerbin"].
     local best is lex("selected",false,"location","","runway_num","","start","","end","","heading",-1,"altitude",-1,"distance_m",0,"score",999999999999).
+    // The departure field is the preferred return while it is close: a turn back to a long,
+    // familiar runway beats a short strip ahead (Island is 1.2 km, too short loaded).
+    local departure_location is "".
+    if defined abort_state and abort_state:haskey("departure_runway") and
+       abort_state["departure_runway"]:istype("Lexicon") and abort_state["departure_runway"]:haskey("location") {
+        set departure_location to abort_state["departure_runway"]["location"].
+    }
     for runway_key in runways:keys {
         if runway_key:endswith("_start") and runway_key:contains("_runway_") {
             local parts is runway_key:split("_runway_").
@@ -696,10 +711,15 @@ function abort_select_runway {
                 local candidate_row is lex("location",location_name,"runway_num",runway_number,
                     "distance_m",distance_,"heading_error",-1,"penalty_m",0,"score",-1,"eligible",false).
                 candidate_rows:add(candidate_row).
-                if distance_ <= config_select["maximum_distance"] {
+                local runway_length is calcdistance_m(runway_start_,runway_end_).
+                set candidate_row["length_m"] to runway_length.
+                if distance_ <= config_select["maximum_distance"] and runway_length >= config_select["minimum_length_m"] {
                     local bearing_error is abs(normalized_heading_error(heading_to_target(runway_start_),compass_for_prograde())).
                     local score_ is distance_ + bearing_error * config_select["heading_weight"].
                     if bearing_error > config_select["ahead_angle"] { set score_ to score_ + config_select["behind_penalty"]. }
+                    if location_name = departure_location and distance_ <= config_select["departure_radius_m"] {
+                        set score_ to distance_.
+                    }
                     set candidate_row["heading_error"] to bearing_error.
                     set candidate_row["penalty_m"] to score_-distance_-bearing_error*config_select["heading_weight"].
                     set candidate_row["score"] to score_.
@@ -724,7 +744,7 @@ function abort_select_runway {
     set best["candidates"] to candidate_rows.
     set best["assessment_ut"] to selection_ut.
     set best["search_complete"] to true.
-    set best["selection_rule"] to "range_heading_penalty".
+    set best["selection_rule"] to "range_heading_penalty_length_departure".
     if defined POS_LOG_LEVEL { flight_log_runway_candidates(best,"atr"). }
     return best.
 }
@@ -844,7 +864,26 @@ Poseidon_SSTO:add("VacuumAscent",lex(
     "apoapsis_margin",100,"maximum_ascent_duration",900,
     "node_minimum_lead_time",20,"node_coast_lead_time",45,"node_alignment_timeout",35,
     "node_alignment_error",2,"node_completion_dv",0.25,"node_iterations",48,
-    "node_error_gain",1000,"node_max_adjustment",20,"orbit_tolerance",300
+    "node_max_adjustment",20,"orbit_tolerance",300
+)).
+// Overrides for a body flagged rocket_ascent (Duna). Simulator only, from
+// Duna_Ascent_Probe.ks runs on 2026-12-11: after a landing with about 2,000 LF
+// and 400 Ox the NERVs give TWR 0.9, so the closed-cycle RAPIERs stay lit
+// until the oxidizer is gone (it is dead weight for the NERVs). About 250 Ox
+// was the least that gave a clean climb; less left the craft skimming the
+// ground. Altitudes are metres above the atmosphere. Insertion is a
+// closed-loop burn at the apoapsis, because a node planned inside the
+// atmosphere does not survive the drag and low thrust.
+Poseidon_SSTO:add("ThinAtmosphereAscent",lex(
+    "default_orbit_above_atm",10000,"minimum_orbit_above_atm",3000,
+    "minimum_nerv_twr",0.6,"minimum_liftoff_oxidizer",200,
+    "rapier_release_oxidizer",1,"rapier_release_nerv_twr",1.25,
+    "maximum_aoa",10,"aoa_limit_airspeed",60,
+    "prograde_blend_speed",600,"maximum_ascent_duration",1800,
+    "insertion_rebuild_margin",1000,"insertion_apoapsis_tolerance",2000,
+    "insertion_vs_time",30,"insertion_max_vs",40,"insertion_vs_gain",0.25,
+    "insertion_min_pitch",-10,"insertion_max_pitch",30,
+    "insertion_periapsis_tolerance",3000,"insertion_minimum_lead",5
 )).
 Poseidon_SSTO:add("Abort",lex(
     "contingency_rapiers_out",4,
@@ -862,7 +901,8 @@ Poseidon_SSTO:add("Abort",lex(
         "2RO",lex("use_nervs",true,"fuel_dump",true,"target_mass",60),
         "3RO",lex("use_nervs",true,"fuel_dump",true,"target_mass",50)
     ),
-    "RunwaySelection",lex("maximum_distance",400000,"heading_weight",350,"ahead_angle",100,"behind_penalty",50000)
+    "RunwaySelection",lex("maximum_distance",400000,"heading_weight",350,"ahead_angle",100,"behind_penalty",50000,
+        "minimum_length_m",2000,"departure_radius_m",80000)
 )).
 Poseidon_SSTO:add("MaxAeroturnAlt",60000).
 Poseidon_SSTO:add("MaxRoll",40).
@@ -1001,6 +1041,9 @@ Poseidon_SSTO:add("Envelope",lex(
         // without relaxing any of the other final-capture gates.
         "final_inhibit_min_glideslope_error",-25,
         "final_inhibit_preflare_min_glideslope_error",-40,
+        // Terrain an uncaptured final may pass over: this far above the runway
+        // anywhere, or this far under the glideslope ahead of the threshold.
+        "final_descent_terrain_margin",50,"final_descent_profile_clearance",150,
         "pullup_aoa",20,
         "pullup_min_base_pitch",0,
         // Long-range paths include turn/roll delay and lateral terrain probes.
@@ -1165,7 +1208,7 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         "stop_margin",25,"minimum_dump_clearance",500,
         "cc_lf_per_ox",1.25,"cc_lf_margin",100,
         "cc_partial_ox_budget",300,"cc_min_lf_burn",250,"cc_min_ox_burn",100,
-        "cc_assist_throttle_limit",0.35),
+        "cc_assist_throttle_limit",0.35,"closed_reentry_hold_s",60),
     "Geometry",lex(
         "direct_final_cross_track",3000,"direct_final_heading_error",35,"direct_final_min_along_track",2500,
         "wide_final_distance",14000,"wide_base_offset",350,"wide_downwind_extension",14000,
@@ -1259,16 +1302,17 @@ parameter alt_ is ship:altitude.
 
     if alt_ < 35000 {
         local x is (alt_ - 30000) / 5000.
-    
-    return 7.716203
-        + 10.098967 * alt_ / 100000
-        + 4.1949411
-        + 6.63635039 * x
-        - 2.33703759 * x * x
-        - 6.10762857 * x * x * x
-        + 1.61617832 * x * x * x * x
-        + 2.77708547 * x * x * x * x * x.
-    }   
+        // The quartic is a fit for the upper part of this band. Below about
+        // 24 km it dips to -5 degrees at 21 km, so hold the 10 degree floor.
+        return max(10,7.716203
+            + 10.098967 * alt_ / 100000
+            + 4.1949411
+            + 6.63635039 * x
+            - 2.33703759 * x * x
+            - 6.10762857 * x * x * x
+            + 1.61617832 * x * x * x * x
+            + 2.77708547 * x * x * x * x * x).
+    }
 
     return 7.716203
         + 10.098967 * alt_ / 100000
@@ -1418,6 +1462,12 @@ function recovery_power {
     local ox_rate is 0.
     local healthy_rapiers is 0.
     local healthy_nervs is 0.
+    // NERV-only totals feed the burn that continues once RAPIER oxidizer is gone.
+    local nerv_force is 0.
+    local nerv_rate is 0.
+    local nerv_vacuum_force is 0.
+    local nerv_vacuum_rate is 0.
+    local nerv_lf_rate is 0.
     local usable_lf is max(0,ship:liquidfuel-state["lf_reserve"]).
     local usable_ox is max(0,ship:oxidizer-state["ox_reserve"]).
     for kind in list("rapier","nerv") {
@@ -1462,7 +1512,14 @@ function recovery_power {
                         set lf_rate to lf_rate+engine_rate*lf_ratio/mixture_mass.
                         set ox_rate to ox_rate+engine_rate*ox_ratio/mixture_mass.
                         if kind = "rapier" { set healthy_rapiers to healthy_rapiers+1. }
-                        if kind = "nerv" { set healthy_nervs to healthy_nervs+1. }
+                        if kind = "nerv" {
+                            set healthy_nervs to healthy_nervs+1.
+                            set nerv_force to nerv_force+engine_force.
+                            set nerv_rate to nerv_rate+engine_rate.
+                            set nerv_vacuum_force to nerv_vacuum_force+engine_vacuum_force.
+                            set nerv_vacuum_rate to nerv_vacuum_rate+engine_vacuum_force/(max(1,engine_part:vacuumisp)*constant:g0).
+                            set nerv_lf_rate to nerv_lf_rate+engine_rate*lf_ratio/mixture_mass.
+                        }
                     }
                 }
             }
@@ -1486,7 +1543,24 @@ function recovery_power {
         set vacuum_isp_s to vacuum_force/(vacuum_rate*constant:g0).
         set vacuum_dv to vacuum_isp_s*constant:g0*ln(ship:mass/(ship:mass-fuel_t)).
     }
-    return lex("thrust",force_kn,"thrust_kn",force_kn,"acceleration",force_kn/max(0.001,ship:mass),
+    // The coupled burn ends when RAPIER oxidizer runs out, but LF-only NERVs keep
+    // burning the rest of the LF (the nominal ascent does exactly this after the
+    // RAPIER cutoff). Counting only the coupled burn made a 1RO/2RO orbit attempt
+    // look impossible with 20+ tonnes of NERV propellant still aboard.
+    local tail_seconds is 0.
+    if ox_rate > 0 and nerv_lf_rate > 0 and nerv_rate > 0 and nerv_vacuum_rate > 0 {
+        local lf_left is max(0,usable_lf-burn_time*lf_rate).
+        local mass_after is ship:mass-fuel_t.
+        set tail_seconds to lf_left/nerv_lf_rate.
+        local tail_fuel_t is min(tail_seconds*nerv_rate,mass_after*0.5).
+        if tail_fuel_t > 0 {
+            set tail_seconds to tail_fuel_t/nerv_rate.
+            set dv to dv+(nerv_force/(nerv_rate*constant:g0))*constant:g0*ln(mass_after/(mass_after-tail_fuel_t)).
+            set vacuum_dv to vacuum_dv+(nerv_vacuum_force/(nerv_vacuum_rate*constant:g0))*constant:g0*
+                ln(mass_after/(mass_after-tail_fuel_t)).
+        } else { set tail_seconds to 0. }
+    }
+    return lex("thrust",force_kn,"tail_seconds",tail_seconds,"thrust_kn",force_kn,"acceleration",force_kn/max(0.001,ship:mass),
         "dv",dv,"vacuum_dv",vacuum_dv,"vacuum_thrust",vacuum_force,"isp",isp_s,"vacuum_isp",vacuum_isp_s,
         "mass_flow",mass_rate,"lf_flow",lf_rate,"ox_flow",ox_rate,"fuel_t",fuel_t,"burn_time",burn_time,
         "healthy_rapiers",healthy_rapiers,"healthy_nervs",healthy_nervs,"usable",force_kn > 0 and burn_time > 0).

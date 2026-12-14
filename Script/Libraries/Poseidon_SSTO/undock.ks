@@ -10,7 +10,8 @@ function undock_limit {
 function undock_port_is_docked {
     parameter port.
     if port:hassuffix("haspartner") and port:haspartner { return true. }
-    return port:state:contains("Docked") or port:state:contains("Acquire").
+    // "Acquire" is the magnet-capture state before docking, not a docked port.
+    return port:state:contains("Docked").
 }
 
 // First docked port on this vessel, or 0.

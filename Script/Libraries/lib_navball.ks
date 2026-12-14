@@ -95,7 +95,7 @@ function roll_for {
 
   local pointing is ves:facing.
   if not thing:istype("string") {
-    if thing:istype("vessel") or pointing:istype("part") {
+    if thing:istype("vessel") or thing:istype("part") {
       set pointing to thing:facing.
     } else if thing:istype("direction") {
       set pointing to thing.

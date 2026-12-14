@@ -42,6 +42,68 @@ function vacuum_ascent_target_input {
     return result.
 }
 
+// A thin-atmosphere body (profile rocket_ascent) copies the vacuum settings
+// and applies AVES["ThinAtmosphereAscent"]. Orbit altitudes there are set
+// above the atmosphere.
+function vacuum_ascent_config_for_body {
+    local base_config is AVES["VacuumAscent"].
+    local result is lex("thin",false,"config",base_config,"thin_config",lex()).
+    if not ship:body:atm:exists { return result. }
+    local thin_config is AVES["ThinAtmosphereAscent"].
+    local merged is base_config:copy.
+    local atmosphere_top is ship:body:atm:height.
+    set merged["default_orbit_altitude"] to atmosphere_top+thin_config["default_orbit_above_atm"].
+    set merged["minimum_orbit_altitude"] to atmosphere_top+thin_config["minimum_orbit_above_atm"].
+    for key in list("minimum_nerv_twr","prograde_blend_speed","maximum_ascent_duration") {
+        set merged[key] to thin_config[key].
+    }
+    set result["thin"] to true.
+    set result["config"] to merged.
+    set result["thin_config"] to thin_config.
+    return result.
+}
+
+function vacuum_ascent_oxidizer_units {
+    for resource_entry in ship:resources {
+        if resource_entry:name = "Oxidizer" { return resource_entry:amount. }
+    }
+    return 0.
+}
+
+// Turn the sustained RAPIERs off at the first release condition. Logged once.
+function vacuum_ascent_rapier_sustain_update {
+    parameter mission.
+    if not mission["rapier_sustain"] { return. }
+    local nerv_twr is vacuum_ascent_nerv_thrust()/max(0.001,ship:mass*ship:body:mu/(ship:body:radius+ship:altitude)^2).
+    local oxidizer_left is vacuum_ascent_oxidizer_units().
+    local release_reason is vacuum_ascent_rapier_release_reason(oxidizer_left,nerv_twr,ship:apoapsis,
+        mission["target_altitude"],mission["thin_config"]).
+    if release_reason = "" { return. }
+    rapiersoff().
+    set mission["rapier_sustain"] to false.
+    flight_log_event("vacuum_ascent_rapier_release","reason="+release_reason+"|oxidizer="+round(oxidizer_left,1)+
+        "|nerv_twr="+round(nerv_twr,3)+"|altitude="+round(ship:altitude,1)+"|apoapsis="+round(ship:apoapsis,1)+
+        "|vertical_speed="+round(ship:verticalspeed,2)+"|airspeed="+round(ship:airspeed,1)+"|mass="+round(ship:mass,3)).
+}
+
+// Thin atmosphere: once airborne and commanding thrust, no available thrust
+// means the propellant or the engines are gone. Stop instead of looping
+// to the timeout, and record where it happened.
+function vacuum_ascent_thrust_lost {
+    parameter mission.
+    local powered_phases is list("vacuum_ascent_gear_retract","vacuum_ascent_nerv_climb","vacuum_ascent_pitch_and_accelerate").
+    local insertion_burn is mission["phase"] = "vacuum_ascent_atmosphere_insertion" and mission["insertion_burning"].
+    if not(powered_phases:contains(mission["phase"]) or insertion_burn) { return false. }
+    if ship:availablethrust > 0.5 { return false. }
+    flight_log_event("vacuum_ascent_thrust_lost","phase="+mission["phase"]+"|liquid_fuel="+round(ship:liquidfuel,1)+
+        "|oxidizer="+round(vacuum_ascent_oxidizer_units(),1)+"|altitude="+round(ship:altitude,1)+
+        "|apoapsis="+round(ship:apoapsis,1)+"|periapsis="+round(ship:periapsis,1)+"|vertical_speed="+round(ship:verticalspeed,2)).
+    local stop_reason is "thrust_lost_below_orbit".
+    if ship:periapsis > ship:body:atm:height { set stop_reason to "thrust_lost_in_orbit". }
+    vacuum_ascent_stop(mission,false,stop_reason).
+    return true.
+}
+
 function vacuum_ascent_phase {
     parameter mission, phase, reason.
     set mission["phase"] to phase.
@@ -118,9 +180,11 @@ function vacuum_ascent_plan_circularization {
     local current_speed is velocityat(ship,node_ut):orbit:mag.
     set maneuver:prograde to max(0,desired_speed-current_speed).
     local node_adjustment_iteration is 0.
+    // A fixed step per metre of error diverged around very small bodies.
+    local periapsis_per_dv is vacuum_ascent_periapsis_per_dv(apoapsis_radius,ship:body:mu).
     until node_adjustment_iteration >= ascent_config["node_iterations"] or abs(maneuver:orbit:periapsis-mission["target_altitude"]) <= ascent_config["orbit_tolerance"] {
         local periapsis_error is mission["target_altitude"]-maneuver:orbit:periapsis.
-        local correction is max(-ascent_config["node_max_adjustment"],min(ascent_config["node_max_adjustment"],periapsis_error/ascent_config["node_error_gain"])).
+        local correction is max(-ascent_config["node_max_adjustment"],min(ascent_config["node_max_adjustment"],periapsis_error/periapsis_per_dv)).
         set maneuver:prograde to max(0,maneuver:prograde+correction).
         set node_adjustment_iteration to node_adjustment_iteration+1.
     }
@@ -180,7 +244,11 @@ function vacuum_ascent_execute_node {
         wait 0.
     }
     vacuum_ascent_phase(mission,"vacuum_ascent_circularize","executing automatic circularization node").
-    until maneuver:deltav:mag <= ascent_config["node_completion_dv"] or vdot(initial_dv,maneuver:deltav) <= 0 {
+    // Flights 85, 136 and 170 stopped 0.25 m/s short on Minmus, which left the
+    // periapsis 350-500 m low and outside the orbit tolerance.
+    local completion_dv is vacuum_ascent_node_completion_dv(ship:body:radius+ship:apoapsis,ship:body:mu,
+        ascent_config["orbit_tolerance"],ascent_config["node_completion_dv"]).
+    until maneuver:deltav:mag <= completion_dv or vdot(initial_dv,maneuver:deltav) <= 0 {
         if mission["cancel"] { return false. }
         local current_acceleration is max(0.001,ship:availablethrust/max(0.001,ship:mass)).
         set dap["vector"]["targetVector"] to maneuver:deltav.
@@ -189,6 +257,9 @@ function vacuum_ascent_execute_node {
         wait 0.
     }
     set dapthrottle to 0.
+    flight_log_event("vacuum_ascent_node_cut","remaining_dv="+round(maneuver:deltav:mag,3)+
+        "|completion_dv="+round(completion_dv,3)+"|periapsis="+round(ship:periapsis,1)+
+        "|apoapsis="+round(ship:apoapsis,1)).
     remove maneuver.
     return true.
 }

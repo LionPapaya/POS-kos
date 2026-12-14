@@ -185,6 +185,7 @@ function atm_powered_init {
         atm_land:add("survey_floor", 0).
         atm_land:add("stop_range", 0).
         atm_land:add("rapier_braking", false).
+        atm_land:add("rapier_switch_ut", 0).
         atm_land:add("target_miss_logged", false).
         atm_land:add("skip_logged", false).
         atm_land:add("initial_part_count", ship:parts:length).
@@ -494,10 +495,19 @@ function atm_duna_apply_thrust {
         set assist_threshold to 1.25 * nerv_max.
     }
     local use_rapier is requested_force > assist_threshold.
+    // In the flare the two switch levels straddle what the NERVs deliver, so
+    // the RAPIERs cycle, which saves oxidizer. Hold each state for a second so
+    // they cannot cycle every few ticks (flights 596 and 607). A real sink
+    // still brings them in at once.
+    if atm_land["phase"] = "settle" and time:seconds < atm_land["rapier_switch_ut"] + 1 and
+        not (use_rapier and ship:verticalspeed < target_vs - 2) {
+        set use_rapier to atm_land["rapier_braking"].
+    }
     if use_rapier <> atm_land["rapier_braking"] {
         if use_rapier { rapierson(). }
         else { rapiersoff(). }
         set atm_land["rapier_braking"] to use_rapier.
+        set atm_land["rapier_switch_ut"] to time:seconds.
         flight_log_event("duna_rapier_assist","active="+use_rapier+"|phase="+atm_land["phase"]+
             "|requested_kn="+round(requested_force,1)+"|nerv_kn="+round(nerv_max,1)+
             "|threshold_kn="+round(assist_threshold,1)+"|vs="+round(ship:verticalspeed,1)+"|target_vs="+round(target_vs,1)).

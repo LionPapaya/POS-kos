@@ -121,6 +121,6 @@ function vacuum_target_input {
     set cancel:onclick to { set done to true. }.
     dialog:show().
     until done { wait 0.1. }
-    dialog:hide().
+    dialog:dispose().
     return result.
 }

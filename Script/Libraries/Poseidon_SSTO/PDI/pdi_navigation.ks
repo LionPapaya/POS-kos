@@ -80,7 +80,13 @@ function pdi_live_target {
 function pdi_suborbital_surface_sample {
     parameter sample_ut.
     local predicted_position is positionat(ship,sample_ut).
-    local site is ship:body:geopositionof(predicted_position).
+    // GEOPOSITIONOF uses the body's orientation right now.  Undo the rotation
+    // that will occur before sample_ut, exactly as pdi_path_clearance does,
+    // or the surface point is displaced by body rotation over the whole coast.
+    local frame is pdi_frame().
+    local inertial_position is pdi_to_inertial(predicted_position-ship:body:position,frame).
+    local body_fixed is pdi_rotate(inertial_position,V(0,0,1),-(sample_ut-frame["ut"])*frame["omega"]*constant:radtodeg).
+    local site is ship:body:geopositionof(pdi_to_raw(body_fixed,frame)+ship:body:position).
     local terrain is site:terrainheight.
     if ship:body:hasocean { set terrain to max(0,terrain). }
     local radius is (predicted_position-ship:body:position):mag.

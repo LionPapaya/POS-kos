@@ -7,7 +7,10 @@ function recovery_orbit_config {
         "loss_allowance",200,"prediction_tick",2,"prediction_steps",240,
         "single_rapier_ato",false,"minimum_escape_height",35000,
         "minimum_escape_horizontal_speed",1600,"deorbit_pe",35000,
-        "return_timeout",900,"return_alignment",5,"minimum_return_clearance",1000).
+        "insert_complete_dv",2,"insert_complete_clearance",5000,
+        "return_timeout",900,"return_alignment",5,"minimum_return_clearance",1000,
+        "edr_minimum_runway_m",2000,"edr_reach_ratio",3,"edr_min_reach_fraction",0.35,"edr_reach_margin",0.85,
+        "edr_crossrange_fraction",0.3,"edr_ideal_fraction",0.55).
 }
 
 function recovery_apsides {
@@ -136,6 +139,22 @@ function recovery_return_prediction {
     return lex("possible",false,"reason","return_crossing_timeout").
 }
 
+// A normal insertion that runs short of its target periapsis is still a stable
+// orbit. Only an orbit that would enter the atmosphere is worth abandoning.
+function recovery_nominal_orbit_stable {
+    parameter state.
+    return state:haskey("nominal_insertion") and state["nominal_insertion"] and
+        ship:orbit:eccentricity < 1 and ship:periapsis >= ship:body:atm:height+5000.
+}
+
+function recovery_accept_stable_orbit {
+    parameter state, reason.
+    flight_log_event("ascent_orbit_accepted_short","reason="+reason+"|apoapsis="+round(ship:apoapsis)+
+        "|periapsis="+round(ship:periapsis)).
+    recovery_phase(state,"orbital_hold").
+    recovery_finish(state,"ato_orbit_complete",true,false).
+}
+
 // Reused orbit rejection policy and bounded return-target selection.
 function recovery_ato_reject {
     parameter state, reason.
@@ -152,12 +171,50 @@ function recovery_ato_reject {
     }
 }
 
+// Glide reach of the entry vehicle from the atmosphere interface. Energy height
+// (potential plus kinetic) times an effective hypersonic lift-to-drag ratio gives the
+// farthest runway; banking to the steepest profile gives the nearest. A runway behind
+// the entry point, far off the track or on a short strip is not an option, however
+// close it is: flight F1 chose a 1.5 km island strip 840 km away from a 580 km envelope.
+function recovery_edr_reach {
+    parameter entry_speed_mps, cfg.
+    local energy_height is ship:body:atm:height+entry_speed_mps^2/(2*constant:g0).
+    local max_reach is energy_height*cfg["edr_reach_ratio"].
+    return lex("energy_height",energy_height,"max_m",max_reach,"min_m",max_reach*cfg["edr_min_reach_fraction"]).
+}
+
+// Score one runway against the reach window. Pure function: no vessel reads.
+// along/cross are metres ahead of and beside the entry track.
+function recovery_edr_candidate_score {
+    parameter along_m, cross_m, length_m, reach, cfg.
+    local penalty_m is 0.
+    local eligible is true.
+    if length_m < cfg["edr_minimum_runway_m"] { set eligible to false. set penalty_m to penalty_m+1e6. }
+    if along_m > reach["max_m"]*cfg["edr_reach_margin"] {
+        set eligible to false. set penalty_m to penalty_m+(along_m-reach["max_m"]*cfg["edr_reach_margin"])+1e5.
+    }
+    if along_m < reach["min_m"] {
+        set eligible to false. set penalty_m to penalty_m+(reach["min_m"]-along_m)+1e5.
+    }
+    if abs(cross_m) > max(20000,max(0,along_m)*cfg["edr_crossrange_fraction"]) {
+        set eligible to false. set penalty_m to penalty_m+abs(cross_m)+1e5.
+    }
+    // Prefer the middle of the window: margin for error on both sides.
+    local ideal_m is reach["max_m"]*cfg["edr_ideal_fraction"].
+    local score is abs(along_m-ideal_m)+2*abs(cross_m)+penalty_m.
+    return lex("eligible",eligible,"score",score,"penalty_m",penalty_m).
+}
+
 function recovery_edr_select_target {
-    parameter footprint, cfg.
+    parameter footprint, cfg, entry_speed_mps is -1, entry_heading is -1, strict is true.
     local selected is lex("selected",false,"score",1e12).
     local candidate_rows is list().
     local search_complete is true.
     local search_started is time:seconds.
+    if entry_speed_mps < 0 { set entry_speed_mps to ship:velocity:surface:mag. }
+    if entry_heading < 0 { set entry_heading to compass_for_prograde(). }
+    local reach is recovery_edr_reach(entry_speed_mps,cfg).
+    local fallback is lex("selected",false,"score",1e12).
     for runway_key in location_constants["kerbin"]:keys {
         if runway_key:endswith("_start") and runway_key:contains("_runway_") {
             local parts is runway_key:split("_runway_").
@@ -166,25 +223,40 @@ function recovery_edr_select_target {
             local finish_key is site_name+"_runway_"+runway_num+"_end".
             if location_constants["kerbin"]:haskey(finish_key) and KerbinRunwayalt:haskey(site_name+"_runway") {
                 local start_site is location_constants["kerbin"][runway_key].
+                local finish_site is location_constants["kerbin"][finish_key].
                 local range_m is calcdistance_m(footprint,start_site).
+                local length_m is calcdistance_m(start_site,finish_site).
+                local bearing_error is normalized_heading_error(heading_between(footprint,start_site),entry_heading).
+                local along_m is range_m*cos(bearing_error).
+                local cross_m is range_m*sin(bearing_error).
+                local assessment is recovery_edr_candidate_score(along_m,cross_m,length_m,reach,cfg).
                 candidate_rows:add(lex("location",site_name,"runway_num",runway_num,
-                    "distance_m",range_m,"score",range_m,"eligible",range_m < 400000)).
-                if range_m < 400000 and range_m < selected["score"] {
-                    local finish_site is location_constants["kerbin"][finish_key].
-                    set selected to lex("selected",true,"location",site_name,"runway_num",runway_num,
-                        "start",start_site,"end",finish_site,"heading",heading_between(start_site,finish_site),
-                        "altitude",KerbinRunwayalt[site_name+"_runway"],"score",range_m,"distance_m",range_m).
-                }
+                    "distance_m",range_m,"score",assessment["score"],"eligible",assessment["eligible"],
+                    "heading_error",bearing_error,"penalty_m",assessment["penalty_m"],"length_m",length_m)).
+                local row is lex("selected",true,"location",site_name,"runway_num",runway_num,
+                    "start",start_site,"end",finish_site,"heading",heading_between(start_site,finish_site),
+                    "altitude",KerbinRunwayalt[site_name+"_runway"],"score",assessment["score"],"distance_m",range_m,
+                    "along_m",along_m,"cross_m",cross_m,"length_m",length_m,"reach_max_m",reach["max_m"]).
+                if assessment["eligible"] and assessment["score"] < selected["score"] { set selected to row. }
+                // A runway of usable length that is merely off-window is kept as a
+                // best-effort fallback for the caller that cannot hold or ditch.
+                if length_m >= cfg["edr_minimum_runway_m"] and assessment["score"] < fallback["score"] { set fallback to row. }
             }
         }
         dap:update().
         wait 0.
         if time:seconds-search_started > 3 { set search_complete to false. break. }
     }
+    local rule is "reach_window".
+    if not selected["selected"] and not strict and fallback["selected"] {
+        set selected to fallback.
+        set rule to "reach_window_best_effort".
+    }
     set selected["candidates"] to candidate_rows.
     set selected["assessment_ut"] to search_started.
     set selected["search_complete"] to search_complete.
-    set selected["selection_rule"] to "footprint_distance".
+    set selected["selection_rule"] to rule.
+    set selected["reach"] to reach.
     if defined POS_LOG_LEVEL { flight_log_runway_candidates(selected,"edr"). }
     return selected.
 }

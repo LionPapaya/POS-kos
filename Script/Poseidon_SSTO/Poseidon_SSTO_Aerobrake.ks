@@ -38,7 +38,8 @@ if not SHIP:BODY:atm:exists {
     flight_log_begin("aerobrake").
     flight_log_event("aerobrake_armed","periapsis=" + round(SHIP:periapsis,1) +
         "|apoapsis=" + round(aerobrake_closed_ap(),1) + "|atmosphere_top=" + round(SHIP:BODY:atm:height,1) +
-        "|eccentricity=" + round(SHIP:orbit:eccentricity,4) + "|body=" + SHIP:BODY:name).
+        "|eccentricity=" + round(SHIP:orbit:eccentricity,4) + "|body=" + SHIP:BODY:name +
+        "|entry_eta=" + round(aerobrake_time_to_radius(SHIP:BODY:radius+SHIP:BODY:atm:height),1)).
 
     // AUTO has no pilot demand to restore. CSS and OFF remain pilot modes.
     dap:setup().
@@ -78,6 +79,7 @@ if not SHIP:BODY:atm:exists {
     local max_passes is 10.
     local warp_requested_for is -1.
     local last_logged_solve is -1.
+    local raise_failed is false.
 
     global aerobrake_gui is GUI(420).
 
@@ -216,10 +218,15 @@ if not SHIP:BODY:atm:exists {
                     "|pass_pe="+round(pass_pe,1)+"|raise_pe="+round(raise_pe,1)+
                     "|planned_passes="+aerobrake_pass_estimate(aerobrake_closed_ap(),final_target,max_drop)+
                     "|eccentricity="+round(SHIP:orbit:eccentricity,4)).
-                if auto_mode = "campaign" and not entered_atmosphere and SHIP:periapsis > pass_pe+2000 {
-                    set aerobrake_phase to "periapsis lowering burn".
+                // A periapsis far below the pass value overshoots the per-pass
+                // drop. Raise it too, but only if apoapsis comes before it.
+                local too_deep is SHIP:periapsis < pass_pe-2000 and ship:orbit:eta:apoapsis < ship:orbit:eta:periapsis.
+                if auto_mode = "campaign" and not entered_atmosphere and (SHIP:periapsis > pass_pe+2000 or too_deep) {
+                    local setup_purpose is "campaign_lower".
+                    if too_deep { set setup_purpose to "campaign_raise_deep". }
+                    set aerobrake_phase to "pass periapsis burn".
                     set aerobrake_phase_label:text to "Phase: " + aerobrake_phase.
-                    aerobrake_burn_and_resume(pass_pe,"campaign_lower").
+                    aerobrake_burn_and_resume(pass_pe,setup_purpose).
                     set periapsis_above_top to SHIP:periapsis >= atmosphere_top.
                     if periapsis_above_top {
                         flight_log_event("aerobrake_campaign_end","result=lowering_failed|periapsis="+round(SHIP:periapsis,1)).
@@ -326,6 +333,7 @@ if not SHIP:BODY:atm:exists {
                     set aerobrake_phase to "periapsis raise burn".
                     set aerobrake_phase_label:text to "Phase: " + aerobrake_phase.
                     aerobrake_burn_and_resume(min(raise_pe,SHIP:apoapsis-1000),auto_mode+"_raise").
+                    set raise_failed to SHIP:periapsis < atmosphere_top.
                 }
                 flight_log_event("aerobrake_campaign_end","mode="+auto_mode+"|result="+result+
                     "|passes="+pass_count+"|apoapsis="+round(aerobrake_closed_ap(),1)+
@@ -426,14 +434,25 @@ if not SHIP:BODY:atm:exists {
                 aerobrake_pass_estimate(aerobrake_closed_ap(),final_target,max_drop) + " | final " +
                 round(final_target/1000) + " km".
         }
-        flight_log_tick("aerobrake",aerobrake_phase,"bank_" + round(requested_bank,1)).
+        // Bank is in the samples (bank_target). Naming the substep after it
+        // logged an event on every change, most of the event file in a pass.
+        flight_log_tick("aerobrake",aerobrake_phase,auto_mode).
         wait 0.
     }
 
     // Dispose callbacks as well as hiding the panel: no assistant work survives.
     set prediction["status"] to "stopped".
-    aerobrake_gui:dispose().
     aerobrake_release().
+    // A failed raise burn leaves the next orbit going back into the atmosphere.
+    // Controls are released; keep the window up until the pilot has seen it.
+    if raise_failed and not cancelled {
+        set aerobrake_phase_label:text to "<color=red><b>RAISE BURN FAILED: periapsis " +
+            round(SHIP:periapsis/1000,1) + " km is still in the atmosphere.</b></color>".
+        flight_log_event("aerobrake_periapsis_warning","periapsis="+round(SHIP:periapsis,1)+
+            "|atmosphere_top="+round(atmosphere_top,1)).
+        wait until cancelled.
+    }
+    aerobrake_gui:dispose().
     if handoff_to_pos3 and not cancelled {
         // Release first, then explicitly give the new program AUTO/AoA.
         // Its first DAP update must attach fresh locks (cached mode is OFF).

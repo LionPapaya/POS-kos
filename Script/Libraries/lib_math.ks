@@ -54,7 +54,9 @@ function str_to_num {
 
   // Handle negative numbers
   if s:startswith("-") {
-    return str_to_num(s:substring(1,s:length-1)) * -1.
+    local magnitude is str_to_num(s:substring(1,s:length-1)).
+    if magnitude = "NaN" { return "NaN". }
+    return magnitude * -1.
   }
 
   // Scientific Notation
@@ -86,8 +88,8 @@ function str_to_num {
 
   // Integers (match on tokens, and bit-shift)
   local val is 0.
-  for i IN s:split(""):sublist(1,s:length) {
-    if num_lex:haskey(i) { set val to val + num_lex[i]. } else { return "NaN". }
+  for input_character IN s:split(""):sublist(1,s:length) {
+    if num_lex:haskey(input_character) { set val to val + num_lex[input_character]. } else { return "NaN". }
     set val TO val * 10.
   }
   return val / 10.
@@ -333,6 +335,7 @@ function avg {
       set count to count + weight[b].
     }
   }
+  if count = 0 { return 0. }
   return sum/count.
 }
 function merge_lex {
@@ -512,6 +515,7 @@ function normalize{
             set num to num + (max_ - min_).
         }   
     }
+    return num.
 }
 function clamp{
   parameter num.

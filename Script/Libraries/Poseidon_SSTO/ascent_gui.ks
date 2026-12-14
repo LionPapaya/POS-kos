@@ -442,10 +442,10 @@ function create_assent_gui {
         local input_ap is assent_apoapsis_input:text:tonumber(-1).
         local input_pe is assent_periapsis_input:text:tonumber(-1).
         local input_inc is assent_inclination_input:text:tonumber(-999).
-        if input_pe > ship:body:atm:height and input_ap >= input_pe and abs(input_inc) <= 180 {
+        if input_pe > ship:body:atm:height and input_ap >= input_pe and input_inc >= 0 and input_inc <= 180 {
             set confirm_in to true.
         } else {
-            set ascent_display_setup_message:text to "Use Ap >= Pe, Pe above atmosphere, inclination -180..180 deg.".
+            set ascent_display_setup_message:text to "Use Ap >= Pe, Pe above atmosphere, inclination 0..180 deg.".
         }
     }.
     global ascent_display_flight is ascent_display_body:addvlayout().

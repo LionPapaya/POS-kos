@@ -189,7 +189,8 @@ function aerobrake_mean_anomaly {
     }
     local x is sqrt((ecc-1)/(ecc+1))*tan(nu_deg/2).
     set x to max(-0.999999999,min(0.999999999,x)).
-    local hyp is 0.5*ln((1+x)/(1-x)).
+    // x = tanh(H/2), so the hyperbolic anomaly H = 2*atanh(x) = ln((1+x)/(1-x)).
+    local hyp is ln((1+x)/(1-x)).
     return ecc*(constant:e^hyp-constant:e^(-hyp))/2-hyp.
 }
 

@@ -552,6 +552,8 @@ function radius_to_true_anomaly {
     local a is ship:obt:semimajoraxis.
     local e is ship:obt:eccentricity.
     local cos_trueanomaly to (a * (1 - e^2) / r__ - 1) / e.
+    // Clamp so a radius exactly at an apsis cannot push arccos out of range through rounding.
+    set cos_trueanomaly to max(-1, min(1, cos_trueanomaly)).
     local trueanomaly to arccos(cos_trueanomaly).
 
     if which = 1 {
@@ -929,7 +931,8 @@ function inertial_to_PRN {
     local parameter with_time is true.      // return results with ut
 
     local u_pv is velocityAt(ship,uts):orbit:normalized.                    // prograde unit vector
-    local u_nv is vCrs(u_pv,positionAt(ship,uts):normalized):normalized.    // normal unit vector
+    // POSITIONAT is relative to the ship's current position, so the body offset must be removed to get the radius direction.
+    local u_nv is vCrs(u_pv,(positionAt(ship,uts)-body:position):normalized):normalized. // normal unit vector
     local u_rv is vCrs(u_nv,u_pv):normalized.                               // radial unit vector
 
     local dv_p is vdot(vector, u_pv).               // vector components in upv frame
@@ -1615,10 +1618,17 @@ function change_LAN {
     local southLatTA is ANta + 270.
     
     local currentTA   is obt:trueanomaly.
-    local distToPeri  is min(abs(currentTA - 0), 360 - abs(currentTA - 0)).
-    local distToApo   is min(abs(currentTA - 180), 360 - abs(currentTA - 180)).
-    local distToNorth is min(abs(currentTA - northLatTA), 360 - abs(currentTA - northLatTA)).
-    local distToSouth is min(abs(currentTA - southLatTA), 360 - abs(currentTA - southLatTA)).
+    // Wrapped angular separation; northLatTA/southLatTA can exceed 360 so a plain abs() is wrong.
+    local function angular_gap {
+        local parameter angle_a.
+        local parameter angle_b.
+        local gap is abs(angle_wrap(angle_a - angle_b)).
+        return min(gap, 360 - gap).
+    }
+    local distToPeri  is angular_gap(currentTA, 0).
+    local distToApo   is angular_gap(currentTA, 180).
+    local distToNorth is angular_gap(currentTA, northLatTA).
+    local distToSouth is angular_gap(currentTA, southLatTA).
 
     // Helper: Compute delta-V at a given true anomaly
     local function compute_deltaLAN_at_TA {
@@ -1729,7 +1739,7 @@ function change_LAN {
         if deltaV_peri < deltaV_apo {
             return compute_deltaLAN_at_TA(0, false).
         } else {
-            return compute_deltaLAN_at_TA(180, false).
+            return compute_deltaLAN_at_TA(180, false, false, true).
         }
     }
     if mode = "at north peak latitude" {
@@ -1742,7 +1752,7 @@ function change_LAN {
         if distToNorth <= distToSouth {
             return compute_deltaLAN_at_TA(northLatTA, true).
         } else {
-            return compute_deltaLAN_at_TA(southLatTA, true).
+            return compute_deltaLAN_at_TA(southLatTA, true, false, true).
         }
     }
     if mode = "at cheapest peak latitude" {
@@ -1785,7 +1795,7 @@ function change_pe_and_ap {
             return null_mnv("[ ORBT ERROR ] : Same orbit, no change").
         }
         local cos_nu is ( (p2 - p1) / (p1 * e2 - p2 * e1) ).
-        if abs(cos_nu > 1) {
+        if abs(cos_nu) > 1 {
             return null_mnv("[ ORBT ERROR ] : Orbit not possible with current parameters").
         }
         if abs(cos_nu) = 1 {
@@ -2022,13 +2032,13 @@ function change_argument_of_periapsis {
         }
     }
     if mode = "cheapest" {
-        if dv1:mag < dv1:mag {
+        if dv1:mag < dv2:mag {
             return inertial_to_PRN(dv1,t_nu1).
         } else {
             return inertial_to_PRN(dv2,t_nu2).
         }
     }
-
+    return null_mnv(mode_error_message+ mode).
 }
 
 //==================================================||
@@ -2502,8 +2512,9 @@ function vectorHeading{
     local north_v is ship:north:vector:normalized.
     local up_v is ship:up:vector.
     local east_v is vcrs(up_v, north_v).
-    local hdg is vang(north_v, V__).
     local projhdg is vxcl(up_v,V__).
+    // Measure from north using the horizontal projection, not the full vector.
+    local hdg is vang(north_v, projhdg).
     if vdot(projhdg,east_v)<0 {
         set hdg to 360 - hdg.
     }
@@ -2695,9 +2706,9 @@ function inclination_heading {
     local parameter current_latitude is ship:latitude. // Default to current latitude
 
     // Ensure inclination is physically achievable at the current latitude
-    if current_latitude > target_inclination {
+    if abs(current_latitude) > target_inclination {
         print("[ INCL ERROR ] : Current latitude higher than target inclination. Adjusting").
-        set target_inclination to current_latitude.
+        set target_inclination to abs(current_latitude).
     }
 
     // Define coordinate basis vectors
@@ -2711,7 +2722,7 @@ function inclination_heading {
     local lat is current_latitude.
 
     // Calculate angle between launch vector and orbital plane
-    local alpha is arcCos(cos(i)/cos(lat)).
+    local alpha is arcCos(max(-1, min(1, cos(i)/cos(lat)))).
 
     // Calculate two candidate burn directions (east of north or west of north)
     local B1 is U * cos(alpha) - T * sin(alpha).
@@ -2721,14 +2732,17 @@ function inclination_heading {
     local ang_deviation is (ship:obt:inclination - target_inclination).
 
     // Determine the sign of deviation
-    local cor_sgn is abs(ang_deviation) / (ang_deviation). // +1 or -1
-
     // Compute a correction term to nudge heading for better inclination convergence
-    // This is to counteract the initial velocity given by 
+    // This is to counteract the initial velocity given by
     // planet spin. I'm too lazy to calculate how to counteract it
     // and it's bullshit anw, this makes the same results.
-
-    local correction_term is cor_sgn * 3 * ln(3 * abs(ang_deviation) - 1).
+    // ln() needs a positive argument, so no correction applies for deviations <= 1/3 deg
+    // (this also avoids dividing by a zero deviation).
+    local correction_term is 0.
+    if abs(ang_deviation) > 1 / 3 {
+        local cor_sgn is abs(ang_deviation) / (ang_deviation). // +1 or -1
+        set correction_term to cor_sgn * 3 * ln(3 * abs(ang_deviation) - 1).
+    }
 
     // Choose launch direction and compute heading
     if mode = "northbound" {
@@ -2983,6 +2997,7 @@ function fine_tune_closest_approach_to_target {
         }
         local total_dV is ((v1-vshp):mag + (v2 - vtgt):mag).
         if total_dV < best_dV {
+            set best_dV to total_dV.
             set best_v1 to v1.
         }
     }
@@ -3716,7 +3731,7 @@ function porkchop_evaluation2 {
                 set v2 to transfer_vectors[1].
             }
             
-            local total_dV is v1:mag.
+            local total_dV is (v1 - vshp):mag.
             if include_2nd_burn { 
                 set total_dV to total_dV + (v2 - vtgt):mag. 
             }
@@ -3727,7 +3742,7 @@ function porkchop_evaluation2 {
         }
         return inertial_to_PRN(best_v1 - velocityAt(ship, safe_time):orbit, safe_time).
     }
-    if "at certain time" {
+    if mode = "at certain time" {
         // Fix t0 at safe_time, only evaluate tof space
         local t0_value is value.
         local best_dV is 1e38.
@@ -3747,7 +3762,7 @@ function porkchop_evaluation2 {
                 set v2 to transfer_vectors[1].
             }
             
-            local total_dV is v1:mag.
+            local total_dV is (v1 - vshp):mag.
             if include_2nd_burn { 
                 set total_dV to total_dV + (v2 - vtgt):mag. 
             }
@@ -3901,7 +3916,7 @@ function pos_plan_inclination {
     }else{
         local node_site is ship:body:geopositionof(node_position+ship:body:position).
         local east is node_site:velocity:orbit:normalized.
-        if east:mag < 0.5 { set east to vcrs(body_north,node_position):normalized. }
+        if east:mag < 0.5 { set east to vcrs(node_position,body_north):normalized. }
         local north_sign is -1.
         if crossing["ascending"] { set north_sign to 1. }
         set target_tangent to east*cos(target_inclination)+body_north*north_sign*sin(target_inclination).
@@ -3953,6 +3968,10 @@ function pos_return_from_a_moon {
     }
     if obt:eccentricity >= 1 {
         return null_mnv("[ ORBT ERROR ] : Return from a moon requires a closed parking orbit").
+    }
+    // Around a planet the "parent" is the Sun and the plan is a several km/s burn.
+    if not body:hasbody or not body:body:hasbody {
+        return null_mnv("[ ORBT ERROR ] : The current body is not a moon").
     }
 
     local parent_body is body:body.

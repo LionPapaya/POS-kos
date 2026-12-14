@@ -279,7 +279,7 @@ function ascent_recovery_collect {
     local rtls_cfg is AVES["Abort"]["RTLS"].
     local orbit_cfg is recovery_orbit_config().
     local clearance_m is alt:radar.
-    if mode_name = "contingency_abort" { set clearance_m to ship:bounds:bottomalt. }
+    if mode_name = "contingency_abort" { set clearance_m to ship:bounds:bottomalt-max(0,ship:geoposition:terrainheight). }
     local snapshot is lex("state",state,"owner",owner_name,"receiver_phase",receiver_phase,
         "reason",Lastest_status,"finished",sample["finished"],"clearance",clearance_m,
         "surface_speed",sample["surface_speed"],"airspeed",sample["airspeed"],"vertical_speed",sample["vertical_speed"],
@@ -432,7 +432,7 @@ function ascent_recovery_spatial {
         }
     }
     set ascent_recovery_map_legend:text to "Runway rectangle / track dots / vehicle dot / H/O diamond / guidance crosses"+
-        "\nRunway frame span "+round(mapped["scale_m"]/1000,1)+" km. Symbols not to scale; no predicted turn path.".
+        char(10)+"Runway frame span "+round(mapped["scale_m"]/1000,1)+" km. Symbols not to scale; no predicted turn path.".
 }
 
 function ascent_recovery_render {
@@ -447,7 +447,7 @@ function ascent_recovery_render {
     set ascent_display_target:text to model["target"].
     local failures is ascent_recovery_get(state,"scenario",lex("rapiers_out",0,"nervs_out",0)).
     set ascent_display_engines:text to failures["rapiers_out"]+" RAPIER OUT / "+failures["nervs_out"]+" NERV OUT".
-    set ascent_recovery_hero:text to model["title"]+"\n<b>"+model["value"]+"</b>".
+    set ascent_recovery_hero:text to model["title"]+char(10)+"<b>"+model["value"]+"</b>".
     set ascent_recovery_detail:text to model["detail"].
     set ascent_recovery_bar:visible to model["fraction"] >= 0.
     set ascent_recovery_fill:visible to model["fraction"] > 0.
@@ -512,12 +512,12 @@ function ascent_recovery_render {
         }
         if candidates:length = 0 { set ascent_recovery_table_heading:text to "No evaluated runway snapshot available". }
         if not ascent_recovery_get(target_site,"search_complete",true) {
-            set ascent_recovery_table_heading:text to ascent_recovery_table_heading:text+"\nSearch budget ended; unsearched runways are not ranked.".
+            set ascent_recovery_table_heading:text to ascent_recovery_table_heading:text+char(10)+"Search budget ended; unsearched runways are not ranked.".
         }
     }
     set ascent_recovery_note:text to model["note"].
     if model["mode"] = "atr" {
-        set ascent_recovery_note:text to "ATR: range + heading cost + behind penalty. Table: range / track error; score / reason.\n"+model["note"].
+        set ascent_recovery_note:text to "ATR: range + heading cost + behind penalty. Table: range / track error; score / reason."+char(10)+model["note"].
     }
     set ascent_display_next:text to model["next"].
     local dump_text is "not cached".
@@ -528,10 +528,10 @@ function ascent_recovery_render {
     }
     set ascent_display_footer:text to "OWNER "+model["owner"]+" / "+snapshot["receiver_phase"]+
         " | THR "+round(sample["throttle"]*100)+"% | LF "+round(ship:liquidfuel)+" / Ox "+round(ship:oxidizer)+
-        "\nRAPIER "+sample["rapier_mode"]+"/"+sample["rapiers"]+" | NERV "+sample["nervs"]+
+        char(10)+"RAPIER "+sample["rapier_mode"]+"/"+sample["rapiers"]+" | NERV "+sample["nervs"]+
         " | DUMP "+dump_text+" | reserves LF "+ascent_recovery_get(state,"lf_reserve","--")+
         " / Ox "+ascent_recovery_get(state,"ox_reserve","--")+
-        "\n"+Lastest_status.
+        char(10)+Lastest_status.
 }
 
 // Shared HUD ticks keep the existing ascent window current during synchronous

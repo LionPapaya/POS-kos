@@ -44,8 +44,8 @@ function aeroturn {
         local gravity is SHIP:BODY:MU / (SHIP:BODY:RADIUS ^ 2).
 
 
-        // required bank in degrees (arctan returns radians)
-        local req_bank is arctan((ship:airspeed * ship:airspeed) / (gravity * radius)) * (180 / constant:pi).
+        // required bank in degrees (kOS arctan already returns degrees)
+        local req_bank is arctan((ship:airspeed * ship:airspeed) / (gravity * radius)).
 
         // choose sign from heading error (positive: turn right)
         if heading_error > 0 { set req_bank to abs(req_bank). }

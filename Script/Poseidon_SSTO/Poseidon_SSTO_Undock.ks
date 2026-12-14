@@ -110,10 +110,12 @@ until undock_phase = "done" {
             set speed_field:enabled to false.
             set burn_field:enabled to false.
             set start_button:enabled to false.
-            set hold_direction to ship:facing.
             set ref_velocity to ship:velocity:orbit.
             set program_deadline to now+900+standoff/back_speed.
             undock_port:controlfrom().
+            // SHIP:FACING follows the control part, so capture the hold attitude after
+            // switching; a facing taken before it would rotate the craft to the old axes.
+            set hold_direction to ship:facing.
             SAS OFF.
             RCS ON.
             lock steering to hold_direction.

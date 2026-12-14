@@ -187,7 +187,7 @@ function flight_log_terminal_energy_columns {
         set abort_ox_reserve to abort_state["ox_reserve"].
     }
     if not(defined terminal_route_debug) {
-        return ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,-1,0,0,0,0,-1,0,0,-1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,idle,0,0,0,0,0,0,0,0,-1,0,0,0,none,False,0,False,False,0,0"+
+        return ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,idle,0,0,0,0,0,0,0,-1,0,0,0,none,False,0,False,False,0,0"+
             flight_log_landing_steering_columns()+","+ship:liquidfuel+","+ship:oxidizer+","+abort_ox_reserve.
     }
     local turn_pitch_active is 0.
@@ -529,6 +529,7 @@ function flight_log_begin {
     set POS_LOG_RETURN_NEXT_SAMPLE to -1.
     set POS_LOG_ENTRY_BASIC_UT to -1.
     set POS_LOG_ENTRY_SOLVER_DURATION to 0.
+    set POS_LOG_FLARE_CORRIDOR_ACTIVE to false.
     if POS_LOG_LEVEL = 0 { return. }
     flight_log_choose_files().
     set POS_LOG_RUNWAY to lex(
@@ -1382,6 +1383,9 @@ function flight_log_runway_candidates {
             set candidate_detail to candidate_detail+"|heading_error="+candidate_record["heading_error"]+
                 "|penalty_m="+candidate_record["penalty_m"].
         }
+        if candidate_record:haskey("length_m") {
+            set candidate_detail to candidate_detail+"|length_m="+round(candidate_record["length_m"]).
+        }
         flight_log_event("recovery_runway_candidate",candidate_detail).
     }
 }
@@ -1734,7 +1738,8 @@ function flight_log_terrain_observe {
         "|central_margin="+scan["central_margin"]+"|scan_age="+(time:seconds-scan["completed_ut"])+
         "|time_to_conflict="+max(0,scan["conflict_ut"]-time:seconds)+
         "|threat_lat="+scan["threat_lat"]+"|threat_lng="+scan["threat_lng"]+
-        "|threat_height="+scan["threat_height"]+"|range="+scan["range"]+
+        "|threat_height="+scan["threat_height"]+"|approach_clear="+scan["central_approach_clear"]+
+        "|range="+scan["range"]+
         "|trigger="+scan["trigger_reason"]+"|recovery="+scan["recovery_reason"]+
         "|recovery_margin="+scan["recovery_margin"]+
         "|safe_delay="+max(-1,scan["safe_delay"]-max(0,time:seconds-scan["central_ut"]))+

@@ -12,12 +12,15 @@ global body_environment_loaded is true.
 //   wheeled_circuit  Terminal-route circuit and localizer refinements (Laythe).
 //   survey_scan      Loads strips saved by POS_Laythe_Survey.ks.
 //   powered_landing  Glide, then NERV and closed-cycle RAPIER braking (Duna).
+//   rocket_ascent    Thin, unbreathable air: the tail-sit vacuum ascent may
+//                    start here, with closed-cycle RAPIERs sustained (Duna).
 //   preset_sites     Built-in landing seeds offered by the return GUI.
 global body_profiles is lex(
     "Kerbin", lex("home_tuning", true),
     "Laythe", lex("wheeled_circuit", true, "survey_scan", true),
     "Duna", lex(
         "powered_landing", true,
+        "rocket_ascent", true,
         "preset_sites", list(
             lex("name", "Lowlands", "lat", 0.4, "lng", -30.5, "heading", 90, "length", 2000),
             lex("name", "Plains", "lat", -28.5, "lng", 36.0, "heading", 90, "length", 2000)

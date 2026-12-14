@@ -202,7 +202,7 @@ function simulate_trajectory_hed{
 
     local temp_simstate is simstate.
 
-    until abs(compass_for_simstate(temp_simstate)-hed) < toll or temp_simstate["altitude"] < min_alt or temp_simstate["surfvel"]:mag < min_vel {
+    until abs(mod(compass_for_simstate(temp_simstate)-hed+540,360)-180) < toll or temp_simstate["altitude"] < min_alt or temp_simstate["surfvel"]:mag < min_vel {
         if aoa_temp = "EGAOA"{
             set aoa to AVES["EGAOA"](temp_simstate["altitude"]).
         }else{
@@ -255,7 +255,7 @@ function simulate_trajectory_hed_pos{
     local temp_simstate is simstate.
     local hed is heading_between(simstate["latlong"],pos).
 
-    until abs(compass_for_simstate(temp_simstate)-hed) < toll or temp_simstate["altitude"] < min_alt or temp_simstate["surfvel"]:mag < min_vel {
+    until abs(mod(compass_for_simstate(temp_simstate)-hed+540,360)-180) < toll or temp_simstate["altitude"] < min_alt or temp_simstate["surfvel"]:mag < min_vel {
         if aoa_temp = "EGAOA"{
             set aoa to AVES["EGAOA"](temp_simstate["altitude"]).
         }else{

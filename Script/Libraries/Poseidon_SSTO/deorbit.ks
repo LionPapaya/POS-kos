@@ -4,6 +4,8 @@ RUNONCEPATH("0:/Libraries/lib_body_env.ks").
 // target_site is a GeoCoordinates on the current body. Distances are metres.
 // available_dv is a caller-supplied usable-fuel budget (after reserves); the
 // default is only a planning ceiling. Executor must independently admit fuel.
+global deorbit_loaded is true.
+
 function deorbit_config {
     // Historical entry summaries place common ~2.1 km/s entries at 60 km
     // about 720-965 km from the runway, descending ~4-6 degrees. These include

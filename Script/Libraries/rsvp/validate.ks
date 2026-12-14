@@ -51,7 +51,7 @@ local function validate_prerequisites {
     parameter problem.
 
     if ship <> kuniverse:activevessel {
-        problem(101, "Ship '" + ship:name + "'' is not active vessel").
+        problem(101, "Ship '" + ship:name + "' is not active vessel").
     }
     else if hasnode {
         problem(102, "Existing maneuver node already exists").
@@ -134,7 +134,7 @@ local function validate_options {
         local limit is floor(destination:soiradius - destination:radius).
 
         if options:haskey(key) and options[key] >= limit {
-            problem(304, "Option '" + key + "'' must be less than " + limit).
+            problem(304, "Option '" + key + "' must be less than " + limit).
         }
     }
 

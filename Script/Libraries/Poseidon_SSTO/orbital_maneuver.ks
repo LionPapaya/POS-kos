@@ -52,12 +52,21 @@ function pos_om_validate {
         }
         if ship:orbit:eccentricity < 0.000001 { return "For a circular starting orbit, choose an apsis or a time delay.". }
     }
-    if key = "both_apses" and n[0] > n[1] { return "Periapsis must not exceed apoapsis.". }
-    if key = "semimajoraxis" and n[0] <= ship:body:radius { return "Semimajor axis must exceed the body radius.". }
+    // Index n only inside the matching key: commands such as circularize or
+    // capture_at_body have fewer inputs. (kOS short-circuits AND, so this is
+    // defensive rather than a crash fix.)
+    if key = "both_apses" {
+        if n[0] > n[1] { return "Periapsis must not exceed apoapsis.". }
+    }
+    if key = "semimajoraxis" {
+        if n[0] <= ship:body:radius { return "Semimajor axis must exceed the body radius.". }
+    }
     if key = "return_from_moon" and ship:body:body = ship:body { return "Return from a moon requires the vessel to orbit a moon with a parent body.". }
     if key = "capture_at_body" and ship:orbit:eccentricity < 1 { return "Body capture requires an incoming hyperbolic trajectory.". }
     if key = "capture_at_body" and ship:periapsis < 0 { return "Capture periapsis must be above the current body's surface.". }
-    if key = "fine_tune" and n[2] <> round(n[2]) { return "Search samples must be an integer.". }
+    if key = "fine_tune" {
+        if n[2] <> round(n[2]) { return "Search samples must be an integer.". }
+    }
     if key = "porkchop1" or key = "porkchop2" {
         if n[1] <= n[0] or n[3] <= n[2] { return "Window end and maximum flight time must exceed their start values.". }
         if n[4] <> round(n[4]) or n[5] <> round(n[5]) { return "Arrival cost and sample count must be integers.". }

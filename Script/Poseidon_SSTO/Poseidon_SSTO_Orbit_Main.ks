@@ -373,6 +373,12 @@ until running = false{
             set Lastest_status to "ascent heading aligned".
         }
     }
+    // DAP OFF zeroes the commanded throttle. These steps always fly at full
+    // power, so restore it each tick: re-engaging AUTO must not leave them idle.
+    if step = "rotate" or step = "speed_build" or step = "high_altitude_climb" or step = "nerv_assist" or
+       step = "closed_cycle_climb" or step = "apoapsis_build" {
+        set dapthrottle to 1.
+    }
     if step = "speed_build"{
         update_team_dap_gui().
         set assent_heading to inclination_command["heading"].
@@ -416,8 +422,10 @@ until running = false{
         // climb_altitude at the same time it reaches climb_target_speed.
         local alt_to_climb is ascent["climb_altitude"] - ship:altitude.
         local avg_speed is (ship:airspeed + ascent["climb_target_speed"]) / 2.
-        local tvs is alt_to_climb / speed_time.
-        local pfp_tgt is arcsin(tvs / avg_speed).
+        // time_to_alt returns 0 once the target speed is reached; that must not divide by zero.
+        local tvs is avg_speed.
+        if speed_time > 0 { set tvs to alt_to_climb / speed_time. }
+        local pfp_tgt is arcsin(max(-1,min(1,tvs / avg_speed))).
         local aoa_ascent is calc_aoa().
         local pitch_tgt is pfp_tgt + aoa_ascent.
         if pitch_tgt > dap["aerostr"]["turn_pitch"]{
@@ -882,8 +890,14 @@ until running = false{
                     set abort_state["power"] to recovery_power(abort_state,rapier_continue,true).
                     local power is abort_state["power"].
                     local radial_mps is vdot(ship:velocity:orbit,ship:up:vector).
-                    if not power["usable"] or ship:liquidfuel <= abort_state["lf_reserve"] or
-                        time:seconds-abort_state["orbit_started_ut"] > cfg["timeout"] or
+                    // The time limit is for flying, not for the coast to apoapsis: a
+                    // high target orbit coasts longer than that (flight 504).
+                    local timed_out is abort_state["phase"] <> "coast_align" and
+                        time:seconds-abort_state["orbit_started_ut"] > cfg["timeout"].
+                    if timed_out and recovery_nominal_orbit_stable(abort_state) {
+                        recovery_accept_stable_orbit(abort_state,"time_limit").
+                        set abort_tick_complete to true.
+                    } else if not power["usable"] or ship:liquidfuel <= abort_state["lf_reserve"] or timed_out or
                         ship:orbit:eccentricity >= 1 or (radial_mps < -100 and ship:altitude < safe_height) {
                         recovery_ato_reject(abort_state,"fuel_thrust_time_or_descent").
                         set abort_tick_complete to true.
@@ -907,8 +921,11 @@ until running = false{
                                         set abort_state["assist_speed"] to ship:airspeed.
                                         set abort_state["assist_speed_ut"] to time:seconds.
                                     }
-                                    if ship:altitude >= AVES["Ascent"]["closed_cycle_min_altitude"] and
-                                        abort_state["assist_acceleration"] <= cfg["assist_min_acceleration"] {
+                                    // The nominal ascent enters closed cycle at this altitude (its speed
+                                    // trend is per loop pass, so it is always satisfied there). The old
+                                    // 0.5 m/s^2 test counted NERV acceleration, so with RAPIERs starving
+                                    // in air-breathing mode it never fired (flight 11: orbit_not_progressing).
+                                    if ship:altitude >= AVES["Ascent"]["closed_cycle_min_altitude"] {
                                         set abort_state["current_ascent_phase"] to "closed_cycle_climb".
                                         togglerapiermode("CLOSED").
                                         flight_log_event("recovery_ascent_phase","to=closed_cycle_climb|acceleration="+
@@ -965,6 +982,19 @@ until running = false{
                                 local target_speed is sqrt(max(0,ship:body:mu*(2/radius_now-
                                     2/(radius_now+ship:body:radius+safe_height+100)))).
                                 local remaining_dv is max(0,target_speed-tangent:mag).
+                                // That target assumes a burn at apoapsis. A late burn keeps some sink
+                                // rate and can end with the periapsis still in the atmosphere.
+                                if abort_state["phase"] = "insert" and remaining_dv < 10 and
+                                    ship:periapsis < ship:body:atm:height+5000 and
+                                    ship:altitude >= ship:body:atm:height+5000 {
+                                    set remaining_dv to 10.
+                                    if not abort_state:haskey("periapsis_floor_logged") {
+                                        abort_state:add("periapsis_floor_logged",true).
+                                        flight_log_event("ascent_insert_periapsis_floor","periapsis="+round(ship:periapsis)+
+                                            "|apoapsis="+round(ship:apoapsis)+"|radial_mps="+round(radial_mps,1)+
+                                            "|lf="+round(ship:liquidfuel,1)).
+                                    }
+                                }
                                 set abort_state["burn_seconds"] to remaining_dv/max(0.01,power["acceleration"]).
                                 // Passive GUI evidence from the same calculation and time gate
                                 // used below. These fields never participate in control decisions.
@@ -977,9 +1007,23 @@ until running = false{
                                 if abort_state["phase"] = "coast_align" and ship:altitude >= safe_height and
                                     ship:orbit:eta:apoapsis <= abort_state["burn_seconds"]/2+15 {
                                     recovery_phase(abort_state,"insert").
+                                    set abort_state["orbit_started_ut"] to time:seconds.
                                 }
                                 if abort_state["phase"] = "insert" and abort_state["alignment"] <= cfg["alignment"] {
-                                    set dapthrottle to min(1,remaining_dv/max(0.01,power["acceleration"]*5)).
+                                    // The last metres per second ask for a throttle so small that the
+                                    // engine cuts out, and the failure monitor then reads that cut-out
+                                    // as a new engine failure (flight 30: ATO reached 100.5 x 79.9 km,
+                                    // then fell back to EDR). A negligible remainder is a finished orbit.
+                                    if remaining_dv < cfg["insert_complete_dv"] and ship:orbit:eccentricity < 1 and
+                                        ship:periapsis >= ship:body:atm:height+cfg["insert_complete_clearance"] {
+                                        flight_log_event("ascent_insert_dv_complete","remaining_dv="+round(remaining_dv,2)+
+                                            "|apoapsis="+round(ship:apoapsis)+"|periapsis="+round(ship:periapsis)).
+                                        recovery_phase(abort_state,"orbital_hold").
+                                        recovery_finish(abort_state,"ato_orbit_complete",true,false).
+                                        set abort_tick_complete to true.
+                                    } else {
+                                        set dapthrottle to min(1,remaining_dv/max(0.01,power["acceleration"]*5)).
+                                    }
                                 }
                             }
                         }
@@ -990,7 +1034,11 @@ until running = false{
                                     set actual_progress to ship:periapsis.
                                 }
                                 if abort_state["phase"] <> "coast_align" and actual_progress-abort_state["progress_value"] < cfg["minimum_gain"] {
-                                    recovery_ato_reject(abort_state,"orbit_not_progressing").
+                                    if recovery_nominal_orbit_stable(abort_state) {
+                                        recovery_accept_stable_orbit(abort_state,"not_progressing").
+                                    } else {
+                                        recovery_ato_reject(abort_state,"orbit_not_progressing").
+                                    }
                                     set abort_tick_complete to true.
                                 }
                                 if not abort_tick_complete {
@@ -1452,7 +1500,10 @@ until running = false{
                         }
                         if not abort_tick_complete {
                             local footprint is get_geoposition_along_heading(ship:geoposition,compass_for_prograde(),predicted["downrange"]).
-                            set abort_state["target"] to recovery_edr_select_target(footprint,cfg).
+                            // From orbit the deorbit point can still shift, so a runway just
+                            // outside the reach window is acceptable; a short strip never is.
+                            set abort_state["target"] to recovery_edr_select_target(footprint,cfg,
+                                predicted["entry_speed"],compass_for_prograde(),false).
                             if not abort_state["target"]["selected"] {
                                 recovery_finish(abort_state,"edr_no_return_runway_orbit_hold",false,true).
                                 set abort_tick_complete to true.
@@ -1534,18 +1585,20 @@ until running = false{
                                     set abort_tick_complete to true.
                                 }
                                 if not abort_tick_complete {
+                                    // The reach window starts at the atmosphere interface, not at
+                                    // the ballistic ground impact, so the Trajectories impact point
+                                    // is deliberately not used here.
                                     local actual_footprint is get_geoposition_along_heading(ship:geoposition,
                                         compass_for_prograde(),actual_return["downrange"]).
-                                    if ADDONS:TR:available and ADDONS:TR:hasimpact {
-                                        set actual_footprint to ADDONS:TR:impactpos.
-                                    }
-                                    set abort_state["target"] to recovery_edr_select_target(actual_footprint,cfg).
+                                    set abort_state["target"] to recovery_edr_select_target(actual_footprint,cfg,
+                                        actual_return["entry_speed"],compass_for_prograde(),true).
                                     set abort_state["entry_verified"] to true.
                                     set abort_state["entry_check_ut"] to time:seconds.
                                     set abort_state["actual_return"] to actual_return.
                                     flight_log_event("recovery_return_verified","periapsis="+ship:periapsis+
                                         "|entry_slope="+actual_return["entry_slope"]+"|entry_speed="+actual_return["entry_speed"]+
-                                        "|runway_available="+abort_state["target"]["selected"]).
+                                        "|runway_available="+abort_state["target"]["selected"]+
+                                        "|reach_max_m="+round(abort_state["target"]["reach"]["max_m"])).
                                 }
                             }
                             if not abort_tick_complete {
@@ -1553,11 +1606,9 @@ until running = false{
                                 set dap["vector"]["targetVector"] to ship:velocity:orbit:normalized.
                                 if ship:altitude <= ship:body:atm:height and radial_mps < 0 {
                                     if not abort_state["target"]["selected"] {
-                                        local footprint is ship:geoposition.
-                                        if ADDONS:TR:available and ADDONS:TR:hasimpact {
-                                            set footprint to ADDONS:TR:impactpos.
-                                        }
-                                        set abort_state["target"] to recovery_edr_select_target(footprint,cfg).
+                                        // Already at the interface: the entry point is the ship itself.
+                                        set abort_state["target"] to recovery_edr_select_target(ship:geoposition,cfg,
+                                            ship:velocity:surface:mag,compass_for_prograde(),true).
                                     }
                                     if abort_state["target"]["selected"] {
                                         // Normal entry starts only after a real descending atmosphere
