@@ -53,6 +53,7 @@ if not SHIP:BODY:atm:exists {
     local entered_atmosphere is SHIP:altitude < atmosphere_top.
     local handoff_to_pos3 is false.
     local aerobrake_phase is "coast_to_atmosphere".
+    local last_logged_aerobrake_phase is "".
     local periapsis_above_top is SHIP:periapsis >= atmosphere_top.
     if periapsis_above_top { set aerobrake_phase to "periapsis above atmosphere". }
     if entered_atmosphere {
@@ -80,24 +81,16 @@ if not SHIP:BODY:atm:exists {
     local warp_requested_for is -1.
     local last_logged_solve is -1.
     local raise_failed is false.
+    if entered_atmosphere {
+        flight_log_aerobrake_begin("manual",1,-1,0,0,
+            flight_log_aerobrake_predicted_ap(guidance,prediction),flight_log_lex_number(prediction,"periapsis",-1),0,calc_aoa()).
+    }
 
-    global aerobrake_gui is GUI(420).
+    global aerobrake_gui is pos_gui_new(480,20).
+    pos_gui_title(aerobrake_gui,"AEROBRAKING",20).
 
-    pos_gui_window_style(aerobrake_gui,420).
-    set aerobrake_gui:style:width to 420.
-    set aerobrake_gui:style:hstretch to true.
-    local title_box is aerobrake_gui:addhbox().
-    local title_label is title_box:addlabel("<size=20><b>AEROBRAKING</b></size>").
-    set title_label:style:align to "center".
-
-    local mode_box is aerobrake_gui:addhlayout().
-    local mode_label is mode_box:addlabel("<b>Mode</b>").
-    set mode_label:style:width to 70.
-    local mode_menu is mode_box:addpopupmenu().
-    set mode_menu:style:width to 300.
-    mode_menu:addoption("Manual pass").
-    mode_menu:addoption("Aerocapture").
-    mode_menu:addoption("Campaign").
+    local mode_row is pos_gui_row(aerobrake_gui,"Mode",70).
+    local mode_menu is pos_gui_popup(mode_row["row"],list("Manual pass","Aerocapture","Campaign"),340).
     if not aerobrake_closed_orbit { set mode_menu:index to 1. }
     else if periapsis_above_top { set mode_menu:index to 2. }
 
@@ -110,31 +103,28 @@ if not SHIP:BODY:atm:exists {
     }
     local default_drop is max(20000,(SHIP:apoapsis-default_target)/3).
     if not aerobrake_closed_orbit { set default_drop to 100000. }
-    local target_row is auto_box:addhlayout().
-    target_row:addlabel("Target / final Ap (km)").
-    local target_field is target_row:addtextfield(round(default_target/1000)+"").
+    local target_row is pos_gui_row(auto_box,"Target / final Ap (km)",260).
+    local target_field is target_row["row"]:addtextfield(round(default_target/1000)+"").
     set target_field:style:width to 90.
-    local raise_row is auto_box:addhlayout().
-    raise_row:addlabel("Pe after raise burn (km)").
-    local raise_field is raise_row:addtextfield(round((atmosphere_top+10000)/1000)+"").
+    local raise_row is pos_gui_row(auto_box,"Pe after raise burn (km)",260).
+    local raise_field is raise_row["row"]:addtextfield(round((atmosphere_top+10000)/1000)+"").
     set raise_field:style:width to 90.
-    local drop_row is auto_box:addhlayout().
-    drop_row:addlabel("Campaign: max Ap drop / pass (km)").
-    local drop_field is drop_row:addtextfield(round(default_drop/1000)+"").
+    local drop_row is pos_gui_row(auto_box,"Campaign: max Ap drop / pass (km)",260).
+    local drop_field is drop_row["row"]:addtextfield(round(default_drop/1000)+"").
     set drop_field:style:width to 90.
-    local pass_pe_row is auto_box:addhlayout().
-    pass_pe_row:addlabel("Campaign: pass Pe (km)").
-    local pass_pe_field is pass_pe_row:addtextfield(round(aerobrake_default_pass_periapsis()/100)/10+"").
+    local pass_pe_row is pos_gui_row(auto_box,"Campaign: pass Pe (km)",260).
+    local pass_pe_field is pass_pe_row["row"]:addtextfield(round(aerobrake_default_pass_periapsis()/100)/10+"").
     set pass_pe_field:style:width to 90.
-    local max_pass_row is auto_box:addhlayout().
-    max_pass_row:addlabel("Campaign: max passes").
-    local max_pass_field is max_pass_row:addtextfield("10").
+    local max_pass_row is pos_gui_row(auto_box,"Campaign: max passes",260).
+    local max_pass_field is max_pass_row["row"]:addtextfield("10").
     set max_pass_field:style:width to 90.
-    local raise_toggle is auto_box:addcheckbox("Raise Pe at apoapsis after final exit (NERV)",true).
+    local raise_toggle is pos_gui_checkbox(auto_box,"Raise Pe at apoapsis after final exit (NERV)",true).
+    pos_gui_rule(auto_box).
     local engage_button is auto_box:addbutton("Engage automatic guidance").
     set engage_button:onclick to { set engage_requested to true. }.
-    global aerobrake_auto_label is auto_box:addlabel("Automatic guidance: not engaged").
-    global aerobrake_campaign_label is auto_box:addlabel("").
+    global aerobrake_auto_label is pos_gui_note(auto_box,"Automatic guidance: not engaged").
+    global aerobrake_campaign_label is pos_gui_note(auto_box,"").
+    pos_gui_rule(aerobrake_gui).
 
     local data_box is aerobrake_gui:addvbox().
     global aerobrake_phase_label is data_box:addlabel().
@@ -143,14 +133,15 @@ if not SHIP:BODY:atm:exists {
     global aerobrake_aoa_label is data_box:addlabel().
     global aerobrake_bank_label is data_box:addlabel().
     global aerobrake_bank_slider is data_box:addhslider(0,-120,120).
-    set aerobrake_bank_slider:style:width to 360.
-    local schedule_toggle is data_box:addcheckbox("Use AVES AoA schedule",true).
+    set aerobrake_bank_slider:style:width to 420.
+    local schedule_toggle is pos_gui_checkbox(data_box,"Use AVES AoA schedule",true).
     local fixed_aoa_label is data_box:addlabel("Fixed AoA (schedule off):").
     local aoa_slider is data_box:addhslider(AVES["EGAOA"](SHIP:altitude),0,60).
-    set aoa_slider:style:width to 360.
+    set aoa_slider:style:width to 420.
     local prediction_label is data_box:addlabel("Predicted final Ap: waiting").
-    local prediction_note is data_box:addlabel("10 s steps | 2 s solve budget | 20 s refresh").
+    local prediction_note is pos_gui_note(data_box,"10 s steps | 2 s solve budget | 20 s refresh").
     local cancel_button is aerobrake_gui:addbutton("Cancel - return to POS").
+    set cancel_button:style:margin:top to 6.
     set cancel_button:onclick to { set cancelled to true. }.
     aerobrake_gui:show().
 
@@ -163,13 +154,17 @@ if not SHIP:BODY:atm:exists {
     flight_log_event("aerobrake_control_ready","mode=auto|steering=aoa|bank=0").
     brakes off.
 
+    local next_readout is 0.
     until not aerobrake_running {
         // Cancellation wins over both control updates and automatic POS3 entry.
         if cancelled {
             set prediction["status"] to "cancelled".
             set aerobrake_phase to "cancelled".
             flight_log_event("aerobrake_cancelled","return_mode="+return_mode+"|mode="+auto_mode+
-                "|passes="+pass_count).
+                "|reason=pilot_cancel|passes="+pass_count+"|phase="+aerobrake_phase+
+                "|ut="+round(time:seconds,2)+"|altitude="+round(SHIP:altitude,1)+
+                "|apoapsis="+round(aerobrake_closed_ap(),1)+"|periapsis="+round(SHIP:periapsis,1)+
+                "|eccentricity="+round(SHIP:orbit:eccentricity,5)+"|entered_atmosphere="+entered_atmosphere).
             break.
         }
 
@@ -201,7 +196,10 @@ if not SHIP:BODY:atm:exists {
             }
             if reject <> "" {
                 set aerobrake_auto_label:text to "Not engaged: " + reject.
-                flight_log_event("aerobrake_engage_rejected","mode="+requested_mode+"|reason="+reject).
+                flight_log_event("aerobrake_engage_rejected","mode="+requested_mode+"|reason="+reject+
+                    "|phase="+aerobrake_phase+"|altitude="+round(SHIP:altitude,1)+
+                    "|apoapsis="+round(aerobrake_closed_ap(),1)+"|periapsis="+round(SHIP:periapsis,1)+
+                    "|eccentricity="+round(SHIP:orbit:eccentricity,5)).
             } else {
                 set auto_mode to requested_mode.
                 set engaged to true.
@@ -210,6 +208,10 @@ if not SHIP:BODY:atm:exists {
                 set pass_target to final_target.
                 if auto_mode = "campaign" {
                     set pass_target to aerobrake_pass_target(aerobrake_closed_ap(),final_target,max_drop).
+                    flight_log_event("aerobrake_drop_guard","decision=engage|apoapsis="+
+                        round(aerobrake_closed_ap(),1)+"|requested_target_ap="+round(final_target,1)+
+                        "|max_drop="+round(max_drop,1)+"|pass_target_ap="+round(pass_target,1)+
+                        "|limited="+(pass_target>final_target)).
                 }
                 set guidance to aerobrake_guidance_new(pass_target).
                 set prediction to lex("status","waiting").
@@ -257,19 +259,23 @@ if not SHIP:BODY:atm:exists {
         brakes off.
         dap:update().
 
-        set aerobrake_phase_label:text to "Phase: " + aerobrake_phase.
-        set aerobrake_altitude_label:text to "Altitude / atmosphere: " + round(SHIP:altitude) + " / " + round(atmosphere_top) + " m".
-        if SHIP:orbit:eccentricity >= 1 {
-            set aerobrake_apsis_label:text to "Hyperbolic | Pe: " + round(SHIP:periapsis) + " m  e=" + round(SHIP:orbit:eccentricity,3).
-        } else {
-            set aerobrake_apsis_label:text to "Ap / Pe: " + round(SHIP:apoapsis) + " / " + round(SHIP:periapsis) + " m".
-        }
-        set aerobrake_aoa_label:text to "AoA target / actual: " + round(requested_aoa,1) + " / " + round(calc_aoa(),1) + " deg".
-        set fixed_aoa_label:text to "Fixed AoA (schedule off): " + round(fixed_aoa,1) + " deg".
-        if engaged {
-            set aerobrake_bank_label:text to "Bank (automatic): " + round(requested_bank,1) + " deg  slider sign sets side".
-        } else {
-            set aerobrake_bank_label:text to "Bank: " + round(requested_bank,1) + " deg  (-120 to +120)".
+        // Readouts refresh at 4 Hz; the control update above runs every tick.
+        if time:seconds >= next_readout {
+            set next_readout to time:seconds+0.25.
+            set aerobrake_phase_label:text to "Phase: " + aerobrake_phase.
+            set aerobrake_altitude_label:text to "Altitude / atmosphere: " + round(SHIP:altitude) + " / " + round(atmosphere_top) + " m".
+            if SHIP:orbit:eccentricity >= 1 {
+                set aerobrake_apsis_label:text to "Hyperbolic | Pe: " + round(SHIP:periapsis) + " m  e=" + round(SHIP:orbit:eccentricity,3).
+            } else {
+                set aerobrake_apsis_label:text to "Ap / Pe: " + round(SHIP:apoapsis) + " / " + round(SHIP:periapsis) + " m".
+            }
+            set aerobrake_aoa_label:text to "AoA target / actual: " + round(requested_aoa,1) + " / " + round(calc_aoa(),1) + " deg".
+            set fixed_aoa_label:text to "Fixed AoA (schedule off): " + round(fixed_aoa,1) + " deg".
+            if engaged {
+                set aerobrake_bank_label:text to "Bank (automatic): " + round(requested_bank,1) + " deg  slider sign sets side".
+            } else {
+                set aerobrake_bank_label:text to "Bank: " + round(requested_bank,1) + " deg  (-120 to +120)".
+            }
         }
 
         local pass_complete is false.
@@ -285,12 +291,18 @@ if not SHIP:BODY:atm:exists {
                 flight_log_event("aerobrake_atmosphere_entry","altitude=" + round(SHIP:altitude,1) +
                     "|bank=" + round(requested_bank,1) + "|mode=" + auto_mode + "|pass=" + (pass_count+1) +
                     "|pass_target=" + round(pass_target,1) + "|predicted_ap=" + round(guidance["predicted_ap"],1)).
+                local entry_pe_target is -1.
+                if auto_mode = "campaign" { set entry_pe_target to pass_pe. }
+                                flight_log_aerobrake_begin(auto_mode,pass_count+1,entry_pe_target,final_target,pass_target,
+                    flight_log_aerobrake_predicted_ap(guidance,prediction),flight_log_lex_number(prediction,"periapsis",-1),requested_bank,requested_aoa).
             }
             if entered_atmosphere and SHIP:altitude >= atmosphere_top and SHIP:verticalspeed > 0 {
                 set pass_complete to true.
                 flight_log_event("aerobrake_atmosphere_exit","apoapsis=" + round(aerobrake_closed_ap(),1) +
                     "|periapsis=" + round(SHIP:periapsis,1) + "|bank=" + round(requested_bank,1) +
                     "|eccentricity=" + round(SHIP:orbit:eccentricity,4)).
+                flight_log_aerobrake_exit(auto_mode,pass_count+1,final_target,pass_target,
+                    flight_log_lex_number(prediction,"apoapsis",-1),flight_log_lex_number(prediction,"periapsis",-1)).
             }
         }
 
@@ -363,6 +375,10 @@ if not SHIP:BODY:atm:exists {
                 set aerobrake_phase to "coast_to_atmosphere".
                 flight_log_event("aerobrake_next_pass","pass="+(pass_count+1)+"|pass_target="+round(pass_target,1)+
                     "|apoapsis="+round(aerobrake_closed_ap(),1)+"|periapsis="+round(SHIP:periapsis,1)).
+                flight_log_event("aerobrake_drop_guard","decision=next_pass|apoapsis="+
+                    round(aerobrake_closed_ap(),1)+"|requested_target_ap="+round(final_target,1)+
+                    "|max_drop="+round(max_drop,1)+"|pass_target_ap="+round(pass_target,1)+
+                    "|limited="+(pass_target>final_target)).
             }
         }
 
@@ -436,6 +452,18 @@ if not SHIP:BODY:atm:exists {
         }
         // Bank is in the samples (bank_target). Naming the substep after it
         // logged an event on every change, most of the event file in a pass.
+        if aerobrake_phase <> last_logged_aerobrake_phase {
+            flight_log_event("aerobrake_phase","from="+last_logged_aerobrake_phase+
+                "|to="+aerobrake_phase+"|mode="+auto_mode+"|passes="+pass_count+
+                "|altitude="+round(SHIP:altitude,1)+"|apoapsis="+round(aerobrake_closed_ap(),1)+
+                "|periapsis="+round(SHIP:periapsis,1)+"|eccentricity="+round(SHIP:orbit:eccentricity,5)).
+            set last_logged_aerobrake_phase to aerobrake_phase.
+        }
+        if entered_atmosphere {
+            flight_log_aerobrake_sample(auto_mode,aerobrake_phase,pass_count+1,pass_target,
+                flight_log_lex_number(prediction,"apoapsis",-1),flight_log_lex_number(prediction,"periapsis",-1),prediction["status"],
+                requested_bank,requested_aoa).
+        }
         flight_log_tick("aerobrake",aerobrake_phase,auto_mode).
         wait 0.
     }

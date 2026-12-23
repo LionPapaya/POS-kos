@@ -1,195 +1,143 @@
-set Terminal:width to 81.
-set Terminal:HEIGHT to 30.
-
-// Do not read the infinity-valued orbit suffixes on an open trajectory. kOS
-// can fail while pushing that sentinel onto the stack, before a value helper
-// gets a chance to inspect it.
-local hud_escape_orbit is ship:orbit:eccentricity >= 1.
-local hud_apoapsis is "ESCAPE".
-local hud_periapsis is "ESCAPE".
-local hud_eta_apoapsis is "ESCAPE".
-local hud_eta_periapsis is "ESCAPE".
-local hud_period is "ESCAPE".
-if not hud_escape_orbit {
-    set hud_apoapsis to round(ship:apoapsis).
-    set hud_periapsis to round(ship:periapsis).
-    set hud_eta_apoapsis to round(ship:obt:eta:apoapsis).
-    set hud_eta_periapsis to round(ship:obt:eta:periapsis).
-    set hud_period to round(ship:orbit:period).
+// Fixed-column POS terminal. Paint changed rows in place so shorter data
+// never leaves old glyphs. A periodic repaint recovers from external prints
+// or a cleared terminal, including after a quickload.
+// pos_hud_rows holds the painted text, pos_hud_raw the values it came from:
+// padding and trimming run only when a value changed. Fixed rows are written
+// by the repaint alone, orbit rows at most twice a second.
+if not (defined pos_hud_rows) {
+    global pos_hud_rows is lex().
+    global pos_hud_raw is lex().
+    global pos_hud_last_paint is -1.
+    global pos_hud_next_orbit is -1.
+    global pos_hud_last_run is -1.
+    global pos_hud_repaint is true.
 }
-// Kerbin's atmosphere is 70000 m, so this stays the old boundary there.
+local hud_now is time:seconds.
+set pos_hud_last_run to hud_now.
+set pos_hud_repaint to pos_hud_last_paint < 0 or hud_now < pos_hud_last_paint or
+    hud_now-pos_hud_last_paint >= 5 or terminal:width <> 81 or terminal:height <> 30.
+if pos_hud_repaint {
+    if terminal:width <> 81 { set terminal:width to 81. }
+    if terminal:height <> 30 { set terminal:height to 30. }
+    set pos_hud_last_paint to hud_now.
+    pos_hud_raw:clear().
+    set pos_hud_next_orbit to -1.
+    local hud_rule is "+------------------------------------------------------------------------------+".
+    for rule_row in list(0,7,15,22,29) { pos_hud_write(rule_row,hud_rule). }
+    for blank_row in list(1,4,6,9,14,17,21,24,27,28) { pos_hud_full(blank_row,""). }
+    pos_hud_full(2,"                          POSEIDON OPERATING SYSTEM").
+    pos_hud_full(3,"                               VERSION 1.5.7.2").
+    pos_hud_full(5,"VEHICLE "+ship:shipName).
+    pos_hud_full(8,"VEHICLE DATA").
+    pos_hud_full(16,"ORBIT DATA").
+    pos_hud_full(23,"LATEST MESSAGE").
+}
+
+local hud_phase is "--".
+if defined step { set hud_phase to step. }
+local hud_mass is "MASS ="+round(ship:mass)+" t".
+local hud_throttle is "THROTTLE =--".
+if defined throttle { set hud_throttle to "THROTTLE ="+round(throttle,2). }
 local hud_atm is 70000.
-if defined ship {
-    if ship:body:atm:exists { set hud_atm to ship:body:atm:height. }
+if ship:body:atm:exists { set hud_atm to ship:body:atm:height. }
+
+pos_hud_pair(11,"AIRSPEED ="+round(ship:airspeed)+" m/s","ALTITUDE ="+round(ship:altitude)+" m").
+if ship:altitude >= hud_atm {
+    pos_hud_pair(10,"BODY ="+ship:body:name,"DELTA-V ="+round(ship:deltav:current)+" m/s").
+    pos_hud_pair(12,"STATUS ="+ship:status,hud_mass).
+    pos_hud_pair(13,"STEP ="+hud_phase,"MAX THRUST ="+round(ship:maxThrust,1)+" kN").
+} else {
+    pos_hud_pair(10,"SURFACE SPEED ="+round(ship:groundspeed)+" m/s",
+        "VERTICAL SPEED ="+round(ship:verticalspeed)+" m/s").
+    if hud_phase = "TEAM" {
+        local hud_route_phase is "--".
+        local hud_target_vs is "--".
+        local hud_energy_margin is "--".
+        if defined terminal_route_debug {
+            if terminal_route_debug:haskey("phase") { set hud_route_phase to terminal_route_debug["phase"]. }
+            if terminal_route_debug:haskey("desired_vertical_speed") {
+                set hud_target_vs to round(terminal_route_debug["desired_vertical_speed"],1)+" m/s".
+            }
+            if terminal_route_debug:haskey("energy_margin") {
+                set hud_energy_margin to round(terminal_route_debug["energy_margin"],1)+" m".
+            }
+        }
+        pos_hud_pair(12,"ROUTE PHASE ="+hud_route_phase,"TARGET VS ="+hud_target_vs).
+        pos_hud_pair(13,"ENERGY MARGIN ="+hud_energy_margin,hud_throttle).
+    } else if hud_phase:startswith("reentry_") {
+        local hud_energy_error is "--".
+        local hud_bank is "--".
+        if defined d_e { set hud_energy_error to round(d_e*100,1)+"%". }
+        if defined dap and dap:haskey("aoa") and dap["aoa"]:haskey("target_bank") {
+            set hud_bank to round(dap["aoa"]["target_bank"],1)+" deg".
+        }
+        pos_hud_pair(12,"ENERGY ERROR ="+hud_energy_error,hud_mass).
+        pos_hud_pair(13,"TARGET BANK ="+hud_bank,hud_throttle).
+    } else {
+        pos_hud_pair(12,"STATUS ="+ship:status,hud_mass).
+        pos_hud_pair(13,"STEP ="+hud_phase,hud_throttle).
+    }
 }
 
-if not (defined old_latest_status){
-    set old_latest_status to "".
-    set old_step to "".
+if hud_now >= pos_hud_next_orbit {
+    set pos_hud_next_orbit to hud_now+0.5.
+    // kOS cannot push infinity onto the stack. Guard the suffix reads themselves.
+    local hud_apoapsis is "ESCAPE".
+    local hud_periapsis is "ESCAPE".
+    local hud_eta_apoapsis is "ESCAPE".
+    local hud_eta_periapsis is "ESCAPE".
+    local hud_period is "ESCAPE".
+    local hud_orbit is ship:orbit.
+    if hud_orbit:eccentricity < 1 {
+        set hud_apoapsis to round(ship:apoapsis)+" m".
+        set hud_periapsis to round(ship:periapsis)+" m".
+        set hud_eta_apoapsis to round(ship:obt:eta:apoapsis)+" s".
+        set hud_eta_periapsis to round(ship:obt:eta:periapsis)+" s".
+        set hud_period to round(hud_orbit:period)+" s".
+    }
+    pos_hud_pair(18,"APOAPSIS ="+hud_apoapsis,"PERIAPSIS ="+hud_periapsis).
+    pos_hud_pair(19,"ETA APOAPSIS ="+hud_eta_apoapsis,"ETA PERIAPSIS ="+hud_eta_periapsis).
+    pos_hud_pair(20,"INCLINATION ="+round(hud_orbit:inclination)+" deg","PERIOD ="+hud_period).
 }
-if not(defined Step){
-    set step to "  ".
+local hud_status is "--".
+if defined lastest_status { set hud_status to lastest_status. }
+if pos_hud_repaint or pos_hud_raw["message"] <> hud_status {
+    set pos_hud_raw["message"] to hud_status.
+    local hud_message is pos_hud_single_line(hud_status).
+    pos_hud_full(25,hud_message).
+    local hud_continued is "".
+    if hud_message:length > 76 { set hud_continued to hud_message:substring(76,hud_message:length-76). }
+    pos_hud_full(26,hud_continued).
 }
-if not(Lastest_status = old_latest_status){
-    clearScreen.
-}
-if not(step = old_step){
-    clearScreen.
-}
-Print("|==============================================================================|") at(0,0).
-Print("|                                                                              |") at(0,1).
-Print("|                           POSEIDON OPERATING SYSTEM                          |") at(0,2).
-Print("|                                VERSION 1.5.7.2                               |") at(0,3).
-Print("|                                                                              |") at(0,4).
-if defined ship{
-    Print("|                        VEHICLE : "+ship:shipName+"  ")at(0,5).
-}else{
-    Print("|                        VEHICLE :                         ")at(0,5).
-}
-Print ("|") at(79,5).
-Print("|                                                                              |") at(0,6).
-if defined ship and defined step and ship:altitude < hud_atm and not (step = "reentry_low" or step ="reentry_mid" or step = "reentry_high" or step ="reentry_int") and not ( step = "TEAM"){
-    Print("|==============================================================================|") at(0,7).
-    Print("|                                 VEHICLE DATA                                 |") at(0,8).
-    Print("|                                                                              |") at(0,9).
-    if defined ship{
-        Print("| SURFACE SPEED ="+ round(ship:groundspeed)+ "   ") at(0,10).
-    }else{
-        Print("| SURFACE SPEED =" ) at(0,10).
-    }
-    Print ("|") at(40,10).
-    if defined ship{
-        print ("VERTICAL SPEED ="+round(ship:verticalSpeed)+"   ") at(42,10).
-    }else{
-        print ("VERTICAL SPEED =") at(42,10).
-    }
-    Print ("|") at(79,10). 
-    if defined ship{
-        Print("| AIR SPEED ="+ round(ship:airspeed)+ "   ") at(0,11).
-    }else{
-        Print("| AIR SPEED =") at(0,11).
-    }
-    Print ("|") at(40,11).
-    if defined ship{
-        print ("ALTITUDE ="+round(ship:altitude)+"    ") at(42,11).
-    }else{
-        print ("ALTITUDE =") at(42,11).
-    }
-    Print ("|") at(79,11). 
-    if defined ship{
-        Print("| STATUS ="+ ship:status+ "  ") at(0,12).
-    }else{
-        Print("| STATUS =") at(0,12).
-    }
-    Print ("|") at(40,12).
-    if defined ship{
-        print ("MASS ="+round(ship:mass)+"   ") at(42,12).
-    }else{
-        print ("MASS =") at(42,12).
-    }
-    Print ("|") at(79,12). 
-    if defined step{
-        Print("| STEP ="+ step+ "  ") at(0,13).
-    }else{
-        Print("| STEP =") at(0,13).
-    }
-    Print ("|") at(40,13).
-    if defined throttle{
-        print ("Throttle ="+round(throttle,2)+"   ") at(42,13).
-    }else{
-        print ("Throttle =") at(42,13).
-    }
-    Print ("|") at(79,13). 
-    Print("|                                                                              |") at(0,14).
-}
-if defined ship and defined step and ship:altitude < hud_atm and (step = "reentry_low" or step ="reentry_mid" or step = "reentry_high" or step ="reentry_int"){
-    Print("|==============================================================================|") at(0,7).
-    Print("|                                 VEHICLE DATA                                 |") at(0,8).
-    Print("|                                                                              |") at(0,9).
-    if defined ship{
-        Print("| SURFACE SPEED ="+ round(ship:groundspeed)+ "   ") at(0,10).
-    }else{ Print("| SURFACE SPEED =") at(0,10). }
-    Print ("|") at(40,10).
-    if defined ship{ print ("VERTICAL SPEED ="+round(ship:verticalSpeed)+"   ") at(42,10). }else{ print ("VERTICAL SPEED =") at(42,10). }
-    Print ("|") at(79,10). 
-    if defined ship{ Print("| AIR SPEED ="+ round(ship:airspeed)+ "   ") at(0,11). }else{ Print("| AIR SPEED =") at(0,11). }
-    Print ("|") at(40,11).
-    if defined ship{ print ("ALTITUDE ="+round(ship:altitude)+"    ") at(42,11). }else{ print ("ALTITUDE =") at(42,11). }
-    Print ("|") at(79,11). 
-    Print("|") at(0,12).
-    if defined d_e {Print ("ENERGY ERROR ="+round(d_e * 100,1)+ "%   ") at(3,12).}
-    Print ("|") at(40,12).
-    if defined ship{ print ("MASS ="+round(ship:mass)+"   ") at(42,12). }else{ print ("MASS =") at(42,12). }
-    Print ("|") at(79,12). 
-    Print("|") at(0,13).
-    if dap:haskey("aoa") and dap["aoa"]:haskey("target_bank") {Print ("TARGET BANK ="+round(dap["aoa"]["target_bank"],1)+ " deg   ") at(3,13).}
-    Print ("|") at(40,13).
-    if defined throttle{ print ("Throttle ="+round(throttle,2)+"   ") at(42,13). }else{ print ("Throttle =") at(42,13). }
-    Print ("|") at(79,13). 
-    Print("|                                                                              |") at(0,14).
-}  
-if defined ship and defined step and ship:altitude < hud_atm and step = "TEAM"{
-    Print("|==============================================================================|") at(0,7).
-    Print("|                                 VEHICLE DATA                                 |") at(0,8).
-    Print("|                                                                              |") at(0,9).
-    if defined ship{ Print("| SURFACE SPEED ="+ round(ship:groundspeed)+ "  ") at(0,10). }else{ Print("| SURFACE SPEED =") at(0,10). }
-    Print ("|") at(40,10).
-    if defined ship{ print ("VERTICAL SPEED ="+round(ship:verticalSpeed)+"   ") at(42,10). }else{ print ("VERTICAL SPEED =") at(42,10). }
-    Print ("|") at(79,10). 
-    if defined ship{ Print("| AIR SPEED ="+ round(ship:airspeed)+ "   ") at(0,11). }else{ Print("| AIR SPEED =") at(0,11). }
-    Print ("|") at(40,11).
-    if defined ship{ print ("ALTITUDE ="+round(ship:altitude)+"    ") at(42,11). }else{ print ("ALTITUDE =") at(42,11). }
-    Print ("|") at(79,11). 
-    Print("|") at(0,12).
-    if defined terminal_route_debug and terminal_route_debug:haskey("phase"){ Print("ROUTE PHASE =" +terminal_route_debug["phase"]+ "  ")at(3,12). }else{ Print("ROUTE PHASE =") at(3,12). }
-    Print ("|") at(40,12).
-    if defined terminal_route_debug and terminal_route_debug:haskey("desired_vertical_speed") {Print ("TARGET VS ="+round(terminal_route_debug["desired_vertical_speed"],1)+ " m/s   ") at(42,12).}else{ Print ("TARGET VS =") at(42,12).}
-    Print ("|") at(79,12).
-    Print("|") at(0,13).
-    if defined terminal_route_debug and terminal_route_debug:haskey("energy_margin") {Print ("ENERGY MARGIN ="+round(terminal_route_debug["energy_margin"],1)+ " m   ") at(3,13).}else{ Print("ENERGY MARGIN =") at(3,13).}
-    Print ("|") at(40,13).
-    if defined throttle{ print ("Throttle ="+round(throttle,2)+"   ") at(42,13). }else{ print ("Throttle =") at(42,13). }
-    Print ("|") at(79,13). 
-    Print("|                                                                              |") at(0,14).
-}  
-if defined ship and ship:altitude > hud_atm{
-    Print("|==============================================================================|") at(0,7).
-    Print("|                                 VEHICLE DATA                                 |") at(0,8).
-    Print("|                                                                              |") at(0,9).
-    if defined ship{ Print("| BODY ="+ ship:body:name+ "   ") at(0,10). }else{ Print("| BODY =") at(0,10). }
-    Print ("|") at(40,10).
-    if defined ship{ print ("DELTA-V ="+round(ship:Deltav:current)+"   ") at(42,10). }else{ print ("DELTA-V =") at(42,10). }
-    Print ("|") at(79,10). 
-    if defined ship{ Print("| AIR SPEED ="+ round(ship:airspeed)+ "   ") at(0,11). }else{ Print("| AIR SPEED =") at(0,11). }
-    Print ("|") at(40,11).
-    if defined ship{ print ("ALTITUDE ="+round(ship:altitude)+"   ") at(42,11). }else{ print ("ALTITUDE =") at(42,11). }
-    Print ("|") at(79,11). 
-    if defined ship{ Print("| STATUS ="+ ship:status+ "   ") at(0,12). }else{ Print("| STATUS =") at(0,12). }
-    Print ("|") at(40,12).
-    if defined ship{ print ("MASS ="+round(ship:mass)+"  ") at(42,12). }else{ print ("MASS =") at(42,12). }
-    Print ("|") at(79,12). 
-    if defined step{ Print("| STEP ="+ step+ "   ") at(0,13). }else{ Print("| STEP =") at(0,13). }
-    Print ("|") at(40,13).
-    if defined ship{ print ("MAX THRUST ="+round(ship:maxThrust,1)+" kN   ") at(42,13). }else{ print ("MAX THRUST =") at(42,13). }
-    Print ("|") at(79,13). 
-    Print("|                                                                              |") at(0,14).
-}  
-Print("|==============================================================================|") at(0,15).
-Print("|                                   ORBIT DATA                                 |") at(0,16).
-Print("|                                                                              |") at(0,17).
-Print("| APOAPSIS ="+ hud_apoapsis+ "      ") at(0,18). Print ("|") at(40,18). print ("PERIAPSIS ="+hud_periapsis+"      ") at(42,18). Print ("|") at(79,18).
-Print("| ETA APOAPSIS ="+ hud_eta_apoapsis+ "      ") at(0,19). Print ("|") at(40,19). print ("ETA PERIAPSIS ="+hud_eta_periapsis+"      ") at(42,19). Print ("|") at(79,19).
-Print("| INCLINATION ="+ round(ship:orbit:inclination)+ "   ") at(0,20). Print ("|") at(40,20). print ("Period ="+hud_period+"      ") at(42,20). Print ("|") at(79,20).
-Print("|                                                                              |") at(0,21).
-Print("|==============================================================================|") at(0,22).
-Print("|                                   Message BOX                                |") at(0,23).
-Print("|                                                                              |") at(0,24).
-Print("|                                                                              |") at(0,25).
-if defined Lastest_status {Print("|  "+lastest_status+"                                             ") at(0,26). Print ("|") at(79,26). }
-Print("|                                                                              |") at(0,27).
-Print("|                                                                              |") at(0,28).
-Print("|==============================================================================|") at(0,29).
 
-if defined Lastest_status{ set old_latest_status to Lastest_status. }
-if defined step{ set old_step to step. }
+function pos_hud_single_line {
+    parameter row_text.
+    return row_text:replace(char(10)," "):replace(char(13)," "):replace(char(9)," ").
+}
 
+function pos_hud_cell {
+    parameter row_text, cell_width.
+    local cleaned is pos_hud_single_line(row_text).
+    if cleaned:length > cell_width { return cleaned:substring(0,cell_width). }
+    return cleaned:padright(cell_width).
+}
+
+function pos_hud_write {
+    parameter row_index, row_text.
+    // A repaint clears the raw values, so every row it reaches is reprinted.
+    if not pos_hud_repaint and pos_hud_rows[row_index] = row_text { return. }
+    print row_text at(0,row_index).
+    set pos_hud_rows[row_index] to row_text.
+}
+
+function pos_hud_full {
+    parameter row_index, row_text.
+    pos_hud_write(row_index,"| "+pos_hud_cell(row_text,76)+" |").
+}
+
+function pos_hud_pair {
+    parameter row_index, left_text, right_text.
+    if not pos_hud_repaint and pos_hud_raw[row_index] = left_text+right_text { return. }
+    set pos_hud_raw[row_index] to left_text+right_text.
+    pos_hud_write(row_index,"| "+pos_hud_cell(left_text,38)+"| "+pos_hud_cell(right_text,37)+"|").
+}

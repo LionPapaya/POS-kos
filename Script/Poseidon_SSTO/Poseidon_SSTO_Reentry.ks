@@ -175,6 +175,10 @@ set landing_flare_started to false.
 global landing_preflare_active is false.
 global landing_preflare_escape_since is -1.
 global landing_ground_contact_seen is false.
+global landing_wheel_heading is 0.
+global landing_wheel_steering is false.
+global landing_roll_settling is false.
+global landing_contact_time is -1.
 global landing_committed_once is false.
 global landing_preflare_brakes is false.
 global entry_reference_time is -1.
@@ -222,6 +226,13 @@ if reentry_tr_target_pending {
 }
 reentry_start_control_heartbeat().
 set console_mode to "DATA".
+// Position along the planned entry, kept between passes. Only the HUD and the
+// flight log read it, so it is refreshed twice a second and for each sample.
+local entry_reference_next_update is -1.
+local entry_reference_segment is lex().
+local entry_reference_step is lex().
+local entry_reference_energy is 0.
+local entry_live_energy is 0.
 until running = false{
     // An RTLS/ATR can lose additional engines after its recovery handoff.
     if defined abort_state and abort_state["active"] {
@@ -255,6 +266,7 @@ until running = false{
                 "|vertical_speed="+round(ship:verticalspeed,2)+"|airspeed="+round(ship:airspeed,1)).
         }
         set step to "landing".
+        if defined terminal_airbrake_actuator { glide_airbrake_restore_full(terminal_airbrake_actuator). }
         set landing_ground_contact_seen to true.
         set landing_preflare_active to false.
         set terminal_route_debug["landing_preflare_active"] to false.
@@ -263,8 +275,7 @@ until running = false{
         brakes on.
     }
     update_readouts().
-    if entry_attitude_initialized and (step = "reentry_low" or step = "reentry_mid" or
-        step = "reentry_high" or step = "reentry_int") {
+    if entry_attitude_initialized and step:startswith("reentry_") {
         reentry_live_control_update().
     } else if step <> "end" { dap:update(). }
     if reentry_tr_target_pending and ADDONS:TR:available and ADDONS:TR:hasimpact {
@@ -273,39 +284,6 @@ until running = false{
         flight_log_event("trajectories_target_armed","runway="+Location+"_"+runway_nr+
             "|altitude="+round(ship:altitude,1)).
     }
-    // The TEAM interface is created only after the entry target is planned.
-    // Keep the display input harmless during earlier deorbit/setup ticks.
-    local entry_display_range_remaining is 0.
-    if defined Team_interface {
-        if Team_interface:haskey("target_latlng") {
-            set entry_display_range_remaining to calcdistance_m(
-                ship:geoposition, Team_interface["target_latlng"]
-            ).
-        }
-    }
-    local e_gui_inputs is lex(
-        "mode", console_mode,
-        "alt", ship:altitude,
-        "spd", ship:airspeed,
-        "guid_spd", 0,
-        "guid_alt", 0,
-        "guid_pos", 0,
-        "guid_pos_valid", false,
-        "prediction_path", entry_display_prediction_path["points"],
-        "prediction_path_valid", entry_display_prediction_path["valid"] and
-            not basice_reentry_guidance,
-        "range_remaining", entry_display_range_remaining,
-        "pitch", pitch_for(),
-        "yaw", compass_for(),
-        "roll", roll_for(),
-        "mach", ADDONS:FAR:mach,
-        "aoa", calc_aoa(),
-        "l/d", 0
-    ).
-    if not(ADDONS:FAR:AEROFORCE = V(0,0,0)) and ship:altitude < body:atm:height + 10{
-        local c_a_id is cur_aeroforce_ld().
-        set e_gui_inputs["l/d"] to c_a_id["lift"]/c_a_id["drag"].
-    }
 
     //if not (step = "Deorbit") and ship:altitude <70000{
     //    logTelemetry().
@@ -313,23 +291,16 @@ until running = false{
     if step = "Deorbit" {
         reentry_deorbit_update().
     }
-    if step = "reentry_low" or step ="reentry_mid" or step = "reentry_high" or step ="reentry_int"{
+    if step:startswith("reentry_") {
         // Kerbin returns the historical literals. Other atmospheres straddle
         // the local atmosphere height so the solver actually runs.
-        local gate_high is 75000.
-        local gate_status is 74000.
-        local gate_low is 65000.
-        local gate_display is 70000.
-        local gate_ref is AVES["simulation"]["entry_ref_alt"].
-        local gate_rcs is 55000.
-        if defined body_environment_loaded {
-            set gate_high to body_entry_gate("solver_high").
-            set gate_status to body_entry_gate("solver_status").
-            set gate_low to body_entry_gate("solver_low").
-            set gate_display to body_entry_gate("display").
-            set gate_ref to body_entry_gate("entry_ref").
-            set gate_rcs to body_entry_gate("rcs_aoa").
-        }
+        local entry_gates is body_entry_gates().
+        local gate_high is entry_gates["solver_high"].
+        local gate_status is entry_gates["solver_status"].
+        local gate_low is entry_gates["solver_low"].
+        local gate_display is entry_gates["display"].
+        local gate_ref is entry_gates["entry_ref"].
+        local gate_rcs is entry_gates["rcs_aoa"].
        
         if not entry_attitude_initialized and ship:altitude <= gate_high {
             reset_sys().
@@ -354,9 +325,8 @@ until running = false{
             clearVecDraws().
         }
         if ship:altitude < gate_high and ship:altitude > gate_low{
-            
-            update_readouts().
             if not(defined entry_traj){
+                update_readouts(true).
                
                 // Prepare the TEAM interface and attempt to compute an entry trajectory.
                 // - `define_TEAM_interface` builds the target box (altitude band, lat/lng center, tolerances).
@@ -379,7 +349,7 @@ until running = false{
                     // - Determine which side (left/right) the initial entry turn should use by comparing
                     //   the heading-to-target and prograde directions.
                     set Lastest_status to "Guidance Converged in "+entry_traj["iterations"]+" iterations".
-                    update_readouts().
+                    update_readouts(true).
                     set Lastest_status to "bank is "+entry_traj["bank"].
                     set basice_reentry_guidance to false.
                     set val_tgt to true.
@@ -397,9 +367,9 @@ until running = false{
 
                 }else{
                     set Lastest_status to "Guidance algorithm failed to converge.".
-                    update_readouts().
+                    update_readouts(true).
                     set Lastest_status to "Switching to basic reentry guidance protocol".
-                    update_readouts().
+                    update_readouts(true).
                     set basice_reentry_guidance to true.
                     set entry_display_prediction_path to entry_display_empty_path("basic_guidance").
                     set entry_rejected_runways[Location+"_"+runway_nr] to true.
@@ -413,23 +383,20 @@ until running = false{
         }
         // The five energy phases use backgrounds selected once from the
         // initial usable prediction. No chart search/rescaling on this path.
-        if step = "reentry_low" or step = "reentry_mid" or
-           step = "reentry_high" or step = "reentry_int" {
-            if ship:altitude < gate_display {
-                local entry_display_energy_height is entry_nominal_energy_height(
-                    ship:altitude, ship:airspeed
-                ).
-                if entry_display_energy_height >= 260000 {
-                    set console_mode to "TRAJ 1 V/SIT".
-                } else if entry_display_energy_height >= 210000 {
-                    set console_mode to "TRAJ 2 V/SIT".
-                } else if entry_display_energy_height >= 170000 {
-                    set console_mode to "TRAJ 3 V/SIT".
-                } else if entry_display_energy_height >= 140000 {
-                    set console_mode to "TRAJ 4 V/SIT".
-                } else {
-                    set console_mode to "TRAJ 5 V/SIT".
-                }
+        if ship:altitude < gate_display {
+            local entry_display_energy_height is entry_nominal_energy_height(
+                ship:altitude, ship:airspeed
+            ).
+            if entry_display_energy_height >= 260000 {
+                set console_mode to "TRAJ 1 V/SIT".
+            } else if entry_display_energy_height >= 210000 {
+                set console_mode to "TRAJ 2 V/SIT".
+            } else if entry_display_energy_height >= 170000 {
+                set console_mode to "TRAJ 3 V/SIT".
+            } else if entry_display_energy_height >= 140000 {
+                set console_mode to "TRAJ 4 V/SIT".
+            } else {
+                set console_mode to "TRAJ 5 V/SIT".
             }
         }
         if reentry_in_duna_interface_descent() and not entry_duna_interface_active {
@@ -452,47 +419,41 @@ until running = false{
             if entry_duna_interface_active or basice_reentry_guidance or not(defined entry_traj) {
                 reentry_recovery_update().
             }else{
-                local reference_segment is find_entry_reference_segment(entry_traj["converged_sim"]["controll_inputs"],ship:geoposition,entry_reference_time).
-                if not reference_segment["valid"] {
-                    set entry_reference_time to -1.
-                    set reference_segment to find_entry_reference_segment(entry_traj["converged_sim"]["controll_inputs"],ship:geoposition).
+                if time:seconds >= entry_reference_next_update or flight_log_sample_due() {
+                    set entry_reference_next_update to time:seconds+0.5.
+                    local planned_states is entry_traj["converged_sim"]["controll_inputs"].
+                    set entry_reference_segment to find_entry_reference_segment(planned_states,ship:geoposition,entry_reference_time).
+                    if not entry_reference_segment["valid"] {
+                        set entry_reference_time to -1.
+                        set entry_reference_segment to find_entry_reference_segment(planned_states,ship:geoposition).
+                    }
+                    local reference_fraction is entry_reference_segment["fraction"].
+                    set entry_reference_time to entry_reference_segment["start_time"].
+                    local s_step1 is planned_states[entry_reference_time]["simstate"].
+                    local s_step2 is planned_states[entry_reference_segment["end_time"]]["simstate"].
+                    local latlong1 is s_step1["latlong"].
+                    local latlong2 is s_step2["latlong"].
+
+                    // Blend continuously along the selected adjacent path segment.
+                    set entry_reference_step to lex(
+                        "surfvel", s_step1["surfvel"]+(s_step2["surfvel"]-s_step1["surfvel"])*reference_fraction,
+                        "altitude", s_step1["altitude"]+(s_step2["altitude"]-s_step1["altitude"])*reference_fraction,
+                        "latlong", latlng(latlong1:lat+(latlong2:lat-latlong1:lat)*reference_fraction,
+                            latlong1:lng+(latlong2:lng-latlong1:lng)*reference_fraction)
+                    ).
+
+                    // Interpolate the two nearest reference energies directly.
+                    // Energy is quadratic in speed, so calculating it from the
+                    // blended state creates a non-linear target and visible d_e
+                    // changes as the selected trajectory samples advance.
+                    local e_ref1 is calculate_spacecraft_energy(s_step1["altitude"], s_step1["surfvel"]:mag).
+                    local e_ref2 is calculate_spacecraft_energy(s_step2["altitude"], s_step2["surfvel"]:mag).
+                    set entry_reference_energy to e_ref1+(e_ref2-e_ref1)*reference_fraction.
+                    set entry_live_energy to calculate_spacecraft_energy(ship:altitude,ship:airspeed).
+
+                    //set d_e to the % difference between the current energy and the reference energy.
+                    Global d_e to (entry_reference_energy - entry_live_energy) / entry_reference_energy.
                 }
-                local t_ is reference_segment["start_time"].
-                local t2_ is reference_segment["end_time"].
-                local reference_fraction is reference_segment["fraction"].
-                set entry_reference_time to t_.
-                local s_step1 is entry_traj["converged_sim"]["controll_inputs"][t_]["simstate"].
-                local s_step2 is entry_traj["converged_sim"]["controll_inputs"][t2_]["simstate"].
-
-                // Blend continuously along the selected adjacent path segment.
-                local avg_lat is s_step1["latlong"]:lat+(s_step2["latlong"]:lat-s_step1["latlong"]:lat)*reference_fraction.
-                local avg_lng is s_step1["latlong"]:lng+(s_step2["latlong"]:lng-s_step1["latlong"]:lng)*reference_fraction.
-                
-                local s_step is lex(
-                    "simtime", s_step1["simtime"]+(s_step2["simtime"]-s_step1["simtime"])*reference_fraction,
-                    "position", s_step1["position"]+(s_step2["position"]-s_step1["position"])*reference_fraction,
-                    "velocity", s_step1["velocity"]+(s_step2["velocity"]-s_step1["velocity"])*reference_fraction,
-                    "surfvel", s_step1["surfvel"]+(s_step2["surfvel"]-s_step1["surfvel"])*reference_fraction,
-                    "altitude", s_step1["altitude"]+(s_step2["altitude"]-s_step1["altitude"])*reference_fraction,
-                    "latlong", latlng(avg_lat, avg_lng)
-                ).
-
-                // Interpolate the two nearest reference energies directly.
-                // Energy is quadratic in speed, so calculating it from the
-                // blended state creates a non-linear target and visible d_e
-                // changes as the selected trajectory samples advance.
-                local e_ref1 is calculate_spacecraft_energy(s_step1["altitude"], s_step1["surfvel"]:mag).
-                local e_ref2 is calculate_spacecraft_energy(s_step2["altitude"], s_step2["surfvel"]:mag).
-                local e_ref is e_ref1+(e_ref2-e_ref1)*reference_fraction.
-                local e_dot is calculate_spacecraft_energy(ship:altitude,ship:airspeed).
-                set e_gui_inputs["guid_alt"] to s_step["altitude"].
-                set e_gui_inputs["guid_spd"] to s_step["surfvel"]:mag.
-                set e_gui_inputs["guid_pos"] to s_step["latlong"].
-                set e_gui_inputs["guid_pos_valid"] to true.
-
-                //set d_e to the % difference between the current energy and the reference energy.
-                
-                Global d_e to (e_ref - e_dot) / e_ref.
 
                 set dap["aoa"]["target_aoa"]  to AVES["EGAOA"](ship:altitude).
                 //local d_dot is 0.
@@ -627,13 +588,20 @@ until running = false{
                     ).
                 }
                 local bank_out is entry_predictive_bank.
-                local d_t_a is time_to_alt(ship:altitude,ship:verticalspeed,Team_interface["target_altitude"]).
+
                 if entry_turnside = "right"{
                     set dap["aoa"]["target_bank"] to -bank_out.
                 }else{
                     set dap["aoa"]["target_bank"] to bank_out.
                 }
-                flight_log_capture_entry_guidance(s_step,e_ref,e_dot,d_e,heading_error,dap["aoa"]["target_bank"],d_t_a,entry_turnside,e_gui_inputs["l/d"],t_,t2_,reference_fraction,reference_segment["cross_track"]).
+                if flight_log_sample_due() {
+                    flight_log_capture_entry_guidance(entry_reference_step,entry_reference_energy,entry_live_energy,d_e,
+                        heading_error,dap["aoa"]["target_bank"],
+                        time_to_alt(ship:altitude,ship:verticalspeed,Team_interface["target_altitude"]),
+                        entry_turnside,cur_lift_to_drag(),
+                        entry_reference_segment["start_time"],entry_reference_segment["end_time"],
+                        entry_reference_segment["fraction"],entry_reference_segment["cross_track"]).
+                }
 
                 //log ("target_aoa"+dap["aoa"]["target_bank"]) to log.txt.
                 //log(s_step["altitude"]+","+s_step["latlong"]:lat+","+s_step["latlong"]:lng) to log_sim.txt.
@@ -730,6 +698,11 @@ until running = false{
             set terminal_route to terminal_route_init().
             clearVecDraws().
         }
+        // Variable airbrake deploy angle, probed once for a settable field.
+        if terminal_route:haskey("glide_active") and terminal_route["glide_active"] and
+           not(defined terminal_airbrake_actuator) {
+            global terminal_airbrake_actuator is glide_airbrake_actuator_init().
+        }
         if terminal_route_runway_change_request <> "" {
             local requested_runway is terminal_route_runway_change_request.
             set terminal_route_runway_change_request to "".
@@ -803,8 +776,8 @@ until running = false{
             set terminal_route_debug["handoff_raw_target_aoa"] to raw_team_aoa.
             set terminal_route_debug["handoff_raw_target_bank"] to raw_team_bank.
         }
-        update_team_dap_gui().
-        update_terminal_route_gui().
+        //update_team_dap_gui().
+        //update_terminal_route_gui().
         local team_rcs_altitude is 22000.
         if defined body_environment_loaded { set team_rcs_altitude to body_entry_gate("team_rcs"). }
         if ship:altitude > team_rcs_altitude{
@@ -816,6 +789,10 @@ until running = false{
             gear off.
         }
         if terminal_route["airbrake"]{
+            // Set the partial deploy angle before the airbrakes open.
+            if defined terminal_airbrake_actuator {
+                glide_airbrake_set_angle(terminal_airbrake_actuator,terminal_route["airbrake_angle"]).
+            }
             brakes on.
         }else{
             brakes off.
@@ -858,6 +835,8 @@ until running = false{
                     "|ground_brakes=confirmed_contact|speed_support=until_contact").
                 set terminal_route_debug["preflare_pullup_active"] to false.
                 set terminal_route_debug["preflare_pullup_fraction"] to 0.
+                // Landing and rollout braking use the full stock deploy.
+                if defined terminal_airbrake_actuator { glide_airbrake_restore_full(terminal_airbrake_actuator). }
                 set step to "landing".
                 set dap["str_mode"] to "aerostr".
             }else{
@@ -902,7 +881,7 @@ until running = false{
             set terminal_route_debug["landing_preflare_active"] to false.
             set terminal_route_debug["landing_pullup_active"] to false.
         }
-        update_team_dap_gui().
+        //update_team_dap_gui().
         // The final flare deliberately remains a descent.  Interpolating the
         // desired sink rate by height produces a smooth flare without holding
         // the craft level over the runway.
@@ -1014,10 +993,13 @@ until running = false{
         local flare_pitch is terminal_landing_pitch_command(desired_vs,ship:verticalspeed,landing_config,
             terminal_route["landing_flare_trim"]).
         if not landing_ground_contact_seen {
+            local landing_minimum_pitch is landing_config["minimum_turn_pitch"].
+            if landing_preflare_active { set landing_minimum_pitch to landing_config["preflare_minimum_pitch"]. }
             local pitch_control is terminal_landing_pitch_control(desired_vs,ship:verticalspeed,
                 ship:velocity:surface:mag,terminal_route["landing_flare_trim"],
                 terminal_route["landing_pitch_vs"],terminal_route["landing_pitch_command"],
-                terminal_route["landing_pitch_acceleration"],time:seconds-terminal_route["landing_pitch_time"],landing_config).
+                terminal_route["landing_pitch_acceleration"],time:seconds-terminal_route["landing_pitch_time"],landing_config,
+                landing_minimum_pitch).
             set flare_pitch to pitch_control["command"].
             set terminal_route["landing_pitch_time"] to time:seconds.
             set terminal_route["landing_pitch_vs"] to ship:verticalspeed.
@@ -1025,6 +1007,7 @@ until running = false{
             set terminal_route["landing_pitch_acceleration"] to pitch_control["acceleration"].
         }
         if landing_ground_contact_seen {
+            if landing_contact_time < 0 { set landing_contact_time to time:seconds. }
             if terminal_route["landing_rollout_time"] < 0 {
                 set terminal_route["landing_rollout_pitch"] to max(landing_config["rollout_pitch"],
                     min(landing_config["maximum_turn_pitch"],pitch_for())).
@@ -1049,26 +1032,27 @@ until running = false{
         set dap["aerostr"]["distance_pitch"] to 0.
         // Follow the centreline rather than a runway-end point that moves
         // behind the aircraft. Bounded bank corrects drift during the flare.
-        // On the ground the shorter lookahead keeps that correction from
-        // becoming a runway-heading lock.
-        local centreline_lookahead is landing_config["centreline_lookahead"].
-        if landing_ground_contact_seen {
-            set centreline_lookahead to landing_config["rollout_centreline_lookahead"].
-        }
-        local centreline_heading is runway_heading+max(-landing_config["centreline_heading_limit"],
-            min(landing_config["centreline_heading_limit"],
-                arctan(terminal_route_debug["cross_track"]/centreline_lookahead))).
-        local centreline_bank is terminal_route_bank_command(centreline_heading,AVES["TerminalRoute"]).
-        set dap["aerostr"]["turn_roll"] to max(-landing_config["centreline_bank_limit"],
-            min(landing_config["centreline_bank_limit"],centreline_bank)).
+        local centreline_course is terminal_centreline_course(runway_heading,runway_start,ship:geoposition,
+            AVES["TerminalRoute"]).
+        local centreline_track_error is normalized_heading_error(compass_for_prograde(),centreline_course).
+        local centreline_command is terminal_landing_centreline_command(terminal_route_debug["cross_track"],
+            centreline_track_error,alt_ovr_runway,ship:groundspeed,landing_ground_contact_seen,landing_config).
+        local centreline_heading is centreline_course+centreline_command["heading_offset"].
+        set dap["aerostr"]["turn_roll"] to centreline_command["bank"].
         set dap["aerostr"]["turn_heading"] to centreline_heading.
-        // Keep the intercept heading on the ground. Locking the runway heading
-        // holds whatever cross-track the touchdown had (flight 500, 11.9 m).
-        // Wings stay level so the correction is yaw, not bank.
-        if landing_ground_contact_seen {
-            set dap["aerostr"]["turn_roll"] to 0.
+        // Rudder authority fades with speed: with nothing driving the nose
+        // wheel the rollout drifted up to 10 m off centre (flights 357, 382).
+        set landing_wheel_heading to centreline_heading.
+        local wheel_steering_wanted is landing_ground_contact_seen and dap["dap_mode"] = "auto".
+        if wheel_steering_wanted <> landing_wheel_steering {
+            set landing_wheel_steering to wheel_steering_wanted.
+            if wheel_steering_wanted { lock wheelsteering to landing_wheel_heading. }
+            else { unlock wheelsteering. }
+            flight_log_event("landing_wheel_steering","active="+wheel_steering_wanted+
+                "|airspeed="+round(ship:airspeed,1)+
+                "|cross_track="+round(terminal_route_debug["cross_track"],2)+
+                "|heading="+round(centreline_heading,2)).
         }
-
         local landing_speed_scale is terminal_mass_speed_scale(ship:mass,AVES["TerminalRoute"]).
         local speed_assist is terminal_landing_speed_command(ship:airspeed,
             terminal_route["landing_speed_previous"],time:seconds-terminal_route["landing_speed_time"],
@@ -1093,6 +1077,19 @@ until running = false{
                 ship:airspeed,landing_speed_scale,AVES["TerminalRoute"]).
             if not landing_brake_command { set landing_preflare_brakes to false. }
         }
+        local roll_settling is false.
+        if landing_ground_contact_seen {
+            set roll_settling to terminal_rollout_roll_settling(landing_roll_settling,roll_for(),
+                time:seconds-landing_contact_time,ship:groundspeed,
+                calcdistance_m(runway_start,runway_end)+terminal_route_debug["along_track"],landing_config).
+            if roll_settling { set landing_brake_command to false. }
+        }
+        if roll_settling <> landing_roll_settling {
+            set landing_roll_settling to roll_settling.
+            flight_log_event("landing_roll_settling","active="+roll_settling+
+                "|roll="+round(roll_for(),2)+"|ground_speed="+round(ship:groundspeed,1)+
+                "|cross_track="+round(terminal_route_debug["cross_track"],2)).
+        }
         // Speed support and drag must not fight each other. A release stays
         // latched during committed preflare, so FAR can refresh the new state.
         if dapthrottle > 0 {
@@ -1111,6 +1108,7 @@ until running = false{
         if landing_preflare_active { set brake_reason to "landing_config_hold". }
         if landing_ground_contact_seen {
             set brake_reason to "wheel_contact".
+            if landing_roll_settling { set brake_reason to "roll_settling". }
         }
         if landing_brake_command <> brakes or terminal_route_debug["brake_mode"] <> "landing" or
            terminal_route_debug["brake_reason"] <> brake_reason {
@@ -1177,6 +1175,10 @@ until running = false{
         }
     }
     if step = "end" {
+        if landing_wheel_steering {
+            unlock wheelsteering.
+            set landing_wheel_steering to false.
+        }
         atm_duna_restore_roll_control().
         if not recovery_result["complete"] {
             set recovery_result to lex("complete",true,"success",false,"reason","recovery_ended_before_landing").
@@ -1194,13 +1196,14 @@ until running = false{
         local laythe_runway_stopped is body_profile_has("wheeled_circuit") and landing_ground_contact_seen and
             reentry_ground_complete(ship:status,ship:groundspeed).
         if not recovery_owns_cleanup and not substep:startswith("duna_") and not laythe_runway_stopped and
-           recovery_result["reason"] <> "laythe_fuel_handoff" { reset_sys(). }
+           recovery_result["reason"] <> "laythe_fuel_handoff" and
+           recovery_result["reason"] <> "pilot_handoff" { reset_sys(). }
         if reentry_preserve_propulsion and abort_state["result"]["reason"] <> "pilot_handoff" {
             set dapthrottle to 0.
             dap:set_off().
         }
         set warp to 0.
-        update_readouts().
+        update_readouts(true).
         if recovery_result["reason"] = "laythe_fuel_handoff" {
             log_status("Laythe: pilot control. Fuel below retry budget").
         } else {
@@ -1209,16 +1212,39 @@ until running = false{
         clearGuis().
     }
     update_readouts().
-    set e_gui_inputs["prediction_path"] to entry_display_prediction_path["points"].
-    set e_gui_inputs["prediction_path_valid"] to entry_display_prediction_path["valid"] and
-        not basice_reentry_guidance.
-    update_reentry_gui(e_gui_inputs).
-    if defined return_display_state { flight_log_return_display(return_display_state). }
-    flight_log_entry_display_mode(
-        reentry_display_active_mode,
-        entry_nominal_energy_height(ship:altitude,ship:airspeed),
-        entry_display_range_remaining
-    ).
+    // Inputs of the return display, collected only when it paints.
+    local display_page is return_display_due(console_mode).
+    if display_page <> "" {
+        // The TEAM interface is created only after the entry target is planned.
+        // Keep the display input harmless during earlier deorbit/setup ticks.
+        local entry_display_range_remaining is 0.
+        if defined Team_interface {
+            if Team_interface:haskey("target_latlng") {
+                set entry_display_range_remaining to calcdistance_m(
+                    ship:geoposition, Team_interface["target_latlng"]
+                ).
+            }
+        }
+        update_reentry_gui(lex(
+            "mode", console_mode,
+            "alt", ship:altitude,
+            "spd", ship:airspeed,
+            "prediction_path", entry_display_prediction_path["points"],
+            "prediction_path_valid", entry_display_prediction_path["valid"] and
+                not basice_reentry_guidance,
+            "range_remaining", entry_display_range_remaining,
+            "roll", roll_for(),
+            "mach", ADDONS:FAR:mach,
+            "aoa", calc_aoa(),
+            "l/d", cur_lift_to_drag()
+        ),display_page).
+        flight_log_return_display(return_display_state).
+        flight_log_entry_display_mode(
+            reentry_display_active_mode,
+            entry_nominal_energy_height(ship:altitude,ship:airspeed),
+            entry_display_range_remaining
+        ).
+    }
     if reentry_preserve_propulsion and abort_state["mode"] <> "contingency_abort" and
        abort_state["phase"] <> step {
         flight_log_event("recovery_phase","mode="+abort_state["mode"]+

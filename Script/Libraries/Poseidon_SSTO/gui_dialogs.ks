@@ -30,54 +30,74 @@ function pos_om_catalog {
     return commands.
 }
 
+// "No limit" in the catalog is 1e12; show it as a plain word.
+function pos_om_range_text {
+    parameter field_spec.
+    if field_spec[3] >= 1000000000 { return "at least "+field_spec[2]. }
+    return "from "+field_spec[2]+" to "+field_spec[3].
+}
+
 function pos_om_inputs {
     parameter command.
-    local panel is gui(550,500).
-    pos_gui_window_style(panel,550).
-    panel:addlabel(command["label"]).
-    if command["note"] <> "" {
-        local maneuver_note is panel:addlabel(command["note"]).
-        set maneuver_note:style:width to 520.
-        set maneuver_note:style:wordwrap to true.
-    }
-    local mode_menu is panel:addpopupmenu().
-    for mode_name in command["modes"] { mode_menu:addoption(mode_name). }
+    local panel is pos_gui_new(560).
+    pos_gui_title(panel,command["label"]).
+    if command["note"] <> "" { pos_gui_note(panel,command["note"]). }
+    local mode_row is pos_gui_row(panel,"Burn position",110).
+    local mode_menu is pos_gui_popup(mode_row["row"],command["modes"],420).
     local fields is list().
+    // The "Mode value" input only matters for a timed or altitude burn. Its
+    // caption follows the selected position and the box is greyed out otherwise.
+    local mode_value_index is -1.
+    local mode_value_caption is 0.
+    local index is 0.
     for spec in command["fields"] {
-        local row is panel:addhlayout().
-        local field_label is row:addlabel(spec[0]).
-        set field_label:style:width to 360.
-        local field_input is row:addtextfield(""+spec[1]).
+        local field_row is pos_gui_row(panel,spec[0],360).
+        local field_input is field_row["row"]:addtextfield(""+spec[1]).
         set field_input:style:width to 140.
         fields:add(field_input).
+        if spec[0]:startswith("Mode value") {
+            set mode_value_index to index.
+            set mode_value_caption to field_row["caption"].
+        }
+        set index to index+1.
+    }
+    if mode_value_index >= 0 {
+        local refresh_mode_value is {
+            parameter selected_mode.
+            local timed is selected_mode = "after fixed time".
+            local at_altitude is selected_mode = "at altitude".
+            set fields[mode_value_index]:enabled to timed or at_altitude.
+            if timed { set mode_value_caption:text to "Delay (s)". }
+            else if at_altitude { set mode_value_caption:text to "Altitude (m)". }
+            else { set mode_value_caption:text to "Not used at this burn position". }
+        }.
+        set mode_menu:onchange to refresh_mode_value.
+        refresh_mode_value(mode_menu:value).
     }
     if command["target"] {
-        if hastarget { panel:addlabel("Selected map target: "+target:name). }
-        else { panel:addlabel("Select a target in map view before creating the node."). }
+        if hastarget { pos_gui_note(panel,"Selected map target: "+target:name). }
+        else { pos_gui_note(panel,"Select a target in map view before creating the node."). }
     }
-    local message is panel:addlabel("").
-    set message:style:wordwrap to true.
-    set message:style:width to 520.
+    local message is pos_gui_message(panel).
     local result is lex("accepted",false,"mode","","numbers",list()).
     local done is false.
-    local buttons is panel:addhlayout().
-    local plan_button is buttons:addbutton("Create maneuver").
-    if command["key"] = "rcs" { set plan_button:text to "Review correction". }
-    local cancel_button is buttons:addbutton("Cancel").
-    set cancel_button:onclick to { set done to true. }.
-    set plan_button:onclick to {
+    local primary_text is "Create maneuver".
+    if command["key"] = "rcs" { set primary_text to "Review correction". }
+    local buttons is pos_gui_buttons(panel,primary_text,"Cancel").
+    set buttons["secondary"]:onclick to { set done to true. }.
+    set buttons["primary"]:onclick to {
         local numbers is list().
         local valid is true.
-        local index is 0.
+        local field_index is 0.
         for field in fields {
             local number is field:text:tonumber(-1e30).
-            local spec is command["fields"][index].
-            if number < spec[2] or number > spec[3] {
+            local spec is command["fields"][field_index].
+            if field:enabled and (number < spec[2] or number > spec[3]) {
                 set valid to false.
-                set message:text to spec[0]+": enter a number from "+spec[2]+" to "+spec[3].
+                set message:text to spec[0]+": enter a number "+pos_om_range_text(spec).
             }
             numbers:add(number).
-            set index to index+1.
+            set field_index to field_index+1.
         }
         if valid {
             set result["numbers"] to numbers.
@@ -87,7 +107,7 @@ function pos_om_inputs {
         }
     }.
     panel:show().
-    until done { wait 0.1. }
+    wait until done.
     panel:dispose().
     return result.
 }
@@ -95,19 +115,18 @@ function pos_om_inputs {
 function vacuum_target_input {
     parameter target_lat, target_lng.
     local result is lex("valid",false,"lat",0,"lng",0).
-    local dialog is GUI(430,210).
-    pos_gui_window_style(dialog,430).
-    dialog:addlabel("Poseidon PDI landing coordinates").
-    dialog:addlabel("Latitude (-90..90)").
-    local lat_field is dialog:addtextfield("").
-    dialog:addlabel("Longitude (-180..180)").
-    local lng_field is dialog:addtextfield("").
+    local dialog is pos_gui_new(440).
+    pos_gui_title(dialog,"PDI landing coordinates").
+    local lat_row is pos_gui_row(dialog,"Latitude (-90..90)",190).
+    local lat_field is lat_row["row"]:addtextfield("").
+    local lng_row is pos_gui_row(dialog,"Longitude (-180..180)",190).
+    local lng_field is lng_row["row"]:addtextfield("").
     if target_lat <> "ASK" { set lat_field:text to target_lat:tostring. }
     if target_lng <> "ASK" { set lng_field:text to target_lng:tostring. }
-    local message is dialog:addlabel("").
+    local message is pos_gui_message(dialog).
     local done is false.
-    local accept is dialog:addbutton("Use landing site").
-    set accept:onclick to {
+    local buttons is pos_gui_buttons(dialog,"Use landing site","Cancel").
+    set buttons["primary"]:onclick to {
         local lat_value is lat_field:text:tonumber(-9999).
         local lng_value is lng_field:text:tonumber(-9999).
         if abs(lat_value) <= 90 and abs(lng_value) <= 180 {
@@ -115,12 +134,11 @@ function vacuum_target_input {
             set result["lng"] to lng_value.
             set result["valid"] to true.
             set done to true.
-        }else{ set message:text to "Enter valid numeric latitude and longitude.". }
+        } else { set message:text to "Enter valid numeric latitude and longitude.". }
     }.
-    local cancel is dialog:addbutton("Cancel").
-    set cancel:onclick to { set done to true. }.
+    set buttons["secondary"]:onclick to { set done to true. }.
     dialog:show().
-    until done { wait 0.1. }
+    wait until done.
     dialog:dispose().
     return result.
 }

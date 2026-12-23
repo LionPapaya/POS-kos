@@ -38,31 +38,29 @@ local undock_other_name is "none".
 if undock_other <> 0 { set undock_other_name to undock_other:name. }
 flight_log_event("undock_armed","mode="+undock_mode+"|port="+undock_port_name+"|nearby="+undock_other_name).
 
-local undock_gui is GUI(380).
-pos_gui_window_style(undock_gui,380).
-set undock_gui:style:width to 380.
-local undock_title is undock_gui:addlabel("<size=18><b>UNDOCK AND DEPART</b></size>").
-set undock_title:style:align to "center".
+local undock_gui is pos_gui_new(440,40).
+pos_gui_title(undock_gui,"UNDOCK AND DEPART").
 local undock_status is undock_gui:addlabel("").
-local undock_detail is undock_gui:addlabel("").
-local standoff_row is undock_gui:addhlayout().
-standoff_row:addlabel("Stand-off distance (m)").
-local standoff_field is standoff_row:addtextfield("75").
-set standoff_field:style:width to 80.
-local speed_row is undock_gui:addhlayout().
-speed_row:addlabel("Back-away speed (m/s, max 1)").
-local speed_field is speed_row:addtextfield("0.5").
-set speed_field:style:width to 80.
-local burn_toggle is undock_gui:addcheckbox("Separation burn at stand-off (RCS)",false).
-local burn_row is undock_gui:addhlayout().
-burn_row:addlabel("Separation burn (m/s, max 5)").
-local burn_field is burn_row:addtextfield("2").
-set burn_field:style:width to 80.
-local undock_buttons is undock_gui:addhlayout().
+set undock_status:style:wordwrap to true.
+pos_gui_label_style(undock_status,14).
+local undock_detail is pos_gui_note(undock_gui,"").
+local standoff_row is pos_gui_row(undock_gui,"Stand-off distance (m)",260).
+local standoff_field is standoff_row["row"]:addtextfield("75").
+set standoff_field:style:width to 100.
+local speed_row is pos_gui_row(undock_gui,"Back-away speed (m/s, max 1)",260).
+local speed_field is speed_row["row"]:addtextfield("0.5").
+set speed_field:style:width to 100.
+local burn_toggle is pos_gui_checkbox(undock_gui,"Separation burn at stand-off (RCS)",false).
+local burn_row is pos_gui_row(undock_gui,"Separation burn (m/s, max 5)",260).
+local burn_field is burn_row["row"]:addtextfield("2").
+set burn_field:style:width to 100.
+set burn_field:enabled to false.
+set burn_toggle:ontoggle to { parameter burn_on. set burn_field:enabled to burn_on. }.
 local start_text is "Undock and depart".
 if undock_mode <> "docked" { set start_text to "Depart (already undocked)". }
-local start_button is undock_buttons:addbutton(start_text).
-local abort_button is undock_buttons:addbutton("Abort / close").
+local undock_buttons is pos_gui_buttons(undock_gui,start_text,"Abort / close").
+local start_button is undock_buttons["primary"].
+local abort_button is undock_buttons["secondary"].
 set start_button:onclick to { set undock_start_requested to true. }.
 set abort_button:onclick to { set undock_abort_requested to true. }.
 undock_gui:show().

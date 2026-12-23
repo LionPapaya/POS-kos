@@ -3,12 +3,11 @@
 // - Spherical trig helpers for building approach waypoints and HAC entries.
 // - Functions here are used by the entry guidance and team guidance code.
 // Notes: comments only.
+// Degrees wrapped to -180..180. One rounding instead of a loop: this runs
+// several times per terrain station and per distance.
 function navigation_longitude_delta {
     parameter delta_deg.
-    until delta_deg >= -180 and delta_deg <= 180 {
-        if delta_deg > 180 { set delta_deg to delta_deg-360. }
-        if delta_deg < -180 { set delta_deg to delta_deg+360. }
-    }
+    if abs(delta_deg) > 180 { return delta_deg-360*round(delta_deg/360). }
     return delta_deg.
 }
 
@@ -16,14 +15,14 @@ function navigation_longitude_delta {
 // arc length/radius ratio, which is measured in radians.
 function get_geoposition_along_heading {
     parameter starting_LATLNG, vec_heading, distance.
-    local angular_deg is distance / SHIP:BODY:RADIUS * constant:radtodeg.
+    local angular_deg is distance / ship:body:RADIUS * constant:radtodeg.
     local start_lat is starting_LATLNG:lat.
-    local new_lat is arcsin(max(-1,min(1,
-        sin(start_lat)*cos(angular_deg)+cos(start_lat)*sin(angular_deg)*cos(vec_heading)))).
-    local longitude_offset is arctan2(
-        sin(vec_heading)*sin(angular_deg)*cos(start_lat),
-        cos(angular_deg)-sin(start_lat)*sin(new_lat)).
-    return latlng(new_lat,navigation_longitude_delta(starting_LATLNG:lng+longitude_offset)).
+    local start_sin is sin(start_lat).
+    local distance_cos is cos(angular_deg).
+    local across_sin is sin(angular_deg)*cos(start_lat).
+    local new_lat is arcsin(max(-1,min(1,start_sin*distance_cos+across_sin*cos(vec_heading)))).
+    return latlng(new_lat,navigation_longitude_delta(starting_LATLNG:lng+
+        arctan2(sin(vec_heading)*across_sin,distance_cos-start_sin*sin(new_lat)))).
 }
 
 // Function to calculate geoposition on a circular heading
@@ -50,25 +49,26 @@ function calcdistance {
     return calcdistance_m(geopos1,geopos2)/1000.
 }
 
+// Haversine. The half-angle sine is squared, so a longitude difference across
+// the antimeridian needs no wrap.
 function calcdistance_m {
     parameter geopos1, geopos2.
-    local delta_lat is geopos2:lat-geopos1:lat.
-    local delta_lng is navigation_longitude_delta(geopos2:lng-geopos1:lng).
-    local haversine is max(0,min(1,
-        sin(delta_lat/2)^2+cos(geopos1:lat)*cos(geopos2:lat)*sin(delta_lng/2)^2)).
-    local central_angle_deg is 2*arctan2(sqrt(haversine),sqrt(1-haversine)).
-    return SHIP:BODY:RADIUS * central_angle_deg * constant:degtorad.
+    local lat1 is geopos1:lat.
+    local lat2 is geopos2:lat.
+    local haversine is min(1,sin((lat2-lat1)/2)^2+cos(lat1)*cos(lat2)*sin((geopos2:lng-geopos1:lng)/2)^2).
+    return ship:body:RADIUS * (2*arctan2(sqrt(haversine),sqrt(1-haversine))) * constant:degtorad.
 }
 
 function heading_between {
     parameter current_position, target_position.
-    local delta_lng is navigation_longitude_delta(target_position:lng-current_position:lng).
-    if abs(target_position:lat-current_position:lat) < 0.000000001 and abs(delta_lng) < 0.000000001 { return 0. }
-    local bearing_y is sin(delta_lng)*cos(target_position:lat).
-    local bearing_x is cos(current_position:lat)*sin(target_position:lat)-
-        sin(current_position:lat)*cos(target_position:lat)*cos(delta_lng).
-    local bearing_deg is arctan2(bearing_y,bearing_x).
-    if bearing_deg < 0 { set bearing_deg to bearing_deg+360. }
+    local lat1 is current_position:lat.
+    local lat2 is target_position:lat.
+    local delta_lng is target_position:lng-current_position:lng.
+    if abs(lat2-lat1) < 0.000000001 and abs(navigation_longitude_delta(delta_lng)) < 0.000000001 { return 0. }
+    local cos_lat2 is cos(lat2).
+    local bearing_deg is arctan2(sin(delta_lng)*cos_lat2,
+        cos(lat1)*sin(lat2)-sin(lat1)*cos_lat2*cos(delta_lng)).
+    if bearing_deg < 0 { return bearing_deg+360. }
     return bearing_deg.
 }
 
@@ -134,19 +134,15 @@ function create_HAC{
 //Hac 1 is clockwise /HAc 2 is anticlockwise
 function choose_hac{
 
-    local HAC_Distance is lex(
-        "Hac1",
-        calcdistance(
-        ship:geoposition,get_geoposition_on_circle(HAC["Hac1"],AVES["HacRadius"],"clockwise",compass_for())),
-        "Hac2",
-        calcdistance(
-        ship:geoposition,get_geoposition_on_circle(HAC["Hac2"],AVES["HacRadius"],"anticlockwise",compass_for()))).
-    if HAC_Distance["HAC1"] > HAC_Distance["HAC2"]{
-        set Active_HAC_entry to get_geoposition_on_circle(HAC["Hac1"],AVES["HacRadius"],"clockwise",compass_for()).
+    local ship_heading is compass_for().
+    local entry_1 is get_geoposition_on_circle(HAC["Hac1"],AVES["HacRadius"],"clockwise",ship_heading).
+    local entry_2 is get_geoposition_on_circle(HAC["Hac2"],AVES["HacRadius"],"anticlockwise",ship_heading).
+    if calcdistance(ship:geoposition,entry_1) > calcdistance(ship:geoposition,entry_2) {
+        set Active_HAC_entry to entry_1.
         set Active_HAC to "HAC1".
         set HAC_Direction to "Clockwise".
     } else{
-        set Active_HAC_entry to get_geoposition_on_circle(HAC["Hac2"],AVES["HacRadius"],"anticlockwise",compass_for()).
+        set Active_HAC_entry to entry_2.
         set Active_HAC to "HAC2".
         set HAC_Direction to "Anticlockwise".
     }
@@ -305,10 +301,7 @@ function calc_hacstate{
 function team_interface_lateral_offset {
     parameter approach_bearing, rnw_heading.
     local heading_error is approach_bearing - rnw_heading.
-    until abs(heading_error) <= 180 {
-        if heading_error > 180 { set heading_error to heading_error - 360. }
-        if heading_error < -180 { set heading_error to heading_error + 360. }
-    }
+    if abs(heading_error) > 180 { set heading_error to heading_error-360*round(heading_error/360). }
     local blend is max(0,min(1,(abs(heading_error)-20)/80)).
     local offset is 100000 * (3*blend^2 - 2*blend^3).
     if heading_error > 0 { return -offset. }

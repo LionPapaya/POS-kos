@@ -6,7 +6,8 @@ RUNONCEPATH("0:/Libraries/Poseidon_SSTO/orbital_maneuver.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/rendezvous.ks").
 flight_log_begin("orbital_maneuver").
 local om_mode_ is get_om_mode().
-if om_mode_ = "Rendezvous" { do_orbital_rendezvous(). }
+if om_mode_ = "Cancel" { print "Orbital maneuvering cancelled.". }
+else if om_mode_ = "Rendezvous" { do_orbital_rendezvous(). }
 else if om_mode_ = "RSVP" { do_rsvp(). }
 else if om_mode_ = "Execute node" {
     if hasnode { pos_om_review_node(nextnode). }

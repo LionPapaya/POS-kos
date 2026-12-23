@@ -26,19 +26,23 @@ function reset_sys{
     gear off.
     }
     //Set wheel brakes to 200%
+    local brake_read_only is false.
     for gear_part in ship:partstitledpattern("GEAR") {
     //log  gear_part:allmodules to "mods.log".
     // The craft file already stores 200%.  kOS aborts the whole script with
     // "Labels are read-only" when the field is a label (it can be one in
     // flight), and a script cannot catch that, so only write a value that
-    // actually differs and skip modules that do not expose the field.
+    // actually differs and skip modules that do not expose the field or that
+    // list it as get-only.
     if gear_part:hasmodule("ModuleWheelBrakes") {
         local brake_mod is gear_part:getmodule("ModuleWheelBrakes").
         if brake_mod:hasfield("brakes") and abs(brake_mod:getfield("brakes")-200) > 0.5 {
-            brake_mod:setfield("brakes",200).
+            if part_field_settable(brake_mod,"brakes") { brake_mod:setfield("brakes",200). }
+            else { set brake_read_only to true. }
         }
     }
     }
+    if brake_read_only { flight_log_event("wheel_brake_unavailable","reason=read_only:brakes"). }
 
 
     set dapthrottle to 0.
@@ -183,65 +187,72 @@ function log_status {
 
 function normalized_heading_error {
     parameter target_heading, current_heading.
-    local error is target_heading - current_heading.
-    until abs(error) <= 180 {
-        if error > 180 { set error to error - 360. }
-        if error < -180 { set error to error + 360. }
+    local heading_error is target_heading - current_heading.
+    if abs(heading_error) > 180 { return heading_error-360*round(heading_error/360). }
+    return heading_error.
+}
+
+// Match the registry to the engines still on the craft. Needed only when the
+// number of engine parts changes, not on every health check.
+function recovery_refresh_presence {
+    for entry in recovery_engines:values { set entry["present"] to false. }
+    set recovery_present_parts to 0.
+    for pattern in list("R.A.P.I.E.R","LV-N") {
+        for engine_part in ship:partstitledpattern(pattern) {
+            set recovery_present_parts to recovery_present_parts+1.
+            local identity is "part_"+engine_part:uid.
+            if recovery_engines:haskey(identity) {
+                set recovery_engines[identity]["present"] to true.
+                set recovery_engines[identity]["part"] to engine_part.
+            }
+        }
     }
-    return error.
 }
 
 function abort_engine_snapshot {
+    if defined recovery_engines {
+        if ship:partstitledpattern("R.A.P.I.E.R"):length+ship:partstitledpattern("LV-N"):length <> recovery_present_parts {
+            recovery_refresh_presence().
+        }
+        local failed_ids is lex("rapier",lex(),"nerv",lex()).
+        local check_ut is time:seconds.
+        local throttle_open is ship:control:mainthrottle > 0.05.
+        for identity in recovery_engines:keys {
+            local entry is recovery_engines[identity].
+            local failure is "".
+            // The healthy running engine comes first: it is checked on every pass.
+            if entry["failed"] { set failed_ids[entry["kind"]][identity] to true. }
+            else if not entry["present"] { set failure to "missing_part". }
+            else if entry["desired"] and not entry["isolated"] {
+                local engine_part is entry["part"].
+                if not engine_part:ignition { set failure to "commanded_engine_shutdown". }
+                else if not throttle_open or
+                   (engine_part:thrust > 0.01 and engine_part:availablethrust > 0 and not engine_part:flameout) or
+                   check_ut-entry["commanded_since"] < 2 { set entry["fault_since"] to -1. }
+                else if entry["fault_since"] < 0 { set entry["fault_since"] to check_ut. }
+                else if check_ut-entry["fault_since"] >= 2 { set failure to "no_delivered_thrust". }
+            }
+            if failure <> "" {
+                set entry["failed"] to true.
+                set entry["failure_reason"] to failure.
+                set failed_ids[entry["kind"]][identity] to true.
+                flight_log_event("recovery_engine_failure","id="+identity+"|kind="+entry["kind"]+"|reason="+failure).
+            }
+        }
+        local rapiers_failed is failed_ids["rapier"]:length.
+        local nervs_failed is failed_ids["nerv"]:length.
+        local rapiers_installed is recovery_installed["rapier"].
+        local nervs_installed is recovery_installed["nerv"].
+        return lex(
+            "rapier",lex("installed",rapiers_installed,"working",rapiers_installed-rapiers_failed,
+                "failed",rapiers_failed,"failed_ids",failed_ids["rapier"]),
+            "nerv",lex("installed",nervs_installed,"working",nervs_installed-nervs_failed,
+                "failed",nervs_failed,"failed_ids",failed_ids["nerv"])).
+    }
     local snapshot is lex(
         "rapier", lex("installed",0,"working",0,"failed",0,"failed_ids",lex()),
         "nerv", lex("installed",0,"working",0,"failed",0,"failed_ids",lex())
     ).
-    if defined recovery_engines {
-        for identity in recovery_engines:keys { set recovery_engines[identity]["present"] to false. }
-        for kind in list("rapier","nerv") {
-            local pattern is "R.A.P.I.E.R".
-            if kind = "nerv" { set pattern to "LV-N". }
-            for engine_part in ship:partstitledpattern(pattern) {
-                local identity is "part_"+engine_part:uid.
-                if recovery_engines:haskey(identity) {
-                    set recovery_engines[identity]["present"] to true.
-                    set recovery_engines[identity]["part"] to engine_part.
-                }
-            }
-        }
-        for identity in recovery_engines:keys {
-            local entry is recovery_engines[identity].
-            local kind is entry["kind"].
-            local was_failed is entry["failed"].
-            set snapshot[kind]["installed"] to snapshot[kind]["installed"]+1.
-            if not entry["present"] {
-                set entry["failed"] to true.
-                set entry["failure_reason"] to "missing_part".
-            } else if entry["desired"] and not entry["isolated"] and not entry["failed"] {
-                if not entry["part"]:ignition {
-                    set entry["failed"] to true.
-                    set entry["failure_reason"] to "commanded_engine_shutdown".
-                } else if ship:control:mainthrottle > 0.05 and time:seconds-entry["commanded_since"] >= 2 {
-                    if entry["part"]:flameout or entry["part"]:availablethrust <= 0 or entry["part"]:thrust <= 0.01 {
-                        if entry["fault_since"] < 0 { set entry["fault_since"] to time:seconds. }
-                        if time:seconds-entry["fault_since"] >= 2 {
-                            set entry["failed"] to true.
-                            set entry["failure_reason"] to "no_delivered_thrust".
-                        }
-                    } else { set entry["fault_since"] to -1. }
-                } else { set entry["fault_since"] to -1. }
-            }
-            if entry["failed"] and not was_failed {
-                flight_log_event("recovery_engine_failure","id="+identity+"|kind="+kind+"|reason="+entry["failure_reason"]).
-            }
-            if entry["failed"] { snapshot[kind]["failed_ids"]:add(identity,true). }
-            else { set snapshot[kind]["working"] to snapshot[kind]["working"]+1. }
-        }
-        for kind in list("rapier","nerv") {
-            set snapshot[kind]["failed"] to snapshot[kind]["failed_ids"]:keys:length.
-        }
-        return snapshot.
-    }
     local rapier_parts is ship:partstitledpattern("R.A.P.I.E.R").
     set snapshot["rapier"]["installed"] to rapier_parts:length.
     for engine_part in rapier_parts {
@@ -279,13 +290,15 @@ function check_abort {
         set engines["nerv"]["failed"] to 0.
         set engines["nerv"]["failed_ids"] to lex().
     }
-    local abort_flag is engines["rapier"]["failed"] > 0 or engines["nerv"]["failed"] > 0.
+    local rapiers_out is engines["rapier"]["failed"].
+    local nervs_out is engines["nerv"]["failed"].
+    local abort_flag is rapiers_out+nervs_out > 0.
     local scenario_display is "".
-    if engines["rapier"]["failed"] > 0 { set scenario_display to scenario_display + engines["rapier"]["failed"] + "RO, ". }
-    if engines["nerv"]["failed"] > 0 { set scenario_display to scenario_display + engines["nerv"]["failed"] + "NO, ". }
+    if rapiers_out > 0 { set scenario_display to rapiers_out + "RO, ". }
+    if nervs_out > 0 { set scenario_display to scenario_display + nervs_out + "NO, ". }
     local abort_info is lex(
         "abort",abort_flag,"mode","",
-        "scenario",lex("rapiers_out",engines["rapier"]["failed"],"nervs_out",engines["nerv"]["failed"]),
+        "scenario",lex("rapiers_out",rapiers_out,"nervs_out",nervs_out),
         "scenario_disp",scenario_display,"engines",engines
     ).
     if abort_flag {
@@ -510,8 +523,7 @@ function takeoff_roll_calibration {
         set fit_model to "runway_fit_v3".
     }
     local fitted_k is altitude_k*runway_factor*(1+model_config["v1_roll_margin_fraction"]).
-    // Preserve a conservative low-field floor, recalibrated against repeated
-    // KSC and Dununda screen-height rolls (flights 504/537 and 437/439/441).
+    // Preserve the conservative low-field floor.
     if fit_kind = "rotation" { set fitted_k to max(model_config["roll_coefficient"],fitted_k). }
     local result is lex("coefficient",fitted_k,"mass_scale",(craft_mass/model_config["reference_mass_t"])^mass_exponent,
         "model",fit_model,"within_fit_bounds",false,"evidence","none","runway_factor",runway_factor).
@@ -640,27 +652,33 @@ function create_abort_state {
 function abort_refresh_state {
     parameter state.
     local snapshot is abort_engine_snapshot().
-    for kind in list("rapier","nerv") {
-        local observe_kind is defined recovery_engines or (kind = "rapier" and rapiers) or (kind = "nerv" and nervs).
-        if observe_kind and snapshot:haskey(kind) {
-            if not state["engines"]:haskey(kind) { state["engines"]:add(kind,snapshot[kind]). }
+    local engines is state["engines"].
+    for kind in snapshot:keys {
+        if defined recovery_engines or (kind = "rapier" and rapiers) or (kind = "nerv" and nervs) {
+            if not engines:haskey(kind) { engines:add(kind,snapshot[kind]). }
             else {
-                for identity in snapshot[kind]["failed_ids"]:keys {
-                    set state["engines"][kind]["failed_ids"][identity] to true.
+                local known is engines[kind].
+                local known_ids is known["failed_ids"].
+                local live_ids is snapshot[kind]["failed_ids"].
+                if live_ids:length > 0 {
+                    for identity in live_ids:keys { set known_ids[identity] to true. }
                 }
-                set state["engines"][kind]["failed"] to state["engines"][kind]["failed_ids"]:keys:length.
-                set state["engines"][kind]["working"] to max(0,state["engines"][kind]["installed"]-state["engines"][kind]["failed"]).
+                set known["failed"] to known_ids:length.
+                set known["working"] to max(0,known["installed"]-known["failed"]).
             }
         }
     }
-    set state["scenario"]["rapiers_out"] to state["engines"]["rapier"]["failed"].
-    set state["scenario"]["nervs_out"] to state["engines"]["nerv"]["failed"].
-    set state["submode"] to state["scenario"]["rapiers_out"]+"RO".
-    set state["failure_summary"] to state["submode"]+","+state["scenario"]["nervs_out"]+"NO".
+    local rapiers_out is engines["rapier"]["failed"].
+    local nervs_out is engines["nerv"]["failed"].
+    local scenario is state["scenario"].
+    set scenario["rapiers_out"] to rapiers_out.
+    set scenario["nervs_out"] to nervs_out.
+    set state["submode"] to rapiers_out+"RO".
+    set state["failure_summary"] to rapiers_out+"RO,"+nervs_out+"NO".
     set state["last_failure_refresh"] to time:seconds.
     recovery_apply_limits().
-    if not (state:haskey("managed") and state["managed"]) and
-       state["scenario"]["rapiers_out"] >= AVES["Abort"]["contingency_rapiers_out"] and
+    if rapiers_out >= AVES["Abort"]["contingency_rapiers_out"] and
+       not (state:haskey("managed") and state["managed"]) and
        state["mode"] <> "contingency_abort" {
         flight_log_event("contingency_escalation","from="+state["mode"]+"|rapiers_out="+state["scenario"]["rapiers_out"]).
         set state["mode"] to "contingency_abort".
@@ -672,16 +690,59 @@ function abort_refresh_state {
     return state.
 }
 
+// SETFIELD on a missing or get-only field aborts the whole program and a script
+// cannot catch it. kOS lists each visible field in ALLFIELDS as
+// "(settable) name, is type" or "(get-only) name, is type".
+function part_field_settable {
+    parameter part_module, field_name.
+    if not part_module:hasfield(field_name) { return false. }
+    local settable_entry is "(settable) "+field_name+",".
+    for field_entry in part_module:allfields {
+        if field_entry:contains(settable_entry) { return true. }
+    }
+    return false.
+}
+
+// Set an on/off part field only when it differs. GETFIELD returns a Boolean for
+// a KSP toggle; "command" is what SETFIELD receives (any text means true).
+// Returns "" when the field holds the wanted state, else why it does not.
+function part_toggle_set {
+    parameter part_module, field_name, wanted, command.
+    if not part_module:hasfield(field_name) { return "no_field:"+field_name. }
+    if part_module:getfield(field_name):tostring = wanted:tostring { return "". }
+    if not part_field_settable(part_module,field_name) { return "read_only:"+field_name. }
+    part_module:setfield(field_name,command).
+    return "".
+}
+
+// Called every control tick by some recovery loops. A valve that cannot take
+// the command is logged once and skipped, so the abort flow always continues.
 function abort_set_fuel_dump {
     parameter enabled.
+    local valve_count is 0.
+    local applied_count is 0.
+    local dump_failure is "".
     for drain_part in ship:partstitledpattern("FTE-1") {
-        local drain_module is drain_part:getmodule("ModuleResourceDrain").
-        if enabled {
-            drain_module:setfield("Drain", "Started").
-            drain_module:setfield("Drain Mode","Vessel").
-        }else{
-            drain_module:setfield("Drain", false).
+        set valve_count to valve_count+1.
+        local valve_failure is "no_module".
+        if drain_part:hasmodule("ModuleResourceDrain") {
+            local drain_module is drain_part:getmodule("ModuleResourceDrain").
+            if enabled {
+                set valve_failure to part_toggle_set(drain_module,"Drain",true,"Started").
+                if valve_failure = "" {
+                    set valve_failure to part_toggle_set(drain_module,"Drain Mode",true,"Vessel").
+                }
+            } else {
+                set valve_failure to part_toggle_set(drain_module,"Drain",false,false).
+            }
         }
+        if valve_failure = "" { set applied_count to applied_count+1. }
+        else { set dump_failure to valve_failure. }
+    }
+    if valve_count = 0 { set dump_failure to "no_valve". }
+    // Checks can load this library without the logger.
+    if defined POS_LOG_LAST_FUEL_DUMP {
+        flight_log_fuel_dump(enabled,applied_count,valve_count,dump_failure).
     }
 }
 
@@ -832,12 +893,13 @@ Poseidon_SSTO:add("Takeoff",lex(
     "roll_fit_minimum_altitude_m",72,"roll_fit_maximum_altitude_m",3956,
     "roll_fit_minimum_mass_t",38.21,"roll_fit_maximum_mass_t",72.30,
     "roll_fit_minimum_speed_mps",20,"roll_fit_maximum_speed_mps",110.75,
-    "roll_fit_evidence","takeoff_global_20261024",
-    // Runway adjustments use repeated screen-height observations. Area-15/31
-    // was checked against flight 381; KSC/09 against 504/537; Dununda/21
-    // against 437/439/441. Keep the 2% acceleration reserve above these fits.
-    "v1_roll_runway_factors",lex("Area-15/31",0.8437635112,
-        "KSC/09",0.86,"Dununda/21",0.83),
+    "roll_fit_evidence","takeoff_global_20261222",
+    // Measured ground roll / shared curve, 80-110 m/s. The curve needs no
+    // factor at KSC/09 (0.99, 100 rolls from two installs), KSC/27, Desert,
+    // Harvester, Nye Island or Round Range (0.97-1.02). Area-15/31: 0.81-0.84,
+    // 5 rolls. Dununda/21: 0.90-0.91, flights 437/439/441. Kermundsen/01 and
+    // Meeda/07 also rolled short, but one flight each is no basis for a factor.
+    "v1_roll_runway_factors",lex("Area-15/31",0.8437635112,"Dununda/21",0.915),
     "climb_distance_m",1230,"climb_mass_exponent",2,
     "distance_margin_fraction",0.15,"screen_height_m",35,
     "validated_rotation_speed_mps",110,"rotation_speed_tolerance_mps",0.01,
@@ -868,7 +930,7 @@ Poseidon_SSTO:add("VacuumAscent",lex(
     "pitch_start_clearance",100,"minimum_vertical_speed",5,"vertical_recovery_pitch",65,
     "initial_pitch",75,"terminal_pitch",10,"prograde_blend_speed",450,
     "apoapsis_margin",100,"maximum_ascent_duration",900,
-    "node_minimum_lead_time",20,"node_coast_lead_time",45,"node_alignment_timeout",35,
+    "node_minimum_lead_time",20,"node_coast_lead_time",45,"node_alignment_timeout",35,"node_thrust_loss_time",2,
     "node_alignment_error",2,"node_completion_dv",0.25,"node_iterations",48,
     "node_max_adjustment",20,"orbit_tolerance",300
 )).
@@ -880,6 +942,16 @@ Poseidon_SSTO:add("VacuumAscent",lex(
 // ground. Altitudes are metres above the atmosphere. Insertion is a
 // closed-loop burn at the apoapsis, because a node planned inside the
 // atmosphere does not survive the drag and low thrust.
+// Engine-out policy (simulator only, 2026-12-12). A NERV is lost when the
+// lit NERV thrust drops 25% below its liftoff value. The reach check
+// (vacuum_ascent_reach_predict) then decides continue / lower orbit /
+// stop, and re-checks every 20 s; a stop after a continue needs two
+// checks in a row. With one NERV the simulator reached orbit only from a
+// loss at about 70 s on, with the 60 degree pitch ceiling (30 and 90 did
+// worse). Stock RAPIER closed cycle burns LF:Ox 0.9:1.1 by units, both
+// 5 kg, so Ox is 0.55 of its mass flow. One NERV pushes 31.9 kN*m off the
+// centreline against 28 kN*m of reaction-wheel yaw (no RCS in that
+// figure), so the throttle is trimmed or cut while the nose is off.
 Poseidon_SSTO:add("ThinAtmosphereAscent",lex(
     "default_orbit_above_atm",10000,"minimum_orbit_above_atm",3000,
     "minimum_nerv_twr",0.6,"minimum_liftoff_oxidizer",200,
@@ -889,7 +961,12 @@ Poseidon_SSTO:add("ThinAtmosphereAscent",lex(
     "insertion_rebuild_margin",1000,"insertion_apoapsis_tolerance",2000,
     "insertion_vs_time",30,"insertion_max_vs",40,"insertion_vs_gain",0.25,
     "insertion_min_pitch",-10,"insertion_max_pitch",30,
-    "insertion_periapsis_tolerance",3000,"insertion_minimum_lead",5
+    "insertion_periapsis_tolerance",3000,"insertion_minimum_lead",5,
+    "engine_loss_fraction",0.25,"rapier_oxidizer_share",0.55,
+    "reach_step",5,"reach_coast_step",20,"reach_horizon",3000,
+    "reach_check_interval",20,"reach_stop_confirmations",2,
+    "engine_out_max_pitch",60,"escape_guard_factor",2,
+    "engine_out_cut_error",30,"engine_out_trim_error",5,"engine_out_cap_rate",0.04,"engine_out_ceiling_step",0.03,"engine_out_min_cap",0.3
 )).
 Poseidon_SSTO:add("Abort",lex(
     "contingency_rapiers_out",4,
@@ -942,24 +1019,40 @@ Poseidon_SSTO:add("Landing",lex(
     "runway_touchdown_distance",350,"runway_touchdown_sink",2,
     "runway_flare_maximum_sink",7,"runway_flare_acceleration",2,
     "runway_contact_height",1.5,"minimum_rollout_distance",500,
-    "centreline_lookahead",400,"centreline_heading_limit",5,"centreline_bank_limit",8,
-    // Ground correction. The 400 m flare lookahead leaves an 11.9 m offset
-    // almost parallel to the runway; 150 m points the nose back at it inside
-    // the 5 degree heading limit.
-    "rollout_centreline_lookahead",150,
+    "centreline_lookahead",600,"centreline_bank_gain",5,"centreline_heading_limit",5,"centreline_bank_limit",8,
+    // Ground correction aims at the stopping point, at least this far ahead.
+    // Full braking measured about 12 m/s^2 (flights 380-395).
+    "rollout_centreline_lookahead",150,"rollout_deceleration",12,
+    // Keep the wheel brakes on through the rollout. Braked wheels slide, which
+    // can leave the stop 5-8 m off centre, but releasing them to steer weaved
+    // every time and used up to 1.2 km (flights 458, 460, 464, 475, 477, 480).
+    // One-sided braking while rocking on the gear swung the nose 16 degrees
+    // off the runway and wrecked the craft (flight 462).
+    "rollout_brake_roll_limit",6,"rollout_brake_roll_clear",3,"rollout_brake_roll_seconds",3,"rollout_brake_roll_reserve",150,
     "pitch_gain",2.9,
     // Preflare/flare tracking: support the flight-path angle, damp the
     // measured sink response and prevent rapid unloading (flight 488).
-    "tracking_pitch_gain",1.8,"pitch_response_lead",0.5,
+    // Measured on flights 378 and 380: the nose follows the command like a
+    // critically damped 2 rad/s system and 1 degree of AoA gives 2.1 m/s^2.
+    // Gain 1.8 with 0.5 s lead cycled the pitch every 4-5 s.
+    "tracking_pitch_gain",1.2,"pitch_response_lead",0.8,
     "pitch_acceleration_filter",0.25,"pitch_acceleration_limit",8,
     "pitch_rate_up",6,"pitch_rate_down",3,
     // Match the shallow 3-degree glide at approach speed. Capturing -4 too
     // early held the craft above profile and moved flare beyond its aimpoint.
-    "preflare_capture_vs",-6.5,"preflare_height_reserve",10,
+    "preflare_capture_vs",-6.5,"preflare_height_reserve",10,"preflare_terrain_reserve",10,
+    // The curved profile itself needs 1.6-1.9 m/s^2. A schedule planned at
+    // 1.5 levelled off above it and moved touchdown down the runway.
+    "preflare_pullup_acceleration",2.2,
     "corridor_height_gain",0.35,
     "maximum_flare_climb",3,"maximum_flare_trim",15,
     "maximum_flare_sink_error",3.5,"maximum_flare_height_deficit",8,
     "minimum_turn_pitch",-2,
+    // The preflare starts at a -15 degree path and about -10 degrees pitch.
+    // Holding it at the flare's -2 floor stopped the descent early and left
+    // the craft 80 m above the profile, touching down 680-960 m along the
+    // runway (flights 346-369; Island 27 ran off the end, flight 367).
+    "preflare_minimum_pitch",-12,
     "maximum_turn_pitch",25,
     "rollout_pitch",0,"rollout_pitch_rate",6,
     // Preserve the 125 m/s approach reference through the long preflare.
@@ -979,7 +1072,15 @@ Poseidon_SSTO:add("Landing",lex(
     // An 11.9 m offset is not a centered stop. Rollout steering has to remove
     // it; this is the residual that is still accepted.
     "stop_cross_track",5,
-    "wheel_brake_altitude",10
+    "wheel_brake_altitude",10,
+    // Advisory full-brake stop for the landing display, never a guidance
+    // input: constant wheel braking plus drag, so a = brake + drag*v^2/mass.
+    // Fitted to 99 stops from the current build (lean copy, stock 496 and
+    // later, and eight heavy aborts), 2026-12-22. upper_factor is the 95th
+    // percentile; fitted on half the flights it covered 93-96% of the other.
+    "StopModel",lex("body","Kerbin","brake_mps2",12.2,"drag_t_per_m",0.020,
+        "upper_factor",1.17,"minimum_mass_t",33,"maximum_mass_t",72,
+        "maximum_speed_mps",130,"evidence","ground_stop_20261222")
 )).
 Poseidon_SSTO:add("HacDistance",10000).
 Poseidon_SSTO:add("HacRadius",1500).
@@ -1037,6 +1138,10 @@ Poseidon_SSTO:add("Envelope",lex(
         // band without changing the touchdown handoff criteria.
         "final_inhibit_min_vertical_speed",-45,
         "final_inhibit_max_vertical_speed",-5,
+        // The catch-up dive to the glideslope peaks near 172 m/s. The landing
+        // commit limit of 165 re-armed GPWS halfway down it and pulled the
+        // craft 570 m above the glideslope (flight 403).
+        "final_inhibit_max_speed",185,
         // Permit normal localizer convergence farther out; retain the tight
         // landing-commit corridor from preflare inward.
         "final_inhibit_outer_cross_track",300,"final_inhibit_alignment_distance",6000,
@@ -1050,6 +1155,11 @@ Poseidon_SSTO:add("Envelope",lex(
         // Terrain an uncaptured final may pass over: this far above the runway
         // anywhere, or this far under the glideslope ahead of the threshold.
         "final_descent_terrain_margin",50,"final_descent_profile_clearance",150,
+        // A captured final keeps scanning: terrain this close under the steep
+        // glideslope ahead re-arms protection. Real KSP finals kept at least
+        // 500 m from 3600 m out (flights 37-644). Not flown.
+        "final_captured_terrain_watch",true,"final_captured_terrain_clearance",150,
+        "final_captured_terrain_release",50,
         "pullup_aoa",20,
         "pullup_min_base_pitch",0,
         // Long-range paths include turn/roll delay and lateral terrain probes.
@@ -1100,7 +1210,7 @@ Poseidon_SSTO:add("TerminalRoute",lex(
     // Flights 252-254 clean straight segments span roughly 0.20-0.27;
     // bounded online learning adapts this fallback, never from brake drag.
     "EnergyPlan",lex(
-        "initial_clean_loss",0.22,"minimum_loss",0.08,"maximum_loss",0.45,
+        "initial_clean_loss",0.22,"minimum_loss",0.05,"maximum_loss",0.45,
         "loss_uncertainty",0.03,"learning_time",30,"sample_interval",1,
         "clean_settle_time",3,"learning_max_speed",350,
         "planning_bank",35,"circuit_turn_speed",180,"induced_drag_fraction",0.5,
@@ -1186,6 +1296,9 @@ Poseidon_SSTO:add("TerminalRoute",lex(
     "energy_aoa_gain_denominator",120,
     "final_alignment_heading_tolerance",1.5,
     "final_heading_correction",2,
+    // After an overshot turn, intercept the centreline this far ahead rather
+    // than fly a slanted line to the threshold (flight 424).
+    "final_intercept_lookahead",3000,"final_intercept_angle",30,"final_intercept_max_track_error",45,"polar_course_latitude",60,
     "final_aoa_offset",6,
     "HighEnergyFinal",lex(
         // Direct finals from the entry interface need a flight-path command,
@@ -1225,6 +1338,83 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         "full_assist_energy_deficit",600,"maximum_throttle",0.70,
         "throttle_speed",120,"speed_assist_gain",0.04
     ),
+    // Glide energy management from the TEAM interface to the landing gate
+    // (terminal_energy.ks). Kerbin only; other bodies keep the earlier logic.
+    // Energy heights are above the runway. Tables are medians of Kerbin TEAM
+    // samples in flights 417-543 (schema 36-40): the altitude, dynamic
+    // pressure (kPa) and Mach number Poseidon flies at each energy, and the
+    // clean loss per ground metre. No clean samples exist above Mach 3; the
+    // clean loss above 63 km is held at 0.40. The 4,400 m point is the final
+    // fix: 3,260 m on the steep glideslope at 150 m/s. Airbrake drag area is
+    // braked minus clean CdS at matched AoA (4-12 deg): 6.2 m^2 subsonic,
+    // 13.1 m^2 supersonic, 9.5 m^2 above Mach 3. Not yet flown.
+    "GlideEnergy",lex(
+        "enabled",true,
+        "energy_grid",list(0,2000,4400,7000,12000,16700,22300,27700,32300,38400,42300,47900,53200,
+            58000,62600,67900,72600,77300,82300,87200,92000,97000,102300,107100,120000,140000),
+        "natural_altitude",list(0,1070,3260,5650,9140,11530,13410,15940,17830,20130,20580,22300,22860,
+            22890,23030,23210,23240,23280,23330,23400,23730,24190,24580,24620,24800,25000),
+        "natural_q",list(8.4,8.4,8.0,7.2,8.1,12.0,11.6,9.4,7.9,6.5,7.4,6.2,6.6,
+            7.7,8.5,9.3,10.4,10.9,11.9,12.8,13.3,12.5,12.8,13.2,13.5,13.5),
+        "natural_mach",list(0.35,0.38,0.45,0.52,0.78,1.08,1.41,1.62,1.79,2.01,2.18,2.36,2.56,
+            2.76,2.93,3.11,3.27,3.42,3.57,3.72,3.84,3.98,4.09,4.21,4.6,5.0),
+        // Subsonic values are straight flight at the natural AoA, measured in
+        // KSP flight 339 (0.05-0.07 clean, 0.16-0.30 with full airbrakes at
+        // 135-155 m/s); the earlier 0.21 came from AoA 12-16 circuit flying.
+        "clean_loss",list(0.06,0.06,0.055,0.047,0.07,0.298,0.25,0.27,0.243,0.25,0.264,0.384,0.395,
+            0.405,0.39,0.40,0.40,0.40,0.40,0.40,0.40,0.40,0.40,0.40,0.40,0.40),
+        "brake_mach",list(0,0.85,1.0,1.3,2.2,3.0,6),
+        "brake_drag_area",list(8.0,8.0,12,13.1,13.1,9.5,9.5),
+        "drag_exponent",2.8,
+        // Airbrake fraction is of full-deploy drag. The route is sized so the
+        // nominal glide needs half of it, leaving authority both ways.
+        "nominal_fraction",0.5,"high_fraction",0.85,
+        "glide_reserve_fraction",0.08,"glide_reserve_min",1500,
+        "fraction_slew",0.25,"deploy_on_fraction",0.08,"deploy_off_fraction",0.03,
+        // Binary fallback when the deploy angle cannot be set in flight.
+        "fallback_on_fraction",0.6,"fallback_off_fraction",0.3,
+        "variable_deploy",true,"airbrake_part","airbrake1","deploy_angle_field","deploy angle",
+        "maximum_deploy_angle",70,"angle_deadband",2,"angle_update_interval",0.5,
+        // Natural-glide pitch channel (energy split, not total energy).
+        "altitude_time_constant",15,
+        "minimum_descent_limit",25,"maximum_descent_limit",160,"descent_path_limit",10,
+        "subsonic_climb_limit",10,"supersonic_climb_limit",0,"supersonic_mach",1.2,
+        // TEAM samples in flights 417-543 stay below about 14 kPa.
+        "maximum_q",20,"q_limit_band",6,
+        "final_fix_speed",150,
+        // S-turn: heading offset while the airbrake alone cannot dissipate.
+        "s_turn_entry_fraction",0.95,"s_turn_exit_fraction",0.6,"s_turn_minimum_time",25,
+        "s_turn_minimum_route",15000,"s_turn_angle",60,
+        // Route probe: downwind extension or straight-in sized to the
+        // nominal glide range, re-planned until the downwind fix is near.
+        "extension_options",list(6000,10000,14000,20000,28000,38000,50000,60000),
+        "replan_minimum_gain",2000,"replan_persistence",3,"probe_interval",2,
+        "commit_distance",12000,"supersonic_turn_speed",450,"supersonic_maximum_turn",100,
+        // Arrivals farther out than this along the centreline fly a
+        // straight-in route to the final fix instead of a long final.
+        "direct_final_max_along_track",20000,
+        // Learned multiplier on the modelled loss (absorbs AoA drag).
+        "scale_initial",1,"scale_minimum",0.6,"scale_maximum",1.8,"scale_learning_time",20,
+        "legacy_clean_loss",0.06,"assist_loss_factor",0.75,"assist_margin_credit",500,
+        // Below this speed the brakes close outside the final speed band, so
+        // an over-energy route cannot bleed the speed down to the thrust floor.
+        "brake_minimum_speed",140,
+        // Vertical-channel speed guard: below this airspeed, dive 1.2 m/s per
+        // m/s of deficit rather than hold altitude.
+        "guard_speed",150,"guard_gain",1.2,
+        "final_guard_speed",138,"thrust_floor_speed",108,"hold_min_excess",2500,
+        "final_catch_up_vs",-54,"final_catch_up_height",1500,
+        "guard_min_aoa",5,"guard_aoa_gain",0.4,
+        // Straight base: from this far below the glideslope upward, hold an
+        // absolute pitch that really gives the commanded sink. The AoA law
+        // settled at -8 m/s for a -25 command and joined final 500-820 m high
+        // (flights 403, 407). The level AoA is from flights 357-407.
+        "base_capture_margin",600,"base_capture_blend",300,"base_capture_offset",250,
+        "base_capture_vs",-35,"level_aoa",8.7,"level_aoa_speed",135,"base_pitch_gain",0.15,
+        "scale_sample_interval",2,"scale_max_bank",55,"scale_max_aoa",9,"scale_min_distance",200,
+        "table_mass_change",1.5,
+        "speed_of_sound_fallback",310
+    ),
     // Master switch for all automatic go-arounds, including landing commit
     // rejection and committed preflare/flare escape. False continues landing;
     // independent envelope/terrain protection remains active.
@@ -1233,12 +1423,20 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         // A low final with unarrested sink needs power before the landing gate.
         "vertical_decision_distance",10000,"vertical_profile_error",75,
         "vertical_sink_limit",-10,"vertical_tracking_error",8,
-        "vertical_recovery_arrest_margin",200,"vertical_critical_arrest_margin",125,
-        "vertical_persistence",3,"vertical_critical_persistence",0.25,"recovery_throttle",0.70,
+        "vertical_recovery_clearance",1200,"vertical_recovery_arrest_margin",160,"vertical_critical_arrest_margin",70,
+        "vertical_persistence",3,"vertical_critical_persistence",0.6,"recovery_throttle",0.70,
         "climbout_throttle",1,"established_climb_rate",5,"established_climb_time",2,
         "maximum_heading_error",22,"maximum_cross_track",900,
         "minimum_reposition_energy",-500,"target_altitude",800,"target_climb_rate",8,"climb_aoa",20,
-        "passed_threshold",0
+        "passed_threshold",0,
+        // The circuit after a go-around: build it from the way to the final
+        // fix, and fly it under power at circuit speed, 25 m/s above the
+        // approach reference. Excess speed climbs, no higher than a path the
+        // aircraft can descend to the final fix at the downwind descent rate,
+        // less the height base will add shedding speed; the energy assist
+        // fades out above circuit speed. Simulator only, not flown.
+        "rejoin_full_circuit",true,"powered_rejoin",true,"circuit_speed",150,"circuit_speed_taper",25,
+        "circuit_climb_gain",1,"circuit_climb_rate",30,"circuit_ceiling_time",10
     ),
     // Commit on the established curved preflare, while there is still height
     // to arrest sink. Waiting for shallow-glide sink before giving the landing
@@ -1251,7 +1449,7 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         "minimum_vertical_speed",-45,"maximum_vertical_speed",-3,
         "stable_time",0.2,"minimum_exit_margin",15,"maximum_far_age",1.5,
         "brake_release_speed_margin",10,
-        "escape_profile_error",60,"escape_bank",30,"escape_persistence",0.5
+        "escape_profile_error",60,"escape_profile_error_high",150,"escape_bank",30,"escape_persistence",1.5
     ),
     "LandingGate",lex(
         "distance",1500,"altitude",120,"heading_error",8,"cross_track",300,
@@ -1310,19 +1508,11 @@ parameter alt_ is ship:altitude.
         local x is (alt_ - 30000) / 5000.
         // The quartic is a fit for the upper part of this band. Below about
         // 24 km it dips to -5 degrees at 21 km, so hold the 10 degree floor.
-        return max(10,7.716203
-            + 10.098967 * alt_ / 100000
-            + 4.1949411
-            + 6.63635039 * x
-            - 2.33703759 * x * x
-            - 6.10762857 * x * x * x
-            + 1.61617832 * x * x * x * x
-            + 2.77708547 * x * x * x * x * x).
+        return max(10,11.9111441 + 0.00010098967 * alt_
+            + x * (6.63635039 + x * (-2.33703759 + x * (-6.10762857 + x * (1.61617832 + x * 2.77708547))))).
     }
 
-    return 7.716203
-        + 10.098967 * alt_ / 100000
-        + 6.632180.
+    return 14.348383 + 0.00010098967 * alt_.
     }).
 Poseidon_SSTO:add("simulation",lex("timestep",5,"entry_ref_alt",60000,"max_iterations",10,"dist_tolerance",5000)).
 local abort_modes is lex().
@@ -1340,10 +1530,16 @@ function recovery_register_engines {
     global recovery_nominal_cutoff is false.
     global recovery_initial_lf is ship:liquidfuel.
     global recovery_initial_ox is ship:oxidizer.
+    // Bookkeeping that abort_engine_snapshot compares against.
+    global recovery_installed is lex("rapier",0,"nerv",0).
+    global recovery_present_parts is 0.
     for kind in list("rapier","nerv") {
         local pattern is "R.A.P.I.E.R".
         if kind = "nerv" { set pattern to "LV-N". }
-        for engine_part in ship:partstitledpattern(pattern) {
+        local engine_parts is ship:partstitledpattern(pattern).
+        set recovery_installed[kind] to engine_parts:length.
+        set recovery_present_parts to recovery_present_parts+engine_parts:length.
+        for engine_part in engine_parts {
             local side is 0.
             local lateral is vdot(engine_part:position-ship:position,ship:facing:starvector).
             if lateral < -0.1 { set side to -1. }
@@ -1353,6 +1549,103 @@ function recovery_register_engines {
                 "desired",engine_part:ignition,"original_limit",engine_part:thrustlimit,
                 "side",side,"commanded_since",time:seconds,"fault_since",-1,"present",true,
                 "failure_reason","","limit",engine_part:thrustlimit)).
+        }
+    }
+}
+
+// Flight-test hook: switch engines off (or limit them) at a time after brake release.
+// Inert unless 0:/POS_engine_faults.txt exists (Ships/Script in the game install). One fault per
+// line, blank lines and lines starting with # are ignored:
+//   <seconds after brake release> <engines, comma separated> [shutdown|limit] [limit percent]
+//   120 R_LU,R_RL shutdown
+//   200 N_L limit 20
+// Labels: R_LU R_LL R_RU R_RL (RAPIER left/right, upper/lower seen from behind) and N_L N_R
+// (NERV); R_ALL and N_ALL name a whole family. A shut-down engine is held off every tick, so a
+// recovery step that re-lights engines cannot revive it. Delete the file to fly normally.
+// The loop that runs these checks is the ascent loop; faults timed after the abort has handed
+// over to the return or landing script are not applied. The Vacuum/Rocket Ascent program
+// (Poseidon_SSTO_Vacuum_Ascent.ks) runs them too, timed from its RAPIER liftoff kick.
+function engine_fault_test_label {
+    parameter engine_part, kind, mean_y.
+    local offset is engine_part:position-ship:position.
+    local label is kind+"_".
+    if vdot(offset,ship:facing:starvector) > 0 { set label to label+"R". } else { set label to label+"L". }
+    if kind = "R" {
+        if vdot(offset,ship:facing:topvector) > mean_y { set label to label+"U". } else { set label to label+"L". }
+    }
+    return label.
+}
+
+function engine_fault_test_load {
+    global engine_fault_test is lex("armed",false,"faults",list()).
+    local fault_path is "0:/POS_engine_faults.txt".
+    if not exists(fault_path) { return. }
+    local fault_lines is open(fault_path):readall:string:split(char(10)).
+    local by_label is lex().
+    local rapier_parts is ship:partstitledpattern("R.A.P.I.E.R").
+    local mean_y is 0.
+    for engine_part in rapier_parts { set mean_y to mean_y+vdot(engine_part:position-ship:position,ship:facing:topvector). }
+    if rapier_parts:length > 0 { set mean_y to mean_y/rapier_parts:length. }
+    for engine_part in rapier_parts {
+        local label is engine_fault_test_label(engine_part,"R",mean_y).
+        if not by_label:haskey(label) { by_label:add(label,list()). }
+        by_label[label]:add(engine_part).
+        if not by_label:haskey("R_ALL") { by_label:add("R_ALL",list()). }
+        by_label["R_ALL"]:add(engine_part).
+    }
+    for engine_part in ship:partstitledpattern("LV-N") {
+        local label is engine_fault_test_label(engine_part,"N",0).
+        if not by_label:haskey(label) { by_label:add(label,list()). }
+        by_label[label]:add(engine_part).
+        if not by_label:haskey("N_ALL") { by_label:add("N_ALL",list()). }
+        by_label["N_ALL"]:add(engine_part).
+    }
+    for fault_line in fault_lines {
+        local tokens is list().
+        for token in fault_line:trim:split(" ") { if token:trim:length > 0 { tokens:add(token:trim). } }
+        if tokens:length >= 2 and not tokens[0]:startswith("#") and tokens[0]:tonumber(-1) >= 0 {
+            local parts is list().
+            local names is "".
+            for label in tokens[1]:split(",") {
+                if by_label:haskey(label) {
+                    for engine_part in by_label[label] { parts:add(engine_part). }
+                    set names to names+label+" ".
+                } else {
+                    flight_log_event("engine_fault_test_unknown_engine","label="+label).
+                }
+            }
+            local action is "shutdown".
+            if tokens:length >= 3 { set action to tokens[2]. }
+            local limit_pct is 0.
+            if tokens:length >= 4 { set limit_pct to tokens[3]:tonumber(0). }
+            engine_fault_test["faults"]:add(lex("t",tokens[0]:tonumber(0),"parts",parts,"labels",names:trim,
+                "action",action,"limit",limit_pct,"applied",false)).
+        }
+    }
+    set engine_fault_test["armed"] to engine_fault_test["faults"]:length > 0.
+    flight_log_event("engine_fault_test_armed","faults="+engine_fault_test["faults"]:length).
+}
+
+function engine_fault_test_tick {
+    parameter origin_time.
+    if not(defined engine_fault_test) { return. }
+    if not engine_fault_test["armed"] or origin_time < 0 { return. }
+    local elapsed is time:seconds-origin_time.
+    for fault in engine_fault_test["faults"] {
+        if elapsed >= fault["t"] {
+            if not fault["applied"] {
+                set fault["applied"] to true.
+                flight_log_event("engine_fault_injected","labels="+fault["labels"]+"|action="+fault["action"]+
+                    "|limit="+fault["limit"]+"|elapsed="+round(elapsed,1)+"|altitude="+round(ship:altitude,0)+
+                    "|airspeed="+round(ship:airspeed,1)).
+            }
+            for engine_part in fault["parts"] {
+                if fault["action"] = "limit" {
+                    if engine_part:thrustlimit > fault["limit"] { set engine_part:thrustlimit to fault["limit"]. }
+                } else if engine_part:ignition {
+                    engine_part:shutdown.
+                }
+            }
         }
     }
 }
@@ -1410,38 +1703,50 @@ function recovery_rapier_layout {
 function recovery_apply_limits {
     local nerv_failures is 0.
     if defined recovery_engines {
-        for identity in recovery_engines:keys {
-            local entry is recovery_engines[identity].
-            if entry["kind"] = "nerv" and entry["failed"] { set nerv_failures to nerv_failures+1. }
+        local nerv_entries is list().
+        for entry in recovery_engines:values {
+            if entry["kind"] = "nerv" {
+                nerv_entries:add(entry).
+                if entry["failed"] { set nerv_failures to nerv_failures+1. }
+            }
         }
-        for identity in recovery_engines:keys {
-            local entry is recovery_engines[identity].
-            if entry["present"] and defined abort_state and abort_state:haskey("managed") and abort_state["managed"] {
-                local reserve_stop is ship:liquidfuel <= abort_state["lf_reserve"].
-                if entry["kind"] = "rapier" and entry["part"]:mode = "ClosedCycle" and
-                   ship:oxidizer <= abort_state["ox_reserve"] { set reserve_stop to true. }
-                if reserve_stop {
-                    if (entry["desired"] or entry["part"]:ignition) {
-                        flight_log_event("recovery_engine_reserve_stop","id="+identity+"|kind="+entry["kind"]+
-                            "|lf="+ship:liquidfuel+"|ox="+ship:oxidizer).
+        if defined abort_state and abort_state:haskey("managed") and abort_state["managed"] {
+            local fuel_stop is ship:liquidfuel <= abort_state["lf_reserve"].
+            local oxidizer_stop is ship:oxidizer <= abort_state["ox_reserve"].
+            if fuel_stop or oxidizer_stop {
+                for entry in recovery_engines:values {
+                    if entry["present"] {
+                        local engine_part is entry["part"].
+                        if fuel_stop or (entry["kind"] = "rapier" and engine_part:mode = "ClosedCycle") {
+                            if entry["desired"] or engine_part:ignition {
+                                flight_log_event("recovery_engine_reserve_stop","id=part_"+engine_part:uid+"|kind="+entry["kind"]+
+                                    "|lf="+ship:liquidfuel+"|ox="+ship:oxidizer).
+                            }
+                            set entry["desired"] to false.
+                            set entry["fault_since"] to -1.
+                            if engine_part:ignition { engine_part:shutdown. }
+                        }
                     }
-                    set entry["desired"] to false.
-                    set entry["fault_since"] to -1.
-                    if entry["part"]:ignition { entry["part"]:shutdown. }
                 }
             }
-            if entry["kind"] = "nerv" and entry["present"] {
-                local limit_pct is min(entry["original_limit"],entry["part"]:thrustlimit).
-                if nerv_failures > 0 { set limit_pct to min(limit_pct,20). }
-                if nerv_failures >= 2 or entry["failed"] { set limit_pct to 0. }
-                if limit_pct <> entry["limit"] {
-                    flight_log_event("recovery_engine_limit","id="+identity+"|kind=nerv|limit="+limit_pct+"|nervs_out="+nerv_failures).
+        }
+        for entry in nerv_entries {
+            if entry["present"] {
+                local engine_part is entry["part"].
+                local live_limit is engine_part:thrustlimit.
+                local limit_pct is min(entry["original_limit"],live_limit).
+                if nerv_failures > 0 {
+                    set limit_pct to min(limit_pct,20).
+                    if nerv_failures >= 2 or entry["failed"] { set limit_pct to 0. }
                 }
-                set entry["part"]:thrustlimit to limit_pct.
-                set entry["limit"] to limit_pct.
+                if limit_pct <> entry["limit"] {
+                    flight_log_event("recovery_engine_limit","id=part_"+engine_part:uid+"|kind=nerv|limit="+limit_pct+"|nervs_out="+nerv_failures).
+                    set entry["limit"] to limit_pct.
+                }
+                if limit_pct <> live_limit { set engine_part:thrustlimit to limit_pct. }
                 if limit_pct = 0 {
                     set entry["desired"] to false.
-                    if entry["part"]:ignition { entry["part"]:shutdown. }
+                    if engine_part:ignition { engine_part:shutdown. }
                 }
             }
         }
@@ -1476,16 +1781,21 @@ function recovery_power {
     local nerv_lf_rate is 0.
     local usable_lf is max(0,ship:liquidfuel-state["lf_reserve"]).
     local usable_ox is max(0,ship:oxidizer-state["ox_reserve"]).
+    local lf_reserve is state["lf_reserve"].
+    local ox_reserve is state["ox_reserve"].
+    local g0 is constant:g0.
     for kind in list("rapier","nerv") {
+        local is_nerv is kind = "nerv".
         local pattern is "R.A.P.I.E.R".
-        if kind = "nerv" { set pattern to "LV-N". }
-        if (kind = "rapier" and use_rapiers) or (kind = "nerv" and use_nervs) {
+        if is_nerv { set pattern to "LV-N". }
+        if (use_rapiers and not is_nerv) or (use_nervs and is_nerv) {
             for engine_part in ship:partstitledpattern(pattern) {
                 if not engine_blocked_by_abort(kind,engine_part) and not engine_part:flameout {
                     // POSSIBLETHRUST includes the limiter and works before ignition.
                     local engine_force is engine_part:possiblethrust.
-                    local engine_vacuum_force is engine_part:possiblethrustat(0).
-                    local engine_rate is engine_force/(max(1,engine_part:isp)*constant:g0).
+                    local engine_isp is engine_part:isp.
+                    local running is engine_part:ignition.
+                    local engine_rate is engine_force/(max(1,engine_isp)*g0).
                     local lf_ratio is 0.
                     local ox_ratio is 0.
                     local lf_density is 0.005.
@@ -1493,39 +1803,37 @@ function recovery_power {
                     local resources_used is engine_part:consumedresources.
                     for resource_name in resources_used:keys {
                         local consumed is resources_used[resource_name].
-                        if consumed:name = "LiquidFuel" {
+                        local consumed_name is consumed:name.
+                        if consumed_name = "LiquidFuel" {
                             set lf_ratio to consumed:ratio.
                             set lf_density to consumed:density.
-                            if engine_part:ignition {
-                                set usable_lf to min(usable_lf,max(0,consumed:amount-state["lf_reserve"])).
-                            }
-                        }
-                        if consumed:name = "Oxidizer" {
+                            if running { set usable_lf to min(usable_lf,max(0,consumed:amount-lf_reserve)). }
+                        } else if consumed_name = "Oxidizer" {
                             set ox_ratio to consumed:ratio.
                             set ox_density to consumed:density.
-                            if engine_part:ignition {
-                                set usable_ox to min(usable_ox,max(0,consumed:amount-state["ox_reserve"])).
-                            }
+                            if running { set usable_ox to min(usable_ox,max(0,consumed:amount-ox_reserve)). }
                         }
                     }
                     local mixture_mass is lf_ratio*lf_density+ox_ratio*ox_density.
-                    if mixture_mass > 0 and engine_force > 0 and engine_part:isp > 0 and usable_lf > 0 and
+                    if mixture_mass > 0 and engine_force > 0 and engine_isp > 0 and usable_lf > 0 and
                        (ox_ratio = 0 or usable_ox > 0) {
+                        local engine_vacuum_force is engine_part:possiblethrustat(0).
+                        local engine_vacuum_rate is engine_vacuum_force/(max(1,engine_part:vacuumisp)*g0).
+                        local engine_lf_rate is engine_rate*lf_ratio/mixture_mass.
                         set force_kn to force_kn+engine_force.
                         set mass_rate to mass_rate+engine_rate.
                         set vacuum_force to vacuum_force+engine_vacuum_force.
-                        set vacuum_rate to vacuum_rate+engine_vacuum_force/(max(1,engine_part:vacuumisp)*constant:g0).
-                        set lf_rate to lf_rate+engine_rate*lf_ratio/mixture_mass.
+                        set vacuum_rate to vacuum_rate+engine_vacuum_rate.
+                        set lf_rate to lf_rate+engine_lf_rate.
                         set ox_rate to ox_rate+engine_rate*ox_ratio/mixture_mass.
-                        if kind = "rapier" { set healthy_rapiers to healthy_rapiers+1. }
-                        if kind = "nerv" {
+                        if is_nerv {
                             set healthy_nervs to healthy_nervs+1.
                             set nerv_force to nerv_force+engine_force.
                             set nerv_rate to nerv_rate+engine_rate.
                             set nerv_vacuum_force to nerv_vacuum_force+engine_vacuum_force.
-                            set nerv_vacuum_rate to nerv_vacuum_rate+engine_vacuum_force/(max(1,engine_part:vacuumisp)*constant:g0).
-                            set nerv_lf_rate to nerv_lf_rate+engine_rate*lf_ratio/mixture_mass.
-                        }
+                            set nerv_vacuum_rate to nerv_vacuum_rate+engine_vacuum_rate.
+                            set nerv_lf_rate to nerv_lf_rate+engine_lf_rate.
+                        } else { set healthy_rapiers to healthy_rapiers+1. }
                     }
                 }
             }
@@ -1574,17 +1882,18 @@ function recovery_power {
 
 function recovery_throttle {
     parameter requested, floor_ is 0.
-    local command is max(requested,floor_).
+    // Throttle is locked to this, so it runs on every physics tick.
     if defined abort_state and abort_state:haskey("managed") and abort_state["managed"] {
+        if ship:liquidfuel <= abort_state["lf_reserve"] { return 0. }
         // Preserve deliberate coast/alignment burn timing, but give terminal
         // flight and an active terrain escape their protective throttle floor.
-        local terminal_flight is defined step and (step = "TEAM" or step = "landing").
-        local terrain_escape is defined dap and dap:haskey("envelope") and
-            dap["envelope"]:haskey("terrain_state") and dap["envelope"]["terrain_state"] = "pullup".
-        if not(terminal_flight or terrain_escape) { set command to requested. }
-        if ship:liquidfuel <= abort_state["lf_reserve"] { return 0. }
+        if floor_ > requested and not (defined step and (step = "TEAM" or step = "landing")) and
+           not (defined dap and dap:haskey("envelope") and
+                dap["envelope"]:haskey("terrain_state") and dap["envelope"]["terrain_state"] = "pullup") {
+            set floor_ to requested.
+        }
     }
-    return max(0,min(1,command)).
+    return max(0,min(1,max(requested,floor_))).
 }
 
 function recovery_select_mode {

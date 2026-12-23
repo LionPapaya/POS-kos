@@ -15,6 +15,8 @@ function pos_execute_node {
     if maneuver:deltav:mag < 0.1 {
         flight_log_event("maneuver_no_burn_needed","dv="+maneuver:deltav:mag).
         remove maneuver.
+        // Callers read HASNODE/NEXTNODE next; both stay cached for this tick.
+        wait 0.
         return true.
     }
     // Poseidon activates its selected engines before reaching this adapter.

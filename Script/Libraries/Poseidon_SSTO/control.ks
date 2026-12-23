@@ -102,6 +102,7 @@ if not (dap:haskey("setup")) {
         envelope:add("terrain_clear_timer", 0).
         envelope:add("terrain_inhibit_reason", "not_armed").
         envelope:add("terrain_final_captured", false).
+        envelope:add("terrain_glideslope_state", "off").
         dap:add("envelope", envelope).
     }
     // Permit a script reload during a flight: an envelope created by an
@@ -111,6 +112,9 @@ if not (dap:haskey("setup")) {
     }
     if not dap["envelope"]:haskey("terrain_final_captured") {
         dap["envelope"]:add("terrain_final_captured", false).
+    }
+    if not dap["envelope"]:haskey("terrain_glideslope_state") {
+        dap["envelope"]:add("terrain_glideslope_state", "off").
     }
 
     if not dap["envelope"]:haskey("terrain_navigation") {
@@ -264,7 +268,8 @@ function envelope_terrain_projected_clearance {
 }
 
 function envelope_terrain_reset {
-    parameter envelope, terrain_state is "inhibited", inhibit_reason is "not_armed", final_captured is false.
+    parameter envelope, terrain_state is "inhibited", inhibit_reason is "not_armed", final_captured is false,
+        keep_glideslope_scan is false.
     set envelope["terrain_state"] to terrain_state.
     set envelope["terrain_next_scan"] to -999999.
     set envelope["terrain_worst_clearance"] to 999999.
@@ -272,8 +277,14 @@ function envelope_terrain_reset {
     set envelope["terrain_clear_timer"] to 0.
     set envelope["terrain_inhibit_reason"] to inhibit_reason.
     set envelope["terrain_final_captured"] to final_captured.
+    if keep_glideslope_scan { return. }
+    if envelope:haskey("terrain_glideslope_state") { set envelope["terrain_glideslope_state"] to "off". }
+    // Inhibited flight resets on every update; only a used scan needs replacing.
     if envelope:haskey("terrain_navigation") {
-        set envelope["terrain_navigation"] to terrain_scan_state().
+        local scan is envelope["terrain_navigation"].
+        if scan["started_ut"] > -999999 or scan["completed_ut"] > -999999 {
+            set envelope["terrain_navigation"] to terrain_scan_state().
+        }
     }
 }
 
@@ -286,8 +297,13 @@ function envelope_terrain_reset {
 // that same command as sink crosses -45 m/s (flight 417).
 function envelope_terrain_final_sink_limit {
     parameter terrain_config, config_TR.
+    local deepest_command is config_TR["final_profile_min_vertical_speed"].
+    if defined terminal_route and terminal_route:haskey("glide_active") and terminal_route["glide_active"] and
+       ship:altitude-runway_altitude > config_TR["GlideEnergy"]["final_catch_up_height"] {
+        set deepest_command to config_TR["GlideEnergy"]["final_catch_up_vs"].
+    }
     return min(terrain_config["final_inhibit_min_vertical_speed"],
-        config_TR["final_profile_min_vertical_speed"]-config_TR["GoAround"]["vertical_tracking_error"]).
+        deepest_command-config_TR["GoAround"]["vertical_tracking_error"]).
 }
 
 function envelope_terrain_final_cross_track_limit {
@@ -301,10 +317,11 @@ function envelope_terrain_final_cross_track_limit {
 
 function envelope_terrain_landing_inhibit_reason {
     parameter envelope.
-    if defined step and step = "landing" and envelope["terrain_final_captured"] {
+    if not (defined step) { return "". }
+    if step = "landing" and envelope["terrain_final_captured"] {
         return "landing_final_captured".
     }
-    if defined step and step = "TEAM" and defined terminal_route and
+    if step = "TEAM" and defined terminal_route and
        terminal_route:haskey("phase") and terminal_route["phase"] = "final" {
         local terrain_config is AVES["Envelope"]["Terrain"].
         local planned_preflare_pullup is defined terminal_route_debug and
@@ -317,7 +334,7 @@ function envelope_terrain_landing_inhibit_reason {
         local final_geometry is terminal_route_geometry().
         local capture_cross_track is envelope_terrain_final_cross_track_limit(final_geometry["distance"],
             terrain_config,AVES["TerminalRoute"]).
-        local final_capture is terminal_route_final_approach_capture(terminal_route,envelope_terrain_final_sink_limit(terrain_config,AVES["TerminalRoute"]),terrain_config["final_inhibit_max_vertical_speed"],minimum_glideslope_error,0,false,capture_cross_track).
+        local final_capture is terminal_route_final_approach_capture(terminal_route,envelope_terrain_final_sink_limit(terrain_config,AVES["TerminalRoute"]),terrain_config["final_inhibit_max_vertical_speed"],minimum_glideslope_error,0,false,capture_cross_track,terrain_config["final_inhibit_max_speed"]).
         if final_capture["captured"] {
             if planned_preflare_pullup { return "terminal_preflare_pullup". }
             return "terminal_final_captured".
@@ -355,9 +372,7 @@ function envelope_terrain_inhibit_reason {
         return landing_inhibit_reason.
     }
 
-    local surface_velocity is ship:velocity:surface.
-    local ground_track is surface_velocity - ship:up:vector * vdot(surface_velocity,ship:up:vector).
-    if ground_track:mag < terrain_config["arm_min_groundspeed"] {
+    if ship:groundspeed < terrain_config["arm_min_groundspeed"] {
         return "low_groundspeed".
     }
     if alt:radar > terrain_config["arm_max_radar_altitude"] {
@@ -451,9 +466,27 @@ function envelope_terrain_final_approach {
     parameter terrain_config.
     if not (defined step and step = "TEAM" and defined terminal_route and defined runway_altitude) { return lex(). }
     if not terminal_route:haskey("phase") or terminal_route["phase"] <> "final" { return lex(). }
-    return lex("start",runway_start,"heading",runway_heading,"altitude",runway_altitude,
+    local approach is lex("start",runway_start,"heading",runway_heading,"altitude",runway_altitude,
         "margin",terrain_config["final_descent_terrain_margin"],
-        "clearance",terrain_config["final_descent_profile_clearance"]).
+        "clearance",terrain_config["final_descent_profile_clearance"],
+        "steep_distance",AVES["glideslope"]["preflare_start"]).
+    if terminal_route:haskey("final_intercept_active") and terminal_route["final_intercept_active"] {
+        approach:add("intercept",AVES["TerminalRoute"]).
+    }
+    return approach.
+}
+
+// A captured final used to switch terrain protection off outright, so ground
+// rising through the glideslope ahead was flown into. Keep scanning while
+// captured: the steep segment ahead must stay this far under the glideslope,
+// or protection stays armed. Blocked holds until the margin is regained.
+function envelope_terrain_glideslope_state {
+    parameter scan, terrain_config, previous_state.
+    if not scan["glideslope_scanned"] { return "pending". }
+    local required_clearance is terrain_config["final_captured_terrain_clearance"].
+    if previous_state = "blocked" { set required_clearance to required_clearance+terrain_config["final_captured_terrain_release"]. }
+    if scan["glideslope_clearance"] < required_clearance { return "blocked". }
+    return "clear".
 }
 
 // The look-ahead holds the present sink all the way to the ground, as if the
@@ -477,7 +510,9 @@ function envelope_terrain_refresh {
     parameter envelope, terrain_config, dt.
 
     local inhibit_reason is envelope_terrain_inhibit_reason(envelope,terrain_config).
-    if inhibit_reason <> "" {
+    local glideslope_watch is terrain_config["final_captured_terrain_watch"] and
+        (inhibit_reason = "terminal_final_captured" or inhibit_reason = "terminal_preflare_pullup").
+    if inhibit_reason <> "" and not glideslope_watch {
         local final_captured is inhibit_reason = "terminal_final_captured" or
             inhibit_reason = "terminal_preflare_pullup" or
             inhibit_reason = "landing_final_captured".
@@ -488,22 +523,22 @@ function envelope_terrain_refresh {
         }
         return.
     }
-    set envelope["terrain_inhibit_reason"] to "".
-    set envelope["terrain_final_captured"] to false.
-    local navigation_config is terrain_navigation_config(terrain_config["Navigation"]).
+    local navigation_config is terrain_config["Navigation"].
     // A planned departure starts below the cruise terrain margin. Preserve
     // obstacle detection without labelling the checked runway itself a wall.
+    // Only this case edits the tuning, so only it needs a private copy.
     if defined departure_route and (step = "ascent_alignment" or step = "rotate") {
         if departure_route["valid"] {
+            set navigation_config to terrain_navigation_config(navigation_config).
             set navigation_config["clearance"] to min(navigation_config["clearance"],
                 max(navigation_config["departure_min_clearance"],
                     (ship:altitude-departure_runway_altitude)*0.5)).
         }
     }
     local scan is envelope["terrain_navigation"].
-    local horizontal_velocity is ship:velocity:surface-ship:up:vector*vdot(ship:velocity:surface,ship:up:vector).
     local scan_now is time:seconds.
     if scan["paths"]:length = 0 and scan_now >= scan["next_start"] {
+        local horizontal_velocity is ship:velocity:surface-ship:up:vector*vdot(ship:velocity:surface,ship:up:vector).
         local capability is lex("valid",false,"acceleration",0).
         if scan["phase"] = "central" {
             set capability to envelope_terrain_recovery_authority(navigation_config,terrain_config,
@@ -516,6 +551,22 @@ function envelope_terrain_refresh {
         set scan["paths"][0]["recovery_context"] to capability.
     }
     terrain_scan_advance(scan,navigation_config,scan_now).
+    if glideslope_watch {
+        set envelope["terrain_glideslope_state"] to envelope_terrain_glideslope_state(scan,terrain_config,
+            envelope["terrain_glideslope_state"]).
+        if envelope["terrain_glideslope_state"] <> "blocked" {
+            envelope_terrain_reset(envelope,"inhibited",inhibit_reason,true,true).
+            if envelope["state"] = "terrain_pullup" {
+                set envelope["state"] to "normal".
+                set envelope["restore_steering"] to true.
+            }
+            return.
+        }
+    } else {
+        set envelope["terrain_glideslope_state"] to "off".
+    }
+    set envelope["terrain_inhibit_reason"] to "".
+    set envelope["terrain_final_captured"] to false.
     local long_threat is scan["central_margin"] < 0.
     local descent_only is false.
     if long_threat { set descent_only to envelope_terrain_final_descent_only(scan,terrain_config). }
@@ -610,9 +661,14 @@ function envelope_terrain_refresh {
 
 // Entry recovery restores attitude, not a climb: an orbital descent may
 // remain controllable with negative flight-path pitch throughout recovery.
+// The Duna powered-landing glide is an entry too: it descends at 100-150 m/s
+// and a 30 degree pull-up held until the pitch reached 30 degrees climbed from
+// 10 to 18 km and flew past the pad (flights 132, 133, 136).
 function envelope_in_atmospheric_entry {
-    return defined step and (step = "reentry_low" or step = "reentry_mid" or
-        step = "reentry_high" or step = "reentry_int").
+    if not (defined step) { return false. }
+    if step = "ATM_LAND" { return defined atm_land and atm_land:haskey("duna_profile") and
+        atm_land["duna_profile"] and atm_land["phase"] = "glide". }
+    return step:startswith("reentry_").
 }
 
 function envelope_upset_pullup_aoa {
@@ -660,7 +716,8 @@ function vessel_monopropellant_amount {
 }
 
 function envelope_duna_aero_coast {
-    return body_profile_has("powered_landing") and defined step and defined landing_method and landing_method = "powered" and
+    if not body_profile_has("powered_landing") { return false. }
+    return defined step and defined landing_method and landing_method = "powered" and
         not (defined abort_state and abort_state:haskey("managed") and abort_state["managed"]) and
         (step:startswith("reentry_") or (step = "ATM_LAND" and defined substep and
             (substep = "duna_glide" or substep = "duna_pitch_prep"))).
@@ -668,9 +725,15 @@ function envelope_duna_aero_coast {
 
 function envelope_refresh {
     local envelope is dap["envelope"].
+    local live_step is "".
+    if defined step { set live_step to step. }
+    // Phase of an active contingency abort, otherwise empty.
+    local contingency_phase is "".
+    if defined abort_state and abort_state:haskey("active") and abort_state["active"] and
+       abort_state["mode"] = "contingency_abort" { set contingency_phase to abort_state["phase"]. }
     // Once powered braking starts, the Duna controller owns attitude and
     // ground clearance, including the bounce after tail contact.
-    if defined step and step = "ATM_LAND" and defined atm_land and
+    if live_step = "ATM_LAND" and defined atm_land and
        atm_land:haskey("duna_profile") and atm_land["duna_profile"] and
        atm_land["phase"] <> "glide" and atm_land["phase"] <> "pitch_prep" {
         set envelope["restore_steering"] to envelope["restore_steering"] or envelope["state"] <> "normal".
@@ -690,7 +753,7 @@ function envelope_refresh {
     // recovery and its full-throttle floor while the pilot waits to depart.
     // Restrict this ownership to actual ground contact so an unexpected
     // airborne vessel still receives normal protection.
-    if defined step and step = "rendezvous_window" and
+    if live_step = "rendezvous_window" and
        (ship:status = "PRELAUNCH" or ship:status = "LANDED") {
         if envelope["regime"] <> "rendezvous_hold" {
             flight_log_event("rendezvous_hold_protection",
@@ -727,12 +790,10 @@ function envelope_refresh {
     // Keep the dedicated inhibited reason in flight logs: it is a state
     // transition that proves a landing run, rather than an accidental ground
     // state, owned the protection handoff.
-    if (defined step and step = "landing") or
-       (defined abort_state and abort_state:haskey("active") and abort_state["active"] and
-        abort_state["mode"] = "contingency_abort" and
-        (abort_state["phase"] = "final" or abort_state["phase"] = "ground_stop" or
-         abort_state["phase"] = "ocean_ditch" or abort_state["phase"] = "ocean_approach" or
-         abort_state["phase"] = "emergency_final")) {
+    if live_step = "landing" or (contingency_phase <> "" and
+        (contingency_phase = "final" or contingency_phase = "ground_stop" or
+         contingency_phase = "ocean_ditch" or contingency_phase = "ocean_approach" or
+         contingency_phase = "emergency_final")) {
         // Recovery modes replace STEERING's normal dap_steering lock with a
         // direct AoA lock.  Reclaim that lock before clearing the recovery
         // state; otherwise an aerostr-to-aerostr landing handoff never calls
@@ -748,14 +809,12 @@ function envelope_refresh {
         }
         set envelope["state"] to "normal".
         set envelope["regime"] to "landing".
-        if defined abort_state and abort_state["active"] and abort_state["mode"] = "contingency_abort" and
-           (abort_state["phase"] = "ocean_ditch" or abort_state["phase"] = "ocean_approach") {
+        if contingency_phase = "ocean_ditch" or contingency_phase = "ocean_approach" {
             // Ditching deliberately decelerates below the normal stall gate.
             // Preserve clearance/AoA control until actual water contact.
             set envelope["max_aoa"] to contingency_config()["ditch_max_aoa"].
             set envelope["max_bank"] to 0.
-        } else if defined abort_state and abort_state["active"] and abort_state["mode"] = "contingency_abort" and
-                  abort_state["phase"] = "emergency_final" {
+        } else if contingency_phase = "emergency_final" {
             // This touchdown owns its bounded sink/AoA and speed-based power.
             // A GPWS escape or low-speed dive must not replace it at impact.
             set envelope["max_aoa"] to contingency_config()["emergency_land_max_aoa"].
@@ -775,8 +834,8 @@ function envelope_refresh {
     // Above the atmosphere the contingency insertion executive owns its
     // coast/burn timing. A stale atmospheric throttle floor must not burn
     // through the coast or override its alignment-gated insertion command.
-    if defined abort_state and abort_state["active"] and abort_state["mode"] = "contingency_abort" and
-       (abort_state["phase"] = "orbit_coast" or abort_state["phase"] = "orbit_insert") and
+    if contingency_phase <> "" and
+       (contingency_phase = "orbit_coast" or contingency_phase = "orbit_insert") and
        ship:altitude >= ship:body:atm:height {
         set envelope["state"] to "normal".
         set envelope["regime"] to "contingency_orbit".
@@ -822,13 +881,13 @@ function envelope_refresh {
     local dt is max(dap["dt"],0.01).
     local actual_aoa is calc_aoa().
     local aoa_rate is (actual_aoa - envelope["last_aoa"]) / dt.
-    local speed_deceleration is max((envelope["last_speed"] - ship:airspeed) / dt,0).
+    local airspeed_now is ship:airspeed.
     local requested_aoa is dap["aoa"]["target_aoa"].
     local requested_pitch is dap["aerostr"]["targetPitch"].
 
     // During launch or rotate phases, disable envelope upset interventions
     // to avoid interfering with ascent/initial rotation maneuvers.
-    if defined step and (step = "launch" or step = "rotate") {
+    if live_step = "launch" or live_step = "rotate" {
         envelope_terrain_reset(envelope).
         set envelope["rcs_assist"] to false.
         set envelope["pitchdown_timer"] to 0.
@@ -840,11 +899,9 @@ function envelope_refresh {
         return.
     }
 
-    if dap["dap_mode"] = "css" and dap["str_mode"] = "aoa" {
-        set requested_aoa to dap["css"]["last_aoa"].
-    }
-    if dap["dap_mode"] = "css" and dap["str_mode"] = "aerostr" {
-        set requested_pitch to dap["css"]["pitch_out"].
+    if dap["dap_mode"] = "css" {
+        if dap["str_mode"] = "aoa" { set requested_aoa to dap["css"]["last_aoa"]. }
+        if dap["str_mode"] = "aerostr" { set requested_pitch to dap["css"]["pitch_out"]. }
     }
 
     // Atmospheric envelope interventions are unnecessary above the body's
@@ -867,40 +924,32 @@ function envelope_refresh {
         return.
     }
 
-    set envelope["max_aoa"] to config_envelope["max_aoa_normal"].
-    set envelope["max_bank"] to config_envelope["max_bank_normal"].
-    set envelope["regime"] to "normal".
-    if ship:airspeed < config_envelope["entry_speed"] {
-        if ship:airspeed >= config_envelope["high_speed"] {
-            set envelope["max_aoa"] to config_envelope["max_aoa_high_speed"].
-            set envelope["max_bank"] to config_envelope["max_bank_high_speed"].
-            set envelope["regime"] to "high_speed".
-        }
-    } else {
-        set envelope["max_aoa"] to config_envelope["max_aoa_entry"].
-        set envelope["max_bank"] to config_envelope["max_bank_entry"].
-        set envelope["regime"] to "entry".
-    }
-    if ship:airspeed < config_envelope["low_speed"] {
-        set envelope["max_aoa"] to config_envelope["max_aoa_low_speed"].
-        set envelope["max_bank"] to config_envelope["max_bank_low_speed"].
-        set envelope["regime"] to "low_speed".
-    }
+    local speed_regime is "normal".
+    if airspeed_now < config_envelope["low_speed"] { set speed_regime to "low_speed". }
+    else if airspeed_now >= config_envelope["entry_speed"] { set speed_regime to "entry". }
+    else if airspeed_now >= config_envelope["high_speed"] { set speed_regime to "high_speed". }
+    set envelope["max_aoa"] to config_envelope["max_aoa_"+speed_regime].
+    set envelope["max_bank"] to config_envelope["max_bank_"+speed_regime].
+    set envelope["regime"] to speed_regime.
 
-    set envelope["min_throttle"] to 0.
-    if ship:status = "FLYING" and ship:airspeed < config_envelope["low_speed"] {
-        local speed_deficit is envelope_clamp((config_envelope["low_speed"] - ship:airspeed) / max(config_envelope["low_speed"] - config_envelope["minimum_safe_speed"],1),0,1).
+    local throttle_floor is 0.
+    if speed_regime = "low_speed" and ship:status = "FLYING" {
+        local speed_deceleration is max((envelope["last_speed"] - airspeed_now) / dt,0).
+        local speed_deficit is envelope_clamp((config_envelope["low_speed"] - airspeed_now) / max(config_envelope["low_speed"] - config_envelope["minimum_safe_speed"],1),0,1).
         local deceleration_demand is envelope_clamp(speed_deceleration / 10,0,1).
-        set envelope["min_throttle"] to min(1,config_envelope["low_speed_throttle"] + speed_deficit * 0.25 + deceleration_demand * 0.10).
+        set throttle_floor to min(1,config_envelope["low_speed_throttle"] + speed_deficit * 0.25 + deceleration_demand * 0.10).
     }
+    set envelope["min_throttle"] to throttle_floor.
 
     envelope_terrain_refresh(envelope,config_envelope["Terrain"],dt).
 
     // RCS is reserved for the thin-atmosphere portion of flight.  The
     // pitch-down detector is deliberately very sensitive: a rising AoA while
     // the controller is commanding down can become unrecoverable quickly.
-    local rcs_available is ship:body:atm:exists and ship:altitude >= AVES["TEAMAltitude"] and not envelope_duna_aero_coast().
-    if envelope["state"] = "terrain_pullup" {
+    // Airless flight returned above.
+    local rcs_available is ship:altitude >= AVES["TEAMAltitude"] and not envelope_duna_aero_coast().
+    local protection_state is envelope["state"].
+    if protection_state = "terrain_pullup" {
         // GPWS is deliberately not routed through the upset recovery's
         // zero-AoA phase.  Terrain escape needs an immediate controlled pull-up.
         set envelope["max_aoa"] to config_envelope["Terrain"]["pullup_aoa"].
@@ -916,41 +965,43 @@ function envelope_refresh {
             rcs off.
         }
         set envelope["last_aoa"] to actual_aoa.
-        set envelope["last_speed"] to ship:airspeed.
+        set envelope["last_speed"] to airspeed_now.
         set envelope["last_pitch_error"] to (requested_pitch - pitch_for()).
         return.
     }
 
     local aoa_error is actual_aoa - requested_aoa.
     local pitch_error is requested_pitch - pitch_for().
-    local pitchdown_failure is rcs_available and requested_aoa < actual_aoa and aoa_error > config_envelope["rcs_error_aoa"] and aoa_rate > 0.
-    if pitchdown_failure {
-        set envelope["pitchdown_timer"] to envelope["pitchdown_timer"] + dt.
-    } else {
-        set envelope["pitchdown_timer"] to 0.
+    // Without RCS neither assist can engage, so neither timer may accumulate.
+    local pitchdown_seconds is 0.
+    local authority_seconds is 0.
+    if rcs_available {
+        if aoa_rate > 0 and aoa_error > config_envelope["rcs_error_aoa"] {
+            set pitchdown_seconds to envelope["pitchdown_timer"] + dt.
+        }
+        if dap["str_mode"] = "aerostr" and abs(pitch_error) > config_envelope["rcs_error_general"] and
+           abs(pitch_error) >= abs(envelope["last_pitch_error"]) {
+            set authority_seconds to envelope["authority_timer"] + dt.
+        }
     }
+    set envelope["pitchdown_timer"] to pitchdown_seconds.
+    set envelope["authority_timer"] to authority_seconds.
 
-    local general_failure is rcs_available and dap["str_mode"] = "aerostr" and abs(pitch_error) > config_envelope["rcs_error_general"] and abs(pitch_error) >= abs(envelope["last_pitch_error"]).
-    if general_failure {
-        set envelope["authority_timer"] to envelope["authority_timer"] + dt.
-    } else {
-        set envelope["authority_timer"] to 0.
-    }
-
-    local upset_candidate is actual_aoa > config_envelope["upset_aoa"] and requested_aoa < actual_aoa - config_envelope["rcs_error_aoa"].
-    if upset_candidate or (abs(roll_for()) > 135 and envelope["max_bank"] < 135) {
+    local upset_ready is protection_state = "normal" or protection_state = "authority_assist".
+    if (actual_aoa > config_envelope["upset_aoa"] and aoa_error > config_envelope["rcs_error_aoa"]) or
+       (envelope["max_bank"] < 135 and abs(roll_for()) > 135) {
         set envelope["upset_timer"] to envelope["upset_timer"] + dt.
-    } else if envelope["state"] = "normal" or envelope["state"] = "authority_assist" {
+        if upset_ready and envelope["upset_timer"] >= config_envelope["upset_confirm_time"] {
+            set protection_state to "upset_zero_aoa".
+            set envelope["state"] to protection_state.
+            set envelope["stable_timer"] to 0.
+            set envelope["rcs_assist"] to rcs_available.
+        }
+    } else if upset_ready {
         set envelope["upset_timer"] to 0.
     }
 
-    if (envelope["state"] = "normal" or envelope["state"] = "authority_assist") and envelope["upset_timer"] >= config_envelope["upset_confirm_time"] {
-        set envelope["state"] to "upset_zero_aoa".
-        set envelope["stable_timer"] to 0.
-        set envelope["rcs_assist"] to rcs_available.
-    }
-
-    if envelope["state"] = "upset_zero_aoa" {
+    if protection_state = "upset_zero_aoa" {
         set envelope["min_throttle"] to 1.
         set envelope["rcs_assist"] to rcs_available.
         if actual_aoa <= config_envelope["recovery_safe_aoa"] and aoa_rate <= 0 {
@@ -961,7 +1012,7 @@ function envelope_refresh {
                     "|release_aoa="+round(min(config_envelope["recovery_safe_aoa"],envelope["max_aoa"]),2)).
             }
         }
-    } else if envelope["state"] = "upset_pullup" {
+    } else if protection_state = "upset_pullup" {
         set envelope["min_throttle"] to 1.
         set envelope["rcs_assist"] to rcs_available.
         local entry_recovery is envelope_in_atmospheric_entry().
@@ -979,7 +1030,8 @@ function envelope_refresh {
             set envelope["stable_timer"] to 0.
         }
     } else {
-        if envelope["pitchdown_timer"] >= config_envelope["rcs_pitchdown_confirm_time"] or envelope["authority_timer"] >= config_envelope["rcs_general_confirm_time"] {
+        if rcs_available and (pitchdown_seconds >= config_envelope["rcs_pitchdown_confirm_time"] or
+           authority_seconds >= config_envelope["rcs_general_confirm_time"]) {
             set envelope["rcs_assist"] to true.
             set envelope["state"] to "authority_assist".
         }
@@ -997,10 +1049,11 @@ function envelope_refresh {
         }
     }
 
-    if not rcs_available and not(envelope["state"] = "upset_zero_aoa" or envelope["state"] = "upset_pullup") {
-        set envelope["rcs_assist"] to false.
-        if envelope["state"] = "authority_assist" {
-            set envelope["state"] to "normal".
+    if not rcs_available {
+        set protection_state to envelope["state"].
+        if protection_state <> "upset_zero_aoa" and protection_state <> "upset_pullup" {
+            set envelope["rcs_assist"] to false.
+            if protection_state = "authority_assist" { set envelope["state"] to "normal". }
         }
     }
     if envelope["rcs_assist"] {
@@ -1010,7 +1063,7 @@ function envelope_refresh {
     }
 
     set envelope["last_aoa"] to actual_aoa.
-    set envelope["last_speed"] to ship:airspeed.
+    set envelope["last_speed"] to airspeed_now.
     set envelope["last_pitch_error"] to pitch_error.
 }
 
@@ -1065,8 +1118,9 @@ if not (dap:haskey("update")) {
     if not dap["setup_done"]{
         dap:setup().
     }
-    set dap["dt"] to time:seconds - dap["l_t"].
-    set dap["l_t"] to time:seconds.
+    local update_ut is time:seconds.
+    set dap["dt"] to update_ut - dap["l_t"].
+    set dap["l_t"] to update_ut.
     if defined abort_state and abort_state:haskey("managed") and abort_state["managed"] {
         recovery_apply_limits().
     }
@@ -1081,7 +1135,8 @@ if not (dap:haskey("update")) {
         // coast timing and permits thrust only after actual alignment.
         set dap["envelope"]["min_throttle"] to 0.
     }
-    if not(dap["dap_mode_set"]["dapmode"] = dap["dap_mode"] and dap["dap_mode_set"]["str_mode"] = dap["str_mode"]){
+    local mode_set is dap["dap_mode_set"].
+    if mode_set["dapmode"] <> dap["dap_mode"] or mode_set["str_mode"] <> dap["str_mode"] {
         if dap["dap_mode"] = "auto" and dap["str_mode"] = "aerostr"{
             dap:set_aerostr_auto().
         }else if dap["dap_mode"] = "auto" and dap["str_mode"] = "aoa"{
@@ -1100,34 +1155,35 @@ if not (dap:haskey("update")) {
         }
         if dap["str_mode"] = "aerostr"{
             aerostr().
-                set dap["aerostr"]["targetDirection"] to dap["aerostr"]["turn_heading"].
-                set dap["aerostr"]["targetPitch"] to dap["aerostr"]["turn_pitch"]+dap["aerostr"]["distance_pitch"].
-                set dap["aerostr"]["targetRoll"] to dap["aerostr"]["turn_roll"].
-                envelope_apply_aerostr_limits().
+            local aero_state is dap["aerostr"].
+            set aero_state["targetDirection"] to aero_state["turn_heading"].
+            set aero_state["targetPitch"] to aero_state["turn_pitch"]+aero_state["distance_pitch"].
+            set aero_state["targetRoll"] to aero_state["turn_roll"].
+            envelope_apply_aerostr_limits().
         }
         if dap["str_mode"] = "aoa"{
             envelope_apply_aoa_limits().
-            if ship:altitude > aves["teamALTITUDE"] {
-                set dap["aoa"]["smooth_target_aoa"] to changeRate(dap["aoa"]["smooth_target_aoa"], dap["aoa"]["target_aoa"],dap["dt"], AVES["Pitch_rate"]["high"]).
-                set dap["aoa"]["smooth_target_bank"] to changeRate(dap["aoa"]["smooth_target_bank"], dap["aoa"]["target_bank"],dap["dt"], AVES["Rotation_rate"]["high"]).
-            } else {
-                set dap["aoa"]["smooth_target_aoa"] to changeRate(dap["aoa"]["smooth_target_aoa"], dap["aoa"]["target_aoa"],dap["dt"], AVES["Pitch_rate"]["low"]).
-                set dap["aoa"]["smooth_target_bank"] to changeRate(dap["aoa"]["smooth_target_bank"], dap["aoa"]["target_bank"],dap["dt"], AVES["Rotation_rate"]["low"]).
+            local aoa_state is dap["aoa"].
+            local maximum_bank is dap["envelope"]["max_bank"].
+            local rate_band is "low".
+            if ship:altitude > AVES["TEAMAltitude"] { set rate_band to "high". }
+            local pitch_rate is AVES["Pitch_rate"][rate_band].
+            local smooth_aoa is min(dap["envelope"]["max_aoa"],
+                changeRate(aoa_state["smooth_target_aoa"],aoa_state["target_aoa"],dap["dt"],pitch_rate)).
+            local smooth_bank is max(-maximum_bank,min(maximum_bank,
+                changeRate(aoa_state["smooth_target_bank"],aoa_state["target_bank"],dap["dt"],AVES["Rotation_rate"][rate_band]))).
+            set aoa_state["smooth_target_aoa"] to smooth_aoa.
+            set aoa_state["smooth_target_bank"] to smooth_bank.
+            local requested_baseline is aoa_state["base_pitch"].
+            if requested_baseline = 0 and not aoa_state["base_pitch_override"] {
+                set requested_baseline to pitch_for_prograde().
             }
-            set dap["aoa"]["smooth_target_aoa"] to min(dap["aoa"]["smooth_target_aoa"],dap["envelope"]["max_aoa"]).
-            set dap["aoa"]["smooth_target_bank"] to envelope_clamp(dap["aoa"]["smooth_target_bank"],-dap["envelope"]["max_bank"],dap["envelope"]["max_bank"]).
-            local baseline_rate_band is "low".
-            if ship:altitude > AVES["TEAMAltitude"] { set baseline_rate_band to "high". }
-            local requested_baseline is pitch_for_prograde().
-            if dap["aoa"]["base_pitch_override"] or dap["aoa"]["base_pitch"] <> 0 {
-                set requested_baseline to dap["aoa"]["base_pitch"].
-            }
-            set dap["aoa"]["requested_base_pitch"] to requested_baseline.
-            set dap["aoa"]["smooth_base_pitch"] to dap_smooth_baseline(
-                dap["aoa"]["smooth_base_pitch"],requested_baseline,dap["dt"],AVES["Pitch_rate"][baseline_rate_band]).
-            aoa_bank_management(dap["aoa"]["smooth_target_aoa"],dap["aoa"]["smooth_target_bank"],dap["aoa"]["smooth_base_pitch"]).
-            set dap["aoa"]["base_pitch"] to 0.
-            set dap["aoa"]["base_pitch_override"] to false.
+            set aoa_state["requested_base_pitch"] to requested_baseline.
+            local smooth_baseline is dap_smooth_baseline(aoa_state["smooth_base_pitch"],requested_baseline,dap["dt"],pitch_rate).
+            set aoa_state["smooth_base_pitch"] to smooth_baseline.
+            aoa_bank_management(smooth_aoa,smooth_bank,smooth_baseline).
+            set aoa_state["base_pitch"] to 0.
+            set aoa_state["base_pitch_override"] to false.
             if defined ascent_alignment_debug and step = "ascent_alignment" {
                 set dap["aoa"]["aoa_pitch"] to terrain_alignment_pitch(dap["aoa"]["aoa_pitch"],ascent_alignment_debug,AVES["Ascent"]).
             }
@@ -1204,7 +1260,9 @@ if not (dap:haskey("update")) {
 
         }
     }
-    if ((dap["envelope"]["state"] = "upset_zero_aoa" or dap["envelope"]["state"] = "upset_pullup") and dap["str_mode"] <> "vector") or dap["envelope"]["state"] = "terrain_pullup" {
+    local protection_state is dap["envelope"]["state"].
+    if protection_state = "terrain_pullup" or
+       (dap["str_mode"] <> "vector" and (protection_state = "upset_zero_aoa" or protection_state = "upset_pullup")) {
         envelope_run_recovery().
         dap_protection_handoff(true).
     } else {
@@ -1313,8 +1371,9 @@ if not(dap:haskey("set_css")) {
 
 function engine_blocked_by_abort {
     parameter engine_type, engine_part, check_reserves is true.
-    if defined recovery_engines and recovery_engines:haskey("part_"+engine_part:uid) {
-        local entry is recovery_engines["part_"+engine_part:uid].
+    local identity is "part_"+engine_part:uid.
+    if defined recovery_engines and recovery_engines:haskey(identity) {
+        local entry is recovery_engines[identity].
         if entry["failed"] or entry["isolated"] { return true. }
     }
     if check_reserves and defined abort_state and abort_state:haskey("managed") and abort_state["managed"] {
@@ -1325,8 +1384,8 @@ function engine_blocked_by_abort {
     if not(defined abort_state) { return false. }
     if not abort_state:haskey("engines") { return false. }
     if not abort_state["engines"]:haskey(engine_type) { return false. }
-    if not abort_state["engines"][engine_type]:haskey("failed_ids") { return false. }
-    return abort_state["engines"][engine_type]["failed_ids"]:haskey("part_" + engine_part:uid).
+    local family is abort_state["engines"][engine_type].
+    return family:haskey("failed_ids") and family["failed_ids"]:haskey(identity).
 }
 
 function rapierson{

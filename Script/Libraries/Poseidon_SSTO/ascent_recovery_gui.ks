@@ -528,7 +528,7 @@ function ascent_recovery_render {
     }
     set ascent_display_footer:text to "OWNER "+model["owner"]+" / "+snapshot["receiver_phase"]+
         " | THR "+round(sample["throttle"]*100)+"% | LF "+round(ship:liquidfuel)+" / Ox "+round(ship:oxidizer)+
-        char(10)+"RAPIER "+sample["rapier_mode"]+"/"+sample["rapiers"]+" | NERV "+sample["nervs"]+
+        char(10)+"RAPIER "+sample["rapier_mode"]+" "+ascent_display_onoff(sample["rapiers"])+" | NERV "+ascent_display_onoff(sample["nervs"])+
         " | DUMP "+dump_text+" | reserves LF "+ascent_recovery_get(state,"lf_reserve","--")+
         " / Ox "+ascent_recovery_get(state,"ox_reserve","--")+
         char(10)+Lastest_status.

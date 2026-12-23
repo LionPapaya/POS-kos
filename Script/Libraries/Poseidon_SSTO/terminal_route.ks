@@ -1,4 +1,5 @@
 RUNONCEPATH("0:/Libraries/lib_body_env.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/terminal_energy.ks").
 // Terminal-area route and energy manager for Poseidon.
 //
 // The planner deliberately separates energy management from final approach:
@@ -125,8 +126,49 @@ global terminal_route_debug is lex(
     "landing_pullup_margin", 0,
     "landing_pullup_response_delay", 0,
     "go_around_reason", "",
+    "go_around_count", 0,
+    "circuit_climb_vs", 0,
+    "circuit_throttle_scale", 1,
+    "circuit_ceiling", 0,
+    // Glide energy management (terminal_energy.ks).
+    "glide_active", false,
+    "glide_class", "inactive",
+    "brake_fraction", 0,
+    "brake_request", 0,
+    "brake_angle", 0,
+    "brake_variable", false,
+    "brake_authority", 0,
+    "glide_loss_scale", 1,
+    "glide_range_clean", 0,
+    "glide_range_nominal", 0,
+    "glide_range_full", 0,
+    "glide_route_distance", 0,
+    "glide_target_energy", 0,
+    "glide_nominal_error", 0,
+    "glide_excess_energy", 0,
+    "glide_natural_altitude", 0,
+    "glide_vs_command", 0,
+    "glide_vertical_reference", "none",
+    "glide_measured_loss", 0,
+    "glide_predicted_loss", 0,
+    "s_turn_active", false,
+    "s_turn_offset", 0,
+    "route_extension", 0,
+    "route_candidate", "none",
+    "shortest_glide_margin", 0,
     "last_log_time", -1
 ).
+
+// Route values that only the flight log reads, copied under the same name.
+global terminal_route_logged_fields is list(
+    "preflare_anticipation_active","preflare_predictive_fraction","preflare_pitch_floor_fraction",
+    "preflare_arrest_distance","preflare_profile_deficit_height","preflare_absolute_arrest_height",
+    "preflare_clearance_margin","preflare_clearance_used","preflare_target_vertical_speed",
+    "preflare_preview_seconds","preflare_preview_distance","preflare_preview_feedforward_vs",
+    "preflare_altitude_correction","preflare_response_delay","preflare_vertical_deceleration",
+    "descent_arrest_margin","descent_arrest_height",
+    "pullup_far_valid","pullup_far_age","pullup_far_lift","pullup_far_raw_accel","pullup_far_accel",
+    "propulsion_mode","propulsion_throttle","dump_lf_floor","dump_lf_paired_floor","dump_ox_floor").
 
 // Set true from the terminal to show the active route waypoint.  It defaults
 // off so normal flights do not add navigation visuals.
@@ -141,6 +183,10 @@ if not(defined terminal_route_target_arrow_active) {
 if not(defined terminal_route_runway_change_request) {
     global terminal_route_runway_change_request is "".
 }
+
+// The threshold height already applied to runway_altitude. Selecting a runway
+// restores the catalog height, which allows one new correction.
+global terminal_route_surveyed_altitude is -999999.
 
 function terminal_route_available_runways {
     parameter location_name.
@@ -163,6 +209,10 @@ function terminal_route_available_runways {
 // alone so an unloaded terrain sample cannot drop the reference to zero.
 function terminal_route_apply_threshold_altitude {
     if not (defined runway_start) or not (defined runway_altitude) { return. }
+    // Correct a selected runway once. Near KSC the terrain can briefly read
+    // without its pavement, and a second pass took the reference another 4.3 m
+    // down: flight 443 flared for ground below the runway and touched 100 m short.
+    if terminal_route_surveyed_altitude = runway_altitude { return. }
     local surveyed is runway_start:terrainheight.
     local bias is runway_altitude-surveyed.
     local limit is AVES["Landing"]["threshold_altitude_bias"].
@@ -172,6 +222,7 @@ function terminal_route_apply_threshold_altitude {
         flight_log_event("runway_altitude_threshold","catalog="+round(runway_altitude,2)+
             "|threshold="+round(surveyed,2)+"|bias="+round(bias,2)).
         set runway_altitude to surveyed.
+        set terminal_route_surveyed_altitude to surveyed.
     }
 }
 
@@ -225,6 +276,80 @@ function terminal_route_change_runway {
     return lex("success",true,"message","Runway changed to " + Location + " runway " + runway_nr).
 }
 
+// Diagnostic fields that only the sampled logger reads are copied when a
+// sample is close, not on every guidance update. The displays read the fields
+// that are always written. High logging samples every update. The landing
+// keeps the last TEAM values, so they stay live while a handoff is timed.
+function terminal_route_debug_due {
+    parameter route.
+    if not (defined POS_LOG_NEXT_SAMPLE_TIME) { return true. }
+    if route["landing_stable_since"] >= 0 or route["preflare_stable_since"] >= 0 { return POS_LOG_LEVEL > 1. }
+    if POS_LOG_LEVEL = 2 { return time:seconds+0.3 >= POS_LOG_NEXT_SAMPLE_TIME. }
+    return POS_LOG_LEVEL > 2.
+}
+
+// Distances between the fixes, and the turns along the legs behind the active
+// target, change only when a route is built or re-planned. terminal_route_legs
+// measures them once; anything that moves a fix must call the reset.
+function terminal_route_legs {
+    parameter route.
+    if not route:haskey("legs") {
+        route:add("legs",lex(
+            "final",calcdistance_m(route["final_fix"],runway_start),
+            "base",calcdistance_m(route["base_fix"],route["final_fix"]),
+            "downwind",calcdistance_m(route["downwind_fix"],route["base_fix"]),
+            "turn_key","","entry_heading",-1,"later_turns",0)).
+    }
+    return route["legs"].
+}
+
+function terminal_route_legs_reset {
+    parameter route.
+    if route:haskey("legs") { route:remove("legs"). }
+}
+
+// Heading of the first leg behind the active target (-1: none) and the sum of
+// the heading changes after it, in degrees with each corner capped at 180.
+function terminal_route_later_turns {
+    parameter route, route_target.
+    local fix_legs is terminal_route_legs(route).
+    local phase is route["phase"].
+    // The localizer target moves with the aircraft, so its legs do too.
+    local moving_target is phase = "base" and route["laythe_localizer_active"].
+    local turn_key is phase+route["hold_index"].
+    if fix_legs["turn_key"] = turn_key and not moving_target { return fix_legs. }
+    local points is list().
+    if phase = "intercept" or phase = "hold" {
+        local point_index is route["hold_index"]+1.
+        until point_index > 4 {
+            points:add(route["hold_points"][mod(point_index,4)]).
+            set point_index to point_index+1.
+        }
+        points:add(route["downwind_fix"]).
+    }
+    if phase <> "base" { points:add(route["base_fix"]). }
+    points:add(route["final_fix"]).
+    points:add(runway_start).
+    local last_point is route_target.
+    local entry_heading is -1.
+    local previous_heading is 0.
+    local later_turns is 0.
+    for next_point in points {
+        if calcdistance_m(last_point,next_point) > 1 {
+            local leg_heading is heading_between(last_point,next_point).
+            if entry_heading < 0 { set entry_heading to leg_heading. }
+            else { set later_turns to later_turns+min(180,abs(normalized_heading_error(leg_heading,previous_heading))). }
+            set previous_heading to leg_heading.
+        }
+        set last_point to next_point.
+    }
+    set fix_legs["entry_heading"] to entry_heading.
+    set fix_legs["later_turns"] to later_turns.
+    set fix_legs["turn_key"] to turn_key.
+    if moving_target { set fix_legs["turn_key"] to "". }
+    return fix_legs.
+}
+
 // Pure switching laws: keep logging and vessel access in the flight callers.
 function approach_brake_band {
     parameter prior_brake, measured_speed, engage_speed, release_speed.
@@ -266,11 +391,21 @@ function terminal_sink_arrest_prediction {
     local response_delay is prediction_config["response_delay_seconds"]+
         heavy_ratio*prediction_config["heavy_mass_delay_seconds"].
     set response_delay to max(0,response_delay-max(0,response_delay_credit)).
-    local vertical_deceleration is max(0.1,
-        prediction_config["reference_vertical_deceleration"]*capability_ratio).
+    local vertical_deceleration is 0.1.
     if available_vertical_acceleration >= 0 {
         set vertical_deceleration to max(0.1,available_vertical_acceleration).
+    } else {
+        set vertical_deceleration to max(0.1,
+            prediction_config["reference_vertical_deceleration"]*capability_ratio).
     }
+    return terminal_sink_arrest_solution(measured_vs,target_vs,horizontal_speed,
+        response_delay,vertical_deceleration,capability_ratio).
+}
+
+// Height and distance to unwind the sink with a known delay and deceleration.
+// A second target sink for the same aircraft state reuses both.
+function terminal_sink_arrest_solution {
+    parameter measured_vs, target_vs, horizontal_speed, response_delay, vertical_deceleration, capability_ratio.
     local sink_speed is max(0,-measured_vs).
     local target_sink_speed is max(0,-target_vs).
     local sink_excess is max(0,sink_speed-target_sink_speed).
@@ -309,8 +444,12 @@ function terminal_final_profile_command {
             heavy_ratio*prediction_config["heavy_mass_delay_seconds"])).
     }
     local lookahead_distance is closure_speed*lookahead_seconds.
-    local preview_profile is calculate_glideslope_profile(
-        distance_to_threshold-lookahead_distance,runway_height_asl,glideslope_config).
+    // Without a preview both profiles are the same point.
+    local preview_profile is profile.
+    if lookahead_distance <> 0 {
+        set preview_profile to calculate_glideslope_profile(
+            distance_to_threshold-lookahead_distance,runway_height_asl,glideslope_config).
+    }
     local profile_error is profile["altitude"]-measured_altitude_asl.
     // Release anticipation smoothly when above the reference. It must never
     // mask the need to descend back onto the path (flight 407).
@@ -422,11 +561,10 @@ function terminal_route_paired_lf_dump_floor {
 function terminal_route_healthy_rapier_count {
     local healthy is 0.
     if defined recovery_engines {
-        for identity in recovery_engines:keys {
-            local entry is recovery_engines[identity].
-            if entry["kind"] = "rapier" and entry["present"] and not entry["failed"] and
-               not entry["isolated"] and entry["part"]:thrustlimit > 0 and not entry["part"]:flameout {
-                set healthy to healthy+1.
+        for entry in recovery_engines:values {
+            if entry["kind"] = "rapier" and entry["present"] and not entry["failed"] and not entry["isolated"] {
+                local engine_part is entry["part"].
+                if engine_part:thrustlimit > 0 and not engine_part:flameout { set healthy to healthy+1. }
             }
         }
         return healthy.
@@ -787,7 +925,11 @@ function terminal_final_descent_recovery {
         arrest_allowed is true.
     local config_GA is config_TR["GoAround"].
     local clearance_valid is clearance = 999999 or clearance > config_GA["minimum_altitude"].
-    local profile_recovery is profile_error >= config_GA["vertical_profile_error"].
+    // Far out and high there is nothing to recover: a final entered below
+    // its profile waits level for it (flight 347 fired thrust 20 km out with
+    // 3.9 km of clearance). Only the landing final or low clearance qualifies.
+    local profile_recovery is profile_error >= config_GA["vertical_profile_error"] and
+        (arrest_allowed or clearance < config_GA["vertical_recovery_clearance"]).
     local arrest_recovery is arrest_allowed and not safe_preflare_commit and
         sink_arrest_margin <= config_GA["vertical_recovery_arrest_margin"] and
         (clearance = 999999 or clearance > config_GA["minimum_altitude"]).
@@ -841,9 +983,17 @@ function terminal_route_rejoin_team {
     set rebuilt_route["laythe_circuit_start_lf"] to previous_route["laythe_circuit_start_lf"].
     flight_log_event("terminal_phase","from=go_around|to="+rebuilt_route["phase"]+
         "|reason=climb_established").
+    local rejoin_geometry is terminal_route_geometry().
     flight_log_event("terminal_team_rejoin","reason=climb_established|runway="+Location+"_"+runway_nr+
         "|altitude="+round(ship:altitude-runway_altitude,1)+"|airspeed="+round(ship:airspeed,1)+
         "|vertical_speed="+round(ship:verticalspeed,2)+"|go_arounds="+rebuilt_route["go_around_count"]+
+        "|go_around_reason="+rebuilt_route["go_around_reason"]+
+        "|side="+rebuilt_route["side"]+"|alignment_error="+round(rebuilt_route["circuit_alignment_error"],1)+
+        "|base_offset="+round(rebuilt_route["circuit_base_offset"],1)+
+        "|downwind_fix_distance="+round(calcdistance_m(ship:geoposition,rebuilt_route["downwind_fix"]),1)+
+        "|route_distance="+round(terminal_route_remaining_distance(rebuilt_route),1)+
+        "|along_track="+round(rejoin_geometry["along_track"],1)+"|cross_track="+round(rejoin_geometry["cross_track"],1)+
+        "|energy_height="+round(terminal_route_energy_height(),1)+
         "|liquid_fuel="+round(ship:liquidfuel,1)).
     return rebuilt_route.
 }
@@ -856,6 +1006,87 @@ function terminal_energy_throttle {
     local speed_request is max(0,(propulsion_config["throttle_speed"]*speed_scale-measured_speed)*propulsion_config["speed_assist_gain"]).
     return lex("energy",energy_request,"speed",speed_request,
         "command",min(propulsion_config["maximum_throttle"],max(energy_request,speed_request))).
+}
+
+function terminal_scaled_assist {
+    parameter assist, energy_scale, config_TR.
+    // Scale the throttle the request asks for, not a deficit far beyond it.
+    local energy_request is min(config_TR["Propulsion"]["maximum_throttle"],assist["energy"])*energy_scale.
+    return lex("energy",energy_request,"speed",assist["speed"],
+        "command",min(config_TR["Propulsion"]["maximum_throttle"],max(energy_request,assist["speed"]))).
+}
+
+// The circuit after a go-around starts low and far short of the energy its
+// glide budget wants, so the energy assist runs at its limit. The circuit's
+// descent turned that thrust into speed instead: 450-480 m/s, turns several
+// kilometres wide, and on base the speed became height, so final began
+// 600-950 m above the profile (simulator, KSC 09). The route target on base
+// is the steep glideslope stretched over the whole remaining route, higher
+// than the aircraft can descend from before final. Fly that circuit under
+// power near approach speed against a path it can descend to the final fix:
+// excess speed climbs up to the path, less the height base adds shedding
+// speed; above it the energy assist stops and the circuit descends to it.
+function terminal_powered_circuit_active {
+    parameter route.
+    if not route:haskey("go_around_count") or route["go_around_count"] < 1 { return false. }
+    if not AVES["TerminalRoute"]["GoAround"]["powered_rejoin"] { return false. }
+    if route["phase"] = "final" or route["phase"] = "go_around" { return false. }
+    return not body_profile_has("wheeled_circuit").
+}
+
+function terminal_powered_circuit_throttle_scale {
+    parameter measured_speed, circuit_speed, config_GA.
+    return max(0,min(1,1-(measured_speed-circuit_speed)/max(1,config_GA["circuit_speed_taper"]))).
+}
+
+// Highest altitude, at this route distance, from which the final fix is
+// still reached at its ceiling descending no steeper than the gradient.
+function terminal_powered_circuit_path {
+    parameter remaining_distance, final_distance, final_ceiling, descent_gradient.
+    return final_ceiling + max(0,remaining_distance-final_distance)*max(0,descent_gradient).
+}
+
+function terminal_powered_circuit_command {
+    parameter measured_speed, circuit_speed, current_altitude, path_altitude, low_energy,
+        reference_speed, body_gravity, descent_rate, config_GA.
+    local throttle_scale is terminal_powered_circuit_throttle_scale(measured_speed,circuit_speed,config_GA).
+    // Speed above the approach reference is height that base will add.
+    local ceiling_altitude is path_altitude -
+        max(0,measured_speed^2-reference_speed^2)/(2*max(0.1,body_gravity)).
+    local ceiling_time is max(1,config_GA["circuit_ceiling_time"]).
+    local climb_vs is 0.
+    if low_energy and current_altitude < ceiling_altitude {
+        set climb_vs to max(0,min(config_GA["circuit_climb_rate"],
+            min((measured_speed-circuit_speed)*config_GA["circuit_climb_gain"],
+                (ceiling_altitude-current_altitude)/ceiling_time))).
+    }
+    // Thrust cannot help once height and speed already reach the path.
+    if current_altitude >= ceiling_altitude { set throttle_scale to 0. }
+    local descent_vs is 0.
+    if current_altitude > path_altitude {
+        set descent_vs to max(-abs(descent_rate),(path_altitude-current_altitude)/ceiling_time).
+    }
+    return lex("throttle_scale",throttle_scale,"climb_vs",climb_vs,"descent_vs",descent_vs,
+        "ceiling",ceiling_altitude,"path",path_altitude).
+}
+
+function terminal_powered_circuit_state {
+    parameter route, remaining_distance, low_energy, config_TR.
+    local speed_scale is terminal_mass_speed_scale(ship:mass,config_TR).
+    local circuit_speed is config_TR["GoAround"]["circuit_speed"]*speed_scale.
+    local reference_speed is config_TR["ApproachSpeed"]["target_speed"]*speed_scale.
+    local final_distance is terminal_route_legs(route)["final"].
+    local capture_distance is AVES["glideslope"]["preflare_start"].
+    // The Laythe base ceiling: reach preflare from the final fix with a
+    // quarter of the final sink authority in reserve.
+    local final_ceiling is terminal_laythe_base_ceiling(final_distance,capture_distance,
+        calculate_glideslope_alt(capture_distance),reference_speed,
+        abs(config_TR["final_profile_min_vertical_speed"]),config_TR["FinalEnergyGate"]["capture_time_reserve"]).
+    return terminal_powered_circuit_command(ship:airspeed,circuit_speed,ship:altitude,
+        terminal_powered_circuit_path(remaining_distance,final_distance,final_ceiling,
+            config_TR["downwind_descent_rate"]/max(1,circuit_speed)),
+        low_energy,reference_speed,ship:body:mu/(ship:body:radius^2),config_TR["hold_descent_rate"],
+        config_TR["GoAround"]).
 }
 
 function terminal_energy_loss_filter {
@@ -875,54 +1106,52 @@ function terminal_energy_brake_margin {
 }
 
 function terminal_route_energy_plan {
-    parameter route, reference_speed.
-    local config_TR is AVES["TerminalRoute"].
-    local energy_config is config_TR["EnergyPlan"].
+    parameter route, reference_speed, route_target is terminal_route_current_target(route),
+        target_distance is calcdistance_m(ship:geoposition,route_target),
+        route_distance is terminal_route_remaining_distance(route,route_target,target_distance),
+        target_heading is heading_between(ship:geoposition,route_target),
+        track_course is compass_for_prograde().
+    local energy_config is AVES["TerminalRoute"]["EnergyPlan"].
+    local clean_loss is route["clean_energy_loss"].
     local gravity_value is ship:body:mu/(ship:body:radius^2).
-    local route_distance is terminal_route_remaining_distance(route).
-    local final_leg_distance is calcdistance_m(route["final_fix"],runway_start).
-    if route["phase"] = "final" { set final_leg_distance to route_distance. }
-    local capture_profile is calculate_glideslope_profile(min(route_distance,final_leg_distance)).
-    local points is list(terminal_route_current_target(route)).
-    if route["phase"] = "intercept" or route["phase"] = "hold" {
-        local point_index is route["hold_index"]+1.
-        until point_index > 4 {
-            points:add(route["hold_points"][mod(point_index,4)]).
-            set point_index to point_index+1.
-        }
-        points:add(route["downwind_fix"]).
-    }
-    if route["phase"] <> "final" {
-        if route["phase"] <> "base" { points:add(route["base_fix"]). }
-        points:add(route["final_fix"]).
-        points:add(runway_start).
-    }
-    local last_point is ship:geoposition.
-    local previous_heading is compass_for_prograde().
+    local on_final is route["phase"] = "final".
+    local final_leg_distance is route_distance.
+    if not on_final { set final_leg_distance to terminal_route_legs(route)["final"]. }
+    // The leg being flown uses the measured turn model when there is one. The
+    // corners behind it use the planning bank, whose work is linear in angle.
     local turn_work is 0.
-    local first_turn is true.
-    for next_point in points {
-        if calcdistance_m(last_point,next_point) > 1 {
-            local leg_heading is heading_between(last_point,next_point).
-            local planning_speed is max(reference_speed,min(ship:airspeed,energy_config["circuit_turn_speed"])).
-            local heading_change is normalized_heading_error(leg_heading,previous_heading).
-            if first_turn and route["turn_model_valid"] {
-                set turn_work to turn_work+terminal_aero_turn_work(
-                    heading_change,ship:airspeed,route["turn_model_rate"],
-                    route["turn_model_loss"],route["clean_energy_loss"],energy_config).
-            } else {
-                set turn_work to turn_work+terminal_energy_turn_work(
-                    heading_change,planning_speed,gravity_value,
-                    route["clean_energy_loss"],energy_config).
-            }
-            set previous_heading to leg_heading.
+    local planned_angle is 0.
+    local first_turn is route["turn_model_valid"].
+    local previous_heading is track_course.
+    if target_distance > 1 {
+        local heading_change is normalized_heading_error(target_heading,previous_heading).
+        if first_turn {
+            set turn_work to terminal_aero_turn_work(heading_change,ship:airspeed,route["turn_model_rate"],
+                route["turn_model_loss"],clean_loss,energy_config).
             set first_turn to false.
+        } else { set planned_angle to min(180,abs(heading_change)). }
+        set previous_heading to target_heading.
+    }
+    if not on_final {
+        local fix_legs is terminal_route_later_turns(route,route_target).
+        local entry_heading is fix_legs["entry_heading"].
+        if entry_heading >= 0 {
+            local heading_change is normalized_heading_error(entry_heading,previous_heading).
+            if first_turn {
+                set turn_work to terminal_aero_turn_work(heading_change,ship:airspeed,route["turn_model_rate"],
+                    route["turn_model_loss"],clean_loss,energy_config).
+            } else { set planned_angle to planned_angle+min(180,abs(heading_change)). }
+            set planned_angle to planned_angle+fix_legs["later_turns"].
         }
-        set last_point to next_point.
+    }
+    if planned_angle > 0 {
+        local planning_speed is max(reference_speed,min(ship:airspeed,energy_config["circuit_turn_speed"])).
+        set turn_work to turn_work+planned_angle*
+            terminal_energy_turn_work(1,planning_speed,gravity_value,clean_loss,energy_config).
     }
     return terminal_energy_budget(route_distance,final_leg_distance,
-        capture_profile["altitude"]-runway_altitude,reference_speed,gravity_value,
-        route["clean_energy_loss"],turn_work,energy_config).
+        calculate_glideslope_alt(min(route_distance,final_leg_distance))-runway_altitude,
+        reference_speed,gravity_value,clean_loss,turn_work,energy_config).
 }
 
 // Learn only from uninterrupted clean, unpowered, nearly straight glides.
@@ -931,16 +1160,16 @@ function terminal_route_energy_plan {
 function terminal_route_measure_energy {
     parameter route.
     local energy_config is AVES["TerminalRoute"]["EnergyPlan"].
-    local now_energy is terminal_route_energy_height().
     local now_time is time:seconds.
     local elapsed is now_time-route["energy_sample_time"].
     local clean_sample is not brakes and not gear and ship:thrust < 0.1 and
-        throttle < 0.01 and abs(roll_for()) < 15 and abs(calc_aoa()) < 18 and
-        ship:airspeed >= 120 and ship:airspeed <= energy_config["learning_max_speed"].
+        throttle < 0.01 and ship:airspeed >= 120 and ship:airspeed <= energy_config["learning_max_speed"] and
+        abs(roll_for()) < 15 and abs(calc_aoa()) < 18.
     if not clean_sample {
         set route["energy_clean_since"] to now_time.
     }
     if elapsed >= energy_config["sample_interval"] {
+        local now_energy is terminal_route_energy_height().
         local travelled_distance is calcdistance_m(route["energy_sample_position"],ship:geoposition).
         local eligible is clean_sample and now_time-route["energy_clean_since"] >=
             elapsed+energy_config["clean_settle_time"] and elapsed <= 5.
@@ -960,6 +1189,17 @@ function terminal_route_energy_height {
 
 // Express the aircraft position and direction in runway coordinates.  Positive
 // along-track is on the approach side of the threshold; cross-track is signed.
+// Compass heading of the centreline abeam this point. Near a pole the meridians
+// converge, so it turns along the runway: 12 degrees over Kermundsen's 1.5 km,
+// where a fixed heading stopped 5-9 m off centre (flights 485, 486).
+function terminal_centreline_course {
+    parameter runway_course, threshold_point, craft_point, course_config.
+    // The Laythe circuit has its own correction and is not flown with this one.
+    if body_profile_has("wheeled_circuit") or abs(threshold_point:lat) < course_config["polar_course_latitude"] { return runway_course. }
+    return runway_course+normalized_heading_error(craft_point:lng,threshold_point:lng)*
+        sin((craft_point:lat+threshold_point:lat)/2).
+}
+
 function terminal_route_geometry {
     local distance is calcdistance_m(runway_start,ship:geoposition).
     local outward_heading is runway_heading + 180.
@@ -972,6 +1212,9 @@ function terminal_route_geometry {
         // extended centerline. Compare ground track with the local course.
         local course_reference is get_geoposition_along_heading(runway_start,outward_heading,along_track).
         set course_at_ship to heading_between(course_reference,runway_start).
+    }
+    else {
+        set course_at_ship to terminal_centreline_course(runway_heading,runway_start,ship:geoposition,AVES["TerminalRoute"]).
     }
     return lex(
         "distance",distance,
@@ -986,13 +1229,11 @@ function terminal_route_geometry {
 function terminal_route_waypoint_captured {
     parameter route, target_distance.
     local geometry_config is AVES["TerminalRoute"]["Geometry"].
-    set route["closest_target_distance"] to min(route["closest_target_distance"],target_distance).
-    if target_distance < geometry_config["waypoint_capture_distance"] { return true. }
-    if route["closest_target_distance"] < geometry_config["overshoot_eligible_distance"] and
-       target_distance > route["closest_target_distance"] + geometry_config["waypoint_overshoot_distance"] {
-        return true.
-    }
-    return false.
+    local closest_distance is min(route["closest_target_distance"],target_distance).
+    set route["closest_target_distance"] to closest_distance.
+    return target_distance < geometry_config["waypoint_capture_distance"] or
+        (closest_distance < geometry_config["overshoot_eligible_distance"] and
+         target_distance > closest_distance + geometry_config["waypoint_overshoot_distance"]).
 }
 
 // Convert the remaining altitude and distance to the preflare intercept into
@@ -1107,7 +1348,7 @@ function terminal_route_change_phase {
 // "final" route state after the aircraft has already left the localizer or
 // glideslope.
 function terminal_route_final_approach_capture {
-    parameter route, minimum_vertical_speed is AVES["TerminalRoute"]["LandingCommit"]["minimum_vertical_speed"], maximum_vertical_speed is AVES["TerminalRoute"]["LandingCommit"]["maximum_vertical_speed"], minimum_glideslope_error is -AVES["TerminalRoute"]["LandingCommit"]["maximum_glideslope_error"], maximum_glideslope_error is AVES["TerminalRoute"]["LandingCommit"]["maximum_glideslope_error"], use_upper_glideslope_limit is true, maximum_cross_track is -1.
+    parameter route, minimum_vertical_speed is AVES["TerminalRoute"]["LandingCommit"]["minimum_vertical_speed"], maximum_vertical_speed is AVES["TerminalRoute"]["LandingCommit"]["maximum_vertical_speed"], minimum_glideslope_error is -AVES["TerminalRoute"]["LandingCommit"]["maximum_glideslope_error"], maximum_glideslope_error is AVES["TerminalRoute"]["LandingCommit"]["maximum_glideslope_error"], use_upper_glideslope_limit is true, maximum_cross_track is -1, maximum_speed is AVES["TerminalRoute"]["LandingCommit"]["maximum_speed"].
     local config_TR is AVES["TerminalRoute"].
     local commit_gate is config_TR["LandingCommit"].
     local speed_scale is terminal_mass_speed_scale(ship:mass,config_TR).
@@ -1126,7 +1367,7 @@ function terminal_route_final_approach_capture {
         ship:verticalspeed >= minimum_vertical_speed and
         ship:verticalspeed <= maximum_vertical_speed and
         ship:airspeed >= commit_gate["minimum_speed"]*speed_scale and
-        ship:airspeed <= commit_gate["maximum_speed"]*speed_scale and
+        ship:airspeed <= maximum_speed*speed_scale and
         abs(roll_for()) <= commit_gate["maximum_bank"] and
         geometry["along_track"] > commit_gate["minimum_along_track"].
     return lex("captured",captured,"glideslope_error",glideslope_error).
@@ -1158,9 +1399,8 @@ function terminal_preflare_commit_decision {
 }
 
 function terminal_route_preflare_commit_check {
-    parameter route.
+    parameter route, geometry is terminal_route_geometry().
     local config_TR is AVES["TerminalRoute"].
-    local geometry is terminal_route_geometry().
     local profile is calculate_glideslope_profile(geometry["distance"]).
     local clearance is terminal_route_surface_clearance(ship:altitude,runway_altitude,ship:geoposition:terrainheight).
     local closure_speed is sqrt(max(0,ship:velocity:surface:mag^2-ship:verticalspeed^2))*max(0,cos(geometry["heading_error"])).
@@ -1307,7 +1547,7 @@ function terminal_landing_flare_guidance {
     local landing_config is AVES["Landing"].
     local geometry is terminal_route_geometry().
     terminal_route_refresh_pullup_force(route,config_TR["PreflarePrediction"],true).
-    local check is terminal_route_preflare_commit_check(route).
+    local check is terminal_route_preflare_commit_check(route,geometry).
     // An ongoing, progressively shallower flare has already spent its
     // actuator response delay. Tracking close to the last request must not
     // restart that delay on every small error (flight 495).
@@ -1441,7 +1681,8 @@ function terminal_landing_pullup_schedule {
 // repeat as an abrupt nose-down command during the final metres.
 function terminal_landing_pitch_control {
     parameter desired_vs, measured_vs, surface_speed, trim_pitch,
-        previous_vs, previous_pitch, previous_acceleration, sample_dt, landing_config.
+        previous_vs, previous_pitch, previous_acceleration, sample_dt, landing_config,
+        minimum_pitch is landing_config["minimum_turn_pitch"].
     local control_dt is max(0,min(0.5,sample_dt)).
     local filtered_acceleration is previous_acceleration.
     if sample_dt > 0 and sample_dt <= 0.5 {
@@ -1454,11 +1695,49 @@ function terminal_landing_pitch_control {
     local flight_path_pitch is arcsin(max(-1,min(1,desired_vs/max(1,surface_speed)))).
     local raw_pitch is trim_pitch+flight_path_pitch+
         (desired_vs-predicted_vs)*landing_config["tracking_pitch_gain"].
-    set raw_pitch to max(landing_config["minimum_turn_pitch"],min(landing_config["maximum_turn_pitch"],raw_pitch)).
+    set raw_pitch to max(minimum_pitch,min(landing_config["maximum_turn_pitch"],raw_pitch)).
     local command_pitch is max(previous_pitch-landing_config["pitch_rate_down"]*control_dt,
         min(previous_pitch+landing_config["pitch_rate_up"]*control_dt,raw_pitch)).
-    set command_pitch to max(landing_config["minimum_turn_pitch"],min(landing_config["maximum_turn_pitch"],command_pitch)).
+    set command_pitch to max(minimum_pitch,min(landing_config["maximum_turn_pitch"],command_pitch)).
     return lex("command",command_pitch,"raw",raw_pitch,"acceleration",filtered_acceleration).
+}
+
+// Runway heading offset and bank that bring the ground track onto the
+// centreline. track_error is the ground track minus the runway heading; both
+// it and cross_track are positive in the logged convention, where a positive
+// heading offset removes a positive cross-track.
+// In the air the bank closes the track error without a deadband: the 1 degree
+// one left 3-4 m at contact. On the ground the braked wheels slide and the
+// track angle at contact persists (flights 391-395), so aim at the stopping
+// point; a sharper intercept only crosses the centreline and drifts away.
+// The bank fades out by 8 m, because the roll lags the command by over a
+// second: 2.5-3 degrees at contact rocked the craft 20 degrees onto one gear
+// (flights 462, 465).
+function terminal_landing_centreline_command {
+    parameter cross_track, track_error, runway_height, ground_speed, on_ground, landing_config.
+    local limit is landing_config["centreline_heading_limit"].
+    if on_ground {
+        local stop_distance is max(landing_config["rollout_centreline_lookahead"],
+            ground_speed^2/(2*landing_config["rollout_deceleration"])).
+        local ground_offset is arctan(cross_track/stop_distance).
+        return lex("heading_offset",max(-limit,min(limit,2*ground_offset-track_error)),"bank",0).
+    }
+    local offset is max(-limit,min(limit,arctan(cross_track/landing_config["centreline_lookahead"]))).
+    local bank_limit is min(landing_config["centreline_bank_limit"],max(0,runway_height-8)*0.35).
+    return lex("heading_offset",offset,"bank",max(-bank_limit,min(bank_limit,
+        -landing_config["centreline_bank_gain"]*(offset-track_error)))).
+}
+
+// Hold the wheel brakes off while the craft rocks from one main gear to the
+// other just after contact. Limited by time and by the runway left: flight 465
+// rocked for 500 m and stopped 5 m before the end of Harvester 08.
+function terminal_rollout_roll_settling {
+    parameter settling, measured_roll, contact_age, ground_speed, runway_remaining, landing_config.
+    if runway_remaining < ground_speed^2/(2*landing_config["rollout_deceleration"])+
+       landing_config["rollout_brake_roll_reserve"] { return false. }
+    if contact_age > landing_config["rollout_brake_roll_seconds"] { return false. }
+    if settling { return abs(measured_roll) > landing_config["rollout_brake_roll_clear"]. }
+    return abs(measured_roll) > landing_config["rollout_brake_roll_limit"].
 }
 
 // Keep the configuration whose FAR lift supported commitment. A low-speed
@@ -1468,6 +1747,16 @@ function terminal_landing_config_brake {
     return committed_brakes and measured_airspeed >
         (config_TR["LandingCommit"]["minimum_speed"]+
          config_TR["PreflareCommit"]["brake_release_speed_margin"])*speed_scale.
+}
+
+// Height left after arresting the sink. Flare height is needed above the
+// runway only. A hill under the approach needs a clearance reserve: the one
+// 80 m high, 1.6 km before Area-15 31, forced a go-around from a pull-up that
+// was on profile and cleared it (flight 469).
+function terminal_landing_pullup_margin {
+    parameter runway_height, surface_clearance, arrest_height, landing_config.
+    return min(runway_height-landing_config["flare_start_altitude"],
+        surface_clearance-landing_config["preflare_terrain_reserve"])-arrest_height.
 }
 
 // Committed preflare continues to follow the same curved reference, using
@@ -1480,7 +1769,7 @@ function terminal_landing_preflare_guidance {
     terminal_route_refresh_pullup_force(route,config_TR["PreflarePrediction"],ship:status = "FLYING").
     local command is terminal_final_profile_command(geometry["distance"],ship:altitude,
         horizontal_speed,ship:mass,config_TR,AVES["glideslope"],runway_altitude,true).
-    local check is terminal_route_preflare_commit_check(route).
+    local check is terminal_route_preflare_commit_check(route,geometry).
     local far_age is -1.
     if route["pullup_far_valid"] { set far_age to time:seconds-route["pullup_far_time"]. }
     set terminal_route_debug["pullup_far_valid"] to route["pullup_far_valid"].
@@ -1494,14 +1783,13 @@ function terminal_landing_preflare_guidance {
     // TEAM no longer updates its route after ownership transfers. Keep the
     // logged geometry live during committed preflare instead of freezing it
     // at the handoff point.
-    local live_profile is calculate_glideslope_profile(geometry["distance"]).
     set terminal_route_debug["remaining_distance"] to geometry["distance"].
     set terminal_route_debug["along_track"] to geometry["along_track"].
     set terminal_route_debug["cross_track"] to geometry["cross_track"].
     set terminal_route_debug["runway_heading_error"] to geometry["heading_error"].
-    set terminal_route_debug["profile_region"] to live_profile["region"].
-    set terminal_route_debug["profile_altitude"] to live_profile["altitude"].
-    set terminal_route_debug["profile_gradient"] to live_profile["gradient"].
+    set terminal_route_debug["profile_region"] to command["region"].
+    set terminal_route_debug["profile_altitude"] to command["altitude"].
+    set terminal_route_debug["profile_gradient"] to command["gradient"].
     set terminal_route_debug["profile_error"] to command["profile_error"].
     set terminal_route_debug["desired_vertical_speed"] to command["desired_vs"].
     set terminal_route_debug["preflare_preview_feedforward_vs"] to command["preview_feedforward_vs"].
@@ -1513,7 +1801,7 @@ function terminal_landing_preflare_guidance {
     local fresh_force is route["pullup_far_valid"] and far_age >= 0 and
         far_age <= config_TR["PreflareCommit"]["maximum_far_age"].
     local planning_acceleration is max(0.1,min(check["usable_acceleration"],
-        config_TR["PreflarePrediction"]["reference_vertical_deceleration"])).
+        AVES["Landing"]["preflare_pullup_acceleration"])).
     local planned_arrest is terminal_sink_arrest_prediction(ship:verticalspeed,
         AVES["Landing"]["preflare_capture_vs"],check["closure_speed"],ship:mass,ship:airspeed,
         config_TR,planning_acceleration).
@@ -1538,14 +1826,19 @@ function terminal_landing_preflare_guidance {
             check["closure_speed"],ship:mass,ship:airspeed,config_TR,check["usable_acceleration"],
             time:seconds-route["landing_pullup_since"]).
         set remaining_delay to arrest["response_delay"].
-        set pullup_margin to check["clearance"]-arrest["absolute_arrest_height"]-AVES["Landing"]["flare_start_altitude"].
+        set pullup_margin to terminal_landing_pullup_margin(geometry["altitude"],check["clearance"],
+            arrest["absolute_arrest_height"],AVES["Landing"]).
     }
     set terminal_route_debug["landing_pullup_active"] to pullup_active.
     set terminal_route_debug["landing_pullup_margin"] to pullup_margin.
     set terminal_route_debug["landing_pullup_response_delay"] to remaining_delay.
     set terminal_route_debug["desired_vertical_speed"] to command["desired_vs"].
     local escape_reason is "".
-    if abs(command["profile_error"]) > config_TR["PreflareCommit"]["escape_profile_error"] {
+    // Profile error is the profile minus the aircraft, so a negative error
+    // is high. High has runway left to land long (flights 344-345 went
+    // around 65 m high at 290 m with 2.4 km to run); low has no recovery.
+    if command["profile_error"] > config_TR["PreflareCommit"]["escape_profile_error"] or
+       command["profile_error"] < -config_TR["PreflareCommit"]["escape_profile_error_high"] {
         set escape_reason to "profile_error".
     }
     if abs(roll_for()) > config_TR["PreflareCommit"]["escape_bank"] or
@@ -1578,23 +1871,21 @@ function terminal_route_landing_commit_check {
 // this fades bank to zero near the target heading so that small heading-error
 // sign changes cannot command alternating full-bank turns.
 function terminal_route_bank_command {
-    parameter desired_heading, config_TR.
-    local heading_error is desired_heading - compass_for_prograde().
+    parameter desired_heading, config_TR, track_course is compass_for_prograde().
+    local heading_error is desired_heading - track_course.
     until abs(heading_error) <= 180 {
         if heading_error > 180 { set heading_error to heading_error - 360. }
         if heading_error < -180 { set heading_error to heading_error + 360. }
     }
 
     local deadband is config_TR["bank_deadband"].
+    local error_size is abs(heading_error).
+    if error_size <= deadband { return 0. }
     local full_error is max(config_TR["bank_full_error"], deadband + 1).
-    local bank is 0.
-    if abs(heading_error) > deadband {
-        local magnitude is config_TR["bank_max"] * min(1, (abs(heading_error) - deadband) / (full_error - deadband)).
-        // kOS roll convention: negative bank turns toward a positive heading error.
-        if heading_error > 0 { set bank to -magnitude. }
-        if heading_error < 0 { set bank to magnitude. }
-    }
-    return bank.
+    local magnitude is config_TR["bank_max"] * min(1, (error_size - deadband) / (full_error - deadband)).
+    // kOS roll convention: negative bank turns toward a positive heading error.
+    if heading_error > 0 { return -magnitude. }
+    return magnitude.
 }
 
 // The direct-final budget excludes holding distance. Otherwise adding a lap
@@ -1631,21 +1922,21 @@ function terminal_laythe_base_ceiling {
 }
 
 function terminal_route_final_energy_check {
-    parameter route.
+    parameter route, geometry is terminal_route_geometry(),
+        speed_scale is terminal_mass_speed_scale(ship:mass,AVES["TerminalRoute"]).
     local config_TR is AVES["TerminalRoute"].
-    local geometry is terminal_route_geometry().
-    local profile is calculate_glideslope_profile(geometry["distance"]).
+    local gate_config is config_TR["FinalEnergyGate"].
+    local profile_altitude is calculate_glideslope_alt(geometry["distance"]).
     local gravity_value is ship:body:mu/(ship:body:radius^2).
-    local reference_speed is config_TR["ApproachSpeed"]["target_speed"]*
-        terminal_mass_speed_scale(ship:mass,config_TR).
+    local reference_speed is config_TR["ApproachSpeed"]["target_speed"]*speed_scale.
     local direct_plan is terminal_energy_budget(geometry["distance"],geometry["distance"],
-        profile["altitude"]-runway_altitude,reference_speed,gravity_value,
+        profile_altitude-runway_altitude,reference_speed,gravity_value,
         route["clean_energy_loss"],0,config_TR["EnergyPlan"]).
     local direct_margin is terminal_route_energy_height()-direct_plan["required"].
-    local profile_excess is ship:altitude-profile["altitude"].
+    local profile_excess is ship:altitude-profile_altitude.
     local clearance is terminal_route_surface_clearance(ship:altitude,runway_altitude,ship:geoposition:terrainheight).
     local capture_distance is AVES["glideslope"]["preflare_start"].
-    local capture_profile is calculate_glideslope_profile(capture_distance).
+    local capture_altitude is calculate_glideslope_alt(capture_distance).
     local horizontal_speed is sqrt(max(0,ship:velocity:surface:mag^2-ship:verticalspeed^2)).
     local closure_speed is horizontal_speed * max(0,cos(geometry["heading_error"])).
     local hold_geometry_ok is true.
@@ -1657,17 +1948,507 @@ function terminal_route_final_energy_check {
             abs(geometry["cross_track"]) <= 1000.
     }
     local descent_feasible is terminal_final_descent_feasible(geometry["along_track"],geometry["altitude"],
-        capture_distance,capture_profile["altitude"]-runway_altitude,closure_speed,
-        abs(config_TR["final_profile_min_vertical_speed"]),config_TR["FinalEnergyGate"]["capture_time_reserve"]).
+        capture_distance,capture_altitude-runway_altitude,closure_speed,
+        abs(config_TR["final_profile_min_vertical_speed"]),gate_config["capture_time_reserve"]).
     local capture_time is (geometry["along_track"]-capture_distance)/max(1,closure_speed)-
-        config_TR["FinalEnergyGate"]["capture_time_reserve"].
-    local required_sink is max(0,ship:altitude-capture_profile["altitude"])/max(1,capture_time).
+        gate_config["capture_time_reserve"].
+    local required_sink is max(0,ship:altitude-capture_altitude)/max(1,capture_time).
     return lex("margin",direct_margin,"profile_excess",profile_excess,"clearance",clearance,
-        "hold_needed",hold_geometry_ok and terminal_final_energy_hold_needed(ship:airspeed,clearance,direct_margin,
-            profile_excess,config_TR["FinalEnergyGate"]) and not descent_feasible,
+        "hold_needed",hold_geometry_ok and not descent_feasible and
+            terminal_final_energy_hold_needed(ship:airspeed,clearance,direct_margin,profile_excess,gate_config),
         "descent_feasible",descent_feasible,
         "capture_time",capture_time,"required_sink",required_sink,"planning_closure",closure_speed,
-        "ready",terminal_final_energy_ready(direct_margin,profile_excess,config_TR["FinalEnergyGate"])).
+        "ready",terminal_final_energy_ready(direct_margin,profile_excess,gate_config)).
+}
+
+// After a go-around the aircraft flies the runway heading away from the final
+// fix. Judged against the runway that read as aligned, and the rebuilt circuit
+// collapsed onto the centreline: out to a downwind fix far behind, a reversal
+// onto base and another onto final (simulator, KSC 09). A rebuilt circuit is
+// judged by the way to the final fix instead.
+function terminal_circuit_alignment_error {
+    parameter runway_heading_error, rebuilt_circuit, bearing_to_final_fix, track_course.
+    if rebuilt_circuit { return abs(normalized_heading_error(bearing_to_final_fix,track_course)). }
+    return abs(runway_heading_error).
+}
+
+// ---------------------------------------------------------------------------
+// Glide energy management (TEAM interface to landing gate).
+// The pure planning and control laws live in terminal_energy.ks. These
+// helpers connect them to the route: geometry, the route probe, the
+// shortest-route emergency check, the loss-scale learner and the airbrake.
+
+// Kerbin only: the tables are fitted to Poseidon's Kerbin TEAM flights.
+// Wheeled-circuit bodies keep their own descent logic.
+function terminal_glide_active {
+    if not AVES["TerminalRoute"]:haskey("GlideEnergy") { return false. }
+    if not AVES["TerminalRoute"]["GlideEnergy"]["enabled"] { return false. }
+    if ship:body:name <> "Kerbin" { return false. }
+    return not body_profile_has("wheeled_circuit").
+}
+
+function terminal_glide_mach {
+    if addons:available("FAR") and addons:far:hassuffix("MACH") { return addons:far:mach. }
+    return ship:airspeed/AVES["TerminalRoute"]["GlideEnergy"]["speed_of_sound_fallback"].
+}
+
+// kOS SHIP:Q is in atmospheres; the drag-area fit uses kPa.
+function terminal_glide_q_kpa {
+    return ship:q*101.325.
+}
+
+function terminal_glide_gravity {
+    return ship:body:mu/(ship:body:radius^2).
+}
+
+function terminal_glide_brake_variable {
+    return defined terminal_airbrake_actuator and terminal_airbrake_actuator["variable"].
+}
+
+// Circuit or straight-in waypoints for one candidate. Straight-in puts the
+// downwind fix on the extended centreline beyond the final fix, so the
+// base leg is the inbound centreline and final starts at the final fix.
+function terminal_route_circuit_points {
+    parameter side, extension, lateral, base_offset, straight_in, final_distance.
+    local final_fix is get_geoposition_along_heading(runway_start,runway_heading+180,final_distance).
+    // Offsets start at the fixes, so they use the course there. With the course
+    // at the threshold, Kermundsen 01's downwind fix lay towards the runway
+    // (flights 510-513: the final passes the pole).
+    local fix_course is terminal_centreline_course(runway_heading,runway_start,final_fix,AVES["TerminalRoute"]).
+    local middle_downwind is get_geoposition_along_heading(final_fix,fix_course+180,extension).
+    local side_offset is -90.
+    if side = "right" { set side_offset to 90. }
+    local base_fix is final_fix.
+    local downwind_fix is middle_downwind.
+    if not straight_in {
+        set base_fix to get_geoposition_along_heading(final_fix,fix_course+side_offset,base_offset).
+        set downwind_fix to get_geoposition_along_heading(middle_downwind,
+            terminal_centreline_course(runway_heading,runway_start,middle_downwind,AVES["TerminalRoute"])+side_offset,lateral).
+    }
+    return lex("final_fix",final_fix,"base_fix",base_fix,"downwind_fix",downwind_fix).
+}
+
+function terminal_route_hold_points {
+    parameter downwind_fix, hold_radius.
+    local fix_course is terminal_centreline_course(runway_heading,runway_start,downwind_fix,AVES["TerminalRoute"]).
+    return list(
+        get_geoposition_along_heading(downwind_fix, fix_course + 180, hold_radius),
+        get_geoposition_along_heading(downwind_fix, fix_course - 90, hold_radius),
+        get_geoposition_along_heading(downwind_fix, fix_course, hold_radius),
+        get_geoposition_along_heading(downwind_fix, fix_course + 90, hold_radius)
+    ).
+}
+
+function terminal_glide_candidate_key {
+    parameter straight_in, extension.
+    if straight_in { return "straight_"+round(extension/1000). }
+    return "circuit_"+round(extension/1000).
+}
+
+// At supersonic speed a large reversal takes tens of kilometres of arc;
+// such a first leg is not a usable route.
+function terminal_glide_turn_feasible {
+    parameter first_fix, glide_config.
+    if ship:airspeed <= glide_config["supersonic_turn_speed"] { return true. }
+    return abs(normalized_heading_error(heading_between(ship:geoposition,first_fix),compass_for_prograde())) <=
+        glide_config["supersonic_maximum_turn"].
+}
+
+// Energy the glide plan targets at the end of the cruise route, and the
+// cruise distance to it. Final aims at the preflare capture point; every
+// other phase aims at the final fix at the final-fix speed.
+function terminal_glide_target {
+    parameter route, remaining_distance, speed_scale, reference_speed.
+    local gravity_value is terminal_glide_gravity().
+    if route["phase"] = "final" {
+        local capture_distance is AVES["glideslope"]["preflare_start"].
+        return lex("energy",calculate_glideslope_alt(capture_distance)-runway_altitude+reference_speed^2/(2*gravity_value),
+            "distance",max(0,remaining_distance-capture_distance)).
+    }
+    local final_leg_distance is terminal_route_legs(route)["final"].
+    local fix_speed is AVES["TerminalRoute"]["GlideEnergy"]["final_fix_speed"]*speed_scale.
+    return lex("energy",calculate_glideslope_alt(final_leg_distance)-runway_altitude+fix_speed^2/(2*gravity_value),
+        "distance",max(0,remaining_distance-final_leg_distance)).
+}
+
+function terminal_glide_refresh_table {
+    parameter route, force_build is false.
+    local glide_config is AVES["TerminalRoute"]["GlideEnergy"].
+    if force_build or not route:haskey("glide_table") or
+       abs(ship:mass-route["glide_table"]["mass"]) > glide_config["table_mass_change"] {
+        set route["glide_table"] to glide_range_table(ship:mass,terminal_glide_gravity(),glide_config).
+    }
+}
+
+// The shortest route that still joins final: straight to the runway when
+// already inside the final fix and roughly aligned, otherwise direct to
+// the final fix and down final. Its clean-glide margin decides whether
+// thrust is an emergency or the route only needs to be shortened.
+function terminal_glide_shortest_margin {
+    parameter route, geometry, reference_speed.
+    local config_TR is AVES["TerminalRoute"].
+    local final_distance is terminal_route_legs(route)["final"].
+    local route_distance is calcdistance_m(ship:geoposition,route["final_fix"])+final_distance.
+    local final_leg is final_distance.
+    if geometry["along_track"] > 0 and geometry["along_track"] <= final_distance+2000 and
+       abs(geometry["cross_track"]) < 3000 and abs(geometry["heading_error"]) < 60 {
+        set route_distance to geometry["distance"].
+        // Below the glideslope the aircraft glides flatter and meets it later.
+        // Asking for the glideslope height here started the engines 16 km out
+        // with 47 km of clean range (flights 490 and 569).
+        set final_leg to min(geometry["distance"],AVES["glideslope"]["preflare_start"]).
+    }
+    // Thrust is an emergency lever: judge it with an optimistic loss, so a
+    // pessimistic prior cannot start the engines for a route that glides.
+    local budget is terminal_energy_budget(route_distance,final_leg,calculate_glideslope_alt(final_leg)-runway_altitude,
+        reference_speed,terminal_glide_gravity(),
+        route["clean_energy_loss"]*config_TR["GlideEnergy"]["assist_loss_factor"],0,config_TR["EnergyPlan"]).
+    return terminal_route_energy_height()-budget["required"].
+}
+
+// Energy margin for the thrust assist. With glide management the engines
+// answer only a deficit that the shortest route cannot glide; a longer
+// planned route is shortened instead. Go-around circuits keep their margin.
+function terminal_glide_assist_margin {
+    parameter route, route_margin.
+    if not route["glide_active"] or route["phase"] = "go_around" or terminal_powered_circuit_active(route) {
+        return route_margin.
+    }
+    // The airbrake, AoA and speed guard still have authority before thrust:
+    // credit them, so a few hundred metres of apparent deficit (flight 348:
+    // -247 m for one second on final) does not start the engines.
+    return max(route_margin,route["shortest_glide_margin"])+AVES["TerminalRoute"]["GlideEnergy"]["assist_margin_credit"].
+}
+
+// Probe every candidate route against the glide ranges and keep or switch
+// the planned route. Rejections are logged with their reasons.
+function terminal_glide_probe {
+    parameter route, state, force_apply.
+    local glide_config is AVES["TerminalRoute"]["GlideEnergy"].
+    local final_distance is terminal_route_legs(route)["final"].
+    local lateral is route["circuit_base_offset"]*30.
+    local best is lex("valid",false,"key","none","error",0,"length",0).
+    local shortest is lex("valid",false,"key","none","length",999999999,"error",0).
+    local current_error is 999999999.
+    local current_found is false.
+    local rejected is "".
+    local any_feasible is false.
+    for straight_in in list(true,false) {
+        if straight_in or lateral > 500 {
+            for extension in glide_config["extension_options"] {
+                local points is terminal_route_circuit_points(route["side"],extension,lateral,
+                    route["circuit_base_offset"],straight_in,final_distance).
+                local route_length is calcdistance_m(ship:geoposition,points["downwind_fix"])+
+                    calcdistance_m(points["downwind_fix"],points["base_fix"])+
+                    calcdistance_m(points["base_fix"],points["final_fix"]).
+                local key is terminal_glide_candidate_key(straight_in,extension).
+                local score is glide_candidate_score(route_length,state,glide_config).
+                if key = route["route_candidate"] {
+                    set current_error to score["error"].
+                    set current_found to true.
+                }
+                if not terminal_glide_turn_feasible(points["downwind_fix"],glide_config) {
+                    set rejected to rejected+key+":turn_infeasible,".
+                } else {
+                    set any_feasible to true.
+                    local candidate is lex("valid",score["valid"],"key",key,"straight_in",straight_in,
+                        "extension",extension,"length",route_length,"error",score["error"],
+                        "reason",score["reason"],"points",points).
+                    if route_length < shortest["length"] { set shortest to candidate. }
+                    if score["valid"] {
+                        if not best["valid"] or abs(score["error"]) < abs(best["error"]) { set best to candidate. }
+                    } else {
+                        set rejected to rejected+key+":"+score["reason"]+",".
+                    }
+                }
+            }
+        }
+    }
+    if not any_feasible { return false. }
+    local choice is best.
+    local choice_reason is "nominal_range".
+    if not best["valid"] {
+        set choice to shortest.
+        set choice_reason to "low_energy_shortest".
+    } else if best["reason"] = "needs_s_turn" {
+        set choice_reason to "longest_needs_s_turn".
+    }
+    if choice["key"] = route["route_candidate"] {
+        set route["glide_pending_key"] to "".
+        set route["glide_pending_count"] to 0.
+        return false.
+    }
+    local accept is force_apply.
+    local gate_reason is "initial".
+    if not accept {
+        if not current_found { set current_error to 999999999. }
+        local gate is glide_replan_gate(current_error,choice["error"],choice["key"],
+            route["glide_pending_key"],route["glide_pending_count"],glide_config).
+        set route["glide_pending_key"] to gate["pending_key"].
+        set route["glide_pending_count"] to gate["pending_count"].
+        set accept to gate["accept"].
+        set gate_reason to gate["reason"].
+        if not accept {
+            if time:seconds-route["glide_reject_log_time"] >= 15 {
+                set route["glide_reject_log_time"] to time:seconds.
+                flight_log_event("terminal_glide_replan_reject","reason="+gate["reason"]+
+                    "|current="+route["route_candidate"]+"|candidate="+choice["key"]+
+                    "|gain="+round(gate["gain"],0)+"|pending="+gate["pending_count"]+
+                    "|range_nominal="+round(state["range_nominal"],0)).
+            }
+            return false.
+        }
+    }
+    local previous_key is route["route_candidate"].
+    set route["final_fix"] to choice["points"]["final_fix"].
+    set route["base_fix"] to choice["points"]["base_fix"].
+    set route["downwind_fix"] to choice["points"]["downwind_fix"].
+    terminal_route_legs_reset(route).
+    set route["hold_points"] to terminal_route_hold_points(route["downwind_fix"],route["hold_radius"]).
+    set route["route_extension"] to choice["extension"].
+    set route["route_straight_in"] to choice["straight_in"].
+    set route["route_candidate"] to choice["key"].
+    set route["closest_target_distance"] to 999999999.
+    set route["glide_geometry_changed"] to true.
+    set route["glide_pending_key"] to "".
+    set route["glide_pending_count"] to 0.
+    flight_log_event("terminal_glide_plan","from="+previous_key+"|to="+choice["key"]+
+        "|reason="+choice_reason+"|gate="+gate_reason+"|phase="+route["phase"]+
+        "|route_length="+round(choice["length"],0)+"|range_clean="+round(state["range_clean"],0)+
+        "|range_nominal="+round(state["range_nominal"],0)+"|range_full="+round(state["range_full"],0)+
+        "|energy="+round(terminal_route_energy_height(),0)+"|loss_scale="+round(route["glide_loss_scale"],3)+
+        "|airspeed="+round(ship:airspeed,1)+"|altitude="+round(ship:altitude-runway_altitude,0)+
+        "|rejected="+rejected).
+    return true.
+}
+
+// Route management before the energy is re-planned for this update: the
+// probe (until the downwind fix is near) and low-energy shortcuts.
+function terminal_glide_manage_route {
+    parameter route, geometry, energy_margin, speed_scale, reference_speed.
+    local config_TR is AVES["TerminalRoute"].
+    local glide_config is config_TR["GlideEnergy"].
+    if not route["glide_active"] or terminal_powered_circuit_active(route) { return. }
+    if route["phase"] = "reposition" and not route["glide_committed"] and
+       calcdistance_m(ship:geoposition,route["downwind_fix"]) < glide_config["commit_distance"] {
+        set route["glide_committed"] to true.
+        flight_log_event("terminal_glide_commit","route="+route["route_candidate"]+
+            "|distance_to_downwind_fix="+round(calcdistance_m(ship:geoposition,route["downwind_fix"]),0)+
+            "|energy="+round(terminal_route_energy_height(),0)+"|loss_scale="+round(route["glide_loss_scale"],3)).
+    }
+    if route["phase"] = "reposition" and not route["glide_committed"] and
+       time:seconds-route["glide_probe_time"] >= glide_config["probe_interval"] {
+        set route["glide_probe_time"] to time:seconds.
+        local remaining_distance is terminal_route_remaining_distance(route).
+        local glide_target is terminal_glide_target(route,remaining_distance,speed_scale,reference_speed).
+        local state is glide_energy_state(route["glide_table"],terminal_route_energy_height(),
+            glide_target["energy"],glide_target["distance"],route["glide_loss_scale"],glide_config).
+        terminal_glide_probe(route,state,false).
+    }
+    // Low energy on a committed circuit: cut the corner instead of using
+    // thrust, while the shortest route can still be glided.
+    // The glide model must agree: the legacy margin alone is pessimistic and
+    // cut a route the aircraft could glide (flight 340: base at 5,000 m with
+    // 2,000 m of excess, then a hold and thrust).
+    if energy_margin < -config_TR["low_energy_margin"] and route["shortest_glide_margin"] >= -config_TR["low_energy_margin"] and
+       route["glide_class"] = "low" and
+       (route["phase"] = "downwind" or (route["phase"] = "reposition" and route["glide_committed"])) {
+        flight_log_event("terminal_glide_downmode","reason=low_energy_shortcut|from="+route["phase"]+
+            "|to=base|route_margin="+round(energy_margin,1)+"|shortest_margin="+round(route["shortest_glide_margin"],1)).
+        terminal_route_change_phase(route,"base").
+        set route["glide_geometry_changed"] to true.
+    }
+}
+
+// Learn the loss scale from unpowered, nearly straight, steady samples.
+function terminal_glide_learn_scale {
+    parameter route, applied_fraction, authority, energy_height, clean_loss.
+    local glide_config is AVES["TerminalRoute"]["GlideEnergy"].
+    // Once a sample is spoiled it stays spoiled until the next one starts.
+    if route["glide_scale_eligible"] and not (ship:thrust < 0.1 and throttle < 0.01 and not gear and
+       abs(applied_fraction-route["glide_scale_fraction"]) < 0.15 and route["phase"] <> "go_around" and
+       abs(roll_for()) < glide_config["scale_max_bank"] and abs(calc_aoa()) < glide_config["scale_max_aoa"]) {
+        set route["glide_scale_eligible"] to false.
+    }
+    local elapsed is time:seconds-route["glide_scale_time"].
+    if elapsed < glide_config["scale_sample_interval"] { return. }
+    local travelled is calcdistance_m(route["glide_scale_position"],ship:geoposition).
+    local predicted is clean_loss+applied_fraction*authority.
+    local measured is 0.
+    if travelled > 0 { set measured to -(energy_height-route["glide_scale_energy"])/travelled. }
+    local eligible is route["glide_scale_eligible"] and travelled >= glide_config["scale_min_distance"] and elapsed <= 5.
+    local previous_scale is route["glide_loss_scale"].
+    set route["glide_loss_scale"] to glide_loss_scale_update(previous_scale,measured,predicted,elapsed,eligible,glide_config).
+    if eligible {
+        set route["glide_measured_loss"] to measured.
+        set route["glide_predicted_loss"] to predicted.
+    }
+    if abs(route["glide_loss_scale"]-route["glide_scale_logged"]) >= 0.2 {
+        set route["glide_scale_logged"] to route["glide_loss_scale"].
+        flight_log_event("terminal_glide_scale","scale="+round(route["glide_loss_scale"],3)+
+            "|measured_loss="+round(measured,4)+"|predicted_loss="+round(predicted,4)+
+            "|fraction="+round(applied_fraction,3)+"|mach="+round(terminal_glide_mach(),2)+
+            "|q_kpa="+round(terminal_glide_q_kpa(),2)+"|energy="+round(energy_height,0)).
+    }
+    set route["glide_scale_time"] to time:seconds.
+    set route["glide_scale_energy"] to energy_height.
+    set route["glide_scale_position"] to ship:geoposition.
+    set route["glide_scale_fraction"] to applied_fraction.
+    set route["glide_scale_eligible"] to true.
+}
+
+// One update of the glide energy controller. Returns the airbrake decision
+// in the shape the existing brake logging expects.
+function terminal_glide_control {
+    parameter route, energy_plan, energy_margin, remaining_distance, speed_active, speed_scale,
+        reference_speed, geometry, debug_due is true.
+    local config_TR is AVES["TerminalRoute"].
+    local glide_config is config_TR["GlideEnergy"].
+    local now_time is time:seconds.
+    terminal_glide_refresh_table(route).
+    if now_time-route["shortest_margin_time"] >= 1 {
+        set route["shortest_margin_time"] to now_time.
+        set route["shortest_glide_margin"] to terminal_glide_shortest_margin(route,geometry,reference_speed).
+    }
+    local energy_height is terminal_route_energy_height().
+    local clean_loss is glide_clean_loss(energy_height,glide_config).
+    local phase is route["phase"].
+    local mach_number is terminal_glide_mach().
+    local q_kpa is terminal_glide_q_kpa().
+    local authority is glide_brake_authority(q_kpa,mach_number,ship:mass,
+        terminal_glide_gravity(),glide_config).
+    local variable is terminal_glide_brake_variable().
+    local applied_fraction is 0.
+    if route["airbrake"] {
+        set applied_fraction to 1.
+        if variable { set applied_fraction to route["airbrake_fraction"]. }
+    }
+    terminal_glide_learn_scale(route,applied_fraction,authority,energy_height,clean_loss).
+    local glide_target is terminal_glide_target(route,remaining_distance,speed_scale,reference_speed).
+    local available_energy is energy_height-energy_plan["turn_work"].
+    local state is glide_energy_state(route["glide_table"],available_energy,glide_target["energy"],
+        glide_target["distance"],route["glide_loss_scale"],glide_config).
+    if state["class"] <> route["glide_class"] {
+        flight_log_event("terminal_glide_class","from="+route["glide_class"]+"|to="+state["class"]+
+            "|phase="+route["phase"]+"|fraction="+round(state["fraction"],3)+
+            "|route_distance="+round(glide_target["distance"],0)+"|range_clean="+round(state["range_clean"],0)+
+            "|range_nominal="+round(state["range_nominal"],0)+"|range_full="+round(state["range_full"],0)+
+            "|nominal_error="+round(state["nominal_error"],0)+"|loss_scale="+round(route["glide_loss_scale"],3)+
+            "|route="+route["route_candidate"]).
+        set route["glide_class"] to state["class"].
+    }
+
+    // S-turn: far-field only, before the circuit is committed to base.
+    local s_turn_allowed is phase = "reposition" or phase = "downwind".
+    local s_turn_active is route["s_turn_active"].
+    local s_turn_elapsed is 0.
+    if s_turn_active { set s_turn_elapsed to now_time-route["s_turn_since"]. }
+    local s_turn is glide_s_turn_decision(s_turn_active,state["fraction"],state["class"],
+        glide_target["distance"],s_turn_elapsed,s_turn_allowed,glide_config).
+    if s_turn["active"] <> s_turn_active {
+        local route_target is terminal_route_current_target(route).
+        local offset is glide_s_turn_offset(normalized_heading_error(heading_between(ship:geoposition,route_target),
+            compass_for_prograde()),0,glide_config).
+        if s_turn["active"] {
+            set route["s_turn_since"] to now_time.
+            set route["s_turn_side"] to offset["side"].
+            set route["s_turn_offset"] to offset["offset"].
+        } else {
+            set route["s_turn_offset"] to 0.
+        }
+        set route["s_turn_active"] to s_turn["active"].
+        flight_log_event("terminal_s_turn","active="+s_turn["active"]+"|reason="+s_turn["reason"]+
+            "|side="+route["s_turn_side"]+"|offset="+route["s_turn_offset"]+"|phase="+route["phase"]+
+            "|fraction="+round(state["fraction"],3)+"|excess_energy="+round(state["excess_energy"],0)+
+            "|route_distance="+round(glide_target["distance"],0)+"|airspeed="+round(ship:airspeed,1)).
+    }
+
+    // Airbrake fraction: energy plan away from the runway, approach speed
+    // band on the final ten kilometres. Protections retract immediately.
+    local brake_mode is "glide".
+    local brake_reason is "energy_fraction".
+    local request is state["fraction"].
+    if speed_active {
+        set brake_mode to "approach_speed".
+        set brake_reason to "speed_band".
+        set request to glide_speed_brake_fraction(ship:airspeed,
+            config_TR["ApproachSpeed"]["brake_off_speed"]*speed_scale,
+            (config_TR["ApproachSpeed"]["brake_on_speed"]+config_TR["BrakeTiming"]["overspeed_margin"])*speed_scale).
+    } else if route["s_turn_active"] {
+        set brake_reason to "s_turn".
+    }
+    local protection is false.
+    if energy_margin < -config_TR["low_energy_margin"] or (not speed_active and state["class"] = "low") {
+        set brake_reason to "low_energy". set protection to true.
+    }
+    if ship:airspeed < config_TR["Propulsion"]["throttle_speed"]*speed_scale or
+       (not speed_active and ship:airspeed < glide_config["brake_minimum_speed"]*speed_scale) {
+        set brake_reason to "low_speed". set protection to true.
+    }
+    if phase = "go_around" {
+        set brake_reason to "go_around". set protection to true.
+    }
+    if protection { set request to 0. }
+    local fraction is glide_brake_slew(route["airbrake_fraction"],request,now_time-route["airbrake_update_time"],
+        protection,glide_config).
+    set route["airbrake_update_time"] to now_time.
+    local deployed is glide_brake_deployed(route["airbrake"],fraction,variable,glide_config).
+    set route["airbrake_request"] to request.
+    set route["airbrake_fraction"] to fraction.
+    local deploy_angle is 0.
+    if variable { set deploy_angle to glide_deploy_angle(fraction,glide_config). }
+    else { set deploy_angle to glide_config["maximum_deploy_angle"]. }
+    set route["airbrake_angle"] to deploy_angle.
+
+    // Vertical channel on the circuit legs.
+    set route["glide_vertical_active"] to false.
+    if (s_turn_allowed or phase = "base") and not terminal_powered_circuit_active(route) {
+        local floor_height is 300.
+        if phase = "reposition" { set floor_height to 500. }
+        local ceiling_height is calculate_glideslope_alt(remaining_distance)-runway_altitude-config_TR["early_descent_margin"].
+        local horizontal_speed is sqrt(max(0,ship:velocity:surface:mag^2-ship:verticalspeed^2)).
+        local predicted_loss is route["glide_loss_scale"]*(clean_loss+fraction*authority).
+        local vertical is glide_vertical_command(ship:altitude-runway_altitude,energy_height,
+            state["nominal_energy"],predicted_loss,horizontal_speed,mach_number,q_kpa,floor_height,
+            max(floor_height,ceiling_height),glide_config,ship:airspeed).
+        set route["glide_vertical_active"] to true.
+        set route["glide_vs_command"] to vertical["command"].
+        set route["target_altitude"] to runway_altitude+vertical["altitude"].
+        if debug_due {
+            set terminal_route_debug["glide_natural_altitude"] to vertical["natural_altitude"].
+            set terminal_route_debug["glide_vertical_reference"] to vertical["reference"].
+        }
+    }
+
+    set route["glide_nominal_error"] to state["nominal_error"].
+    set route["glide_excess_energy"] to state["excess_energy"].
+    local debug_data is terminal_route_debug.
+    set debug_data["glide_active"] to true.
+    set debug_data["brake_fraction"] to fraction.
+    set debug_data["brake_angle"] to deploy_angle.
+    if debug_due {
+        set debug_data["glide_class"] to state["class"].
+        set debug_data["brake_request"] to request.
+        set debug_data["brake_variable"] to variable.
+        set debug_data["brake_authority"] to authority.
+        set debug_data["glide_loss_scale"] to route["glide_loss_scale"].
+        set debug_data["glide_range_clean"] to state["range_clean"].
+        set debug_data["glide_range_nominal"] to state["range_nominal"].
+        set debug_data["glide_range_full"] to state["range_full"].
+        set debug_data["glide_route_distance"] to glide_target["distance"].
+        set debug_data["glide_target_energy"] to glide_target["energy"].
+        set debug_data["glide_nominal_error"] to state["nominal_error"].
+        set debug_data["glide_excess_energy"] to state["excess_energy"].
+        set debug_data["glide_vs_command"] to route["glide_vs_command"].
+        set debug_data["glide_measured_loss"] to route["glide_measured_loss"].
+        set debug_data["glide_predicted_loss"] to route["glide_predicted_loss"].
+        set debug_data["s_turn_active"] to route["s_turn_active"].
+        set debug_data["s_turn_offset"] to route["s_turn_offset"].
+        set debug_data["route_extension"] to route["route_extension"].
+        set debug_data["route_candidate"] to route["route_candidate"].
+        set debug_data["shortest_glide_margin"] to route["shortest_glide_margin"].
+    }
+    return lex("command",deployed,"mode",brake_mode,"reason",brake_reason).
 }
 
 function terminal_route_init {
@@ -1682,7 +2463,15 @@ function terminal_route_init {
     // heading errors of 0, 90, and 180 degrees respectively, while keeping
     // the change gentle near both endpoints.  Freeze the result at route
     // initialization so the waypoint cannot move inward while it is chased.
-    local alignment_error is abs(arrival_geometry["heading_error"]).
+    local rebuilt_circuit is force_circuit and config_TR["GoAround"]["rejoin_full_circuit"] and
+        not body_profile_has("wheeled_circuit").
+    local bearing_to_final_fix is 0.
+    if rebuilt_circuit {
+        set bearing_to_final_fix to heading_between(ship:geoposition,
+            get_geoposition_along_heading(runway_start,runway_heading+180,final_distance)).
+    }
+    local alignment_error is terminal_circuit_alignment_error(arrival_geometry["heading_error"],
+        rebuilt_circuit,bearing_to_final_fix,compass_for_prograde()).
     local alignment_factor is (1 - cos(alignment_error)) / 2.
     local base_offset is geometry_config["wide_base_offset"] * alignment_factor.
     if body_profile_has("wheeled_circuit") {
@@ -1699,11 +2488,13 @@ function terminal_route_init {
         (hold_gravity*tan(config_TR["EnergyPlan"]["planning_bank"]))).
 
     local final_fix is get_geoposition_along_heading(runway_start, runway_heading + 180, final_distance).
-    local left_base is get_geoposition_along_heading(final_fix, runway_heading - 90, base_offset).
-    local right_base is get_geoposition_along_heading(final_fix, runway_heading + 90, base_offset).
-    local middle_downwind is get_geoposition_along_heading(final_fix, runway_heading + 180, downwind_extension).
-    local left_downwind is get_geoposition_along_heading(middle_downwind, runway_heading - 90, base_offset*30).
-    local right_downwind is get_geoposition_along_heading(middle_downwind, runway_heading + 90 , base_offset*30).
+    local fix_course is terminal_centreline_course(runway_heading,runway_start,final_fix,config_TR).
+    local left_base is get_geoposition_along_heading(final_fix, fix_course - 90, base_offset).
+    local right_base is get_geoposition_along_heading(final_fix, fix_course + 90, base_offset).
+    local middle_downwind is get_geoposition_along_heading(final_fix, fix_course + 180, downwind_extension).
+    set fix_course to terminal_centreline_course(runway_heading,runway_start,middle_downwind,config_TR).
+    local left_downwind is get_geoposition_along_heading(middle_downwind, fix_course - 90, base_offset*30).
+    local right_downwind is get_geoposition_along_heading(middle_downwind, fix_course + 90 , base_offset*30).
 
     // Use the nearer circuit side.  This makes the first intercept sensible
     // even when the craft reaches terminal guidance from the opposite side of
@@ -1719,12 +2510,7 @@ function terminal_route_init {
 
     // A four-point hold is less sensitive to an imperfect circular turn than
     // a pure orbit and gives the aircraft a clean exit back to downwind.
-    local hold_points is list(
-        get_geoposition_along_heading(downwind_fix, runway_heading + 180, hold_radius),
-        get_geoposition_along_heading(downwind_fix, runway_heading - 90, hold_radius),
-        get_geoposition_along_heading(downwind_fix, runway_heading, hold_radius),
-        get_geoposition_along_heading(downwind_fix, runway_heading + 90, hold_radius)
-    ).
+    local hold_points is terminal_route_hold_points(downwind_fix,hold_radius).
 
     local high_energy_config is config_TR["HighEnergyFinal"].
     local high_energy_pitch_pid is pidloop(
@@ -1872,6 +2658,11 @@ function terminal_route_init {
         "go_around_count", 0,
         "go_around_reason", "",
         "go_around_climb_since", -1,
+        "circuit_alignment_error", alignment_error,
+        "circuit_base_offset", base_offset,
+        "circuit_climb_vs", 0,
+        "circuit_throttle_scale", 1,
+        "powered_circuit", false,
         "high_energy_final_active", false,
         "high_energy_pitch_pid", high_energy_pitch_pid,
         "last_phase_change_time", time:seconds
@@ -1889,12 +2680,92 @@ function terminal_route_init {
     set route["dump_lf_paired_floor"] to terminal_route_paired_lf_dump_floor(
         route["dump_lf_floor"],ship:oxidizer,route["dump_ox_floor"],0,config_TR).
 
+    local glide_active is terminal_glide_active().
+    local glide_config is lex().
+    if glide_active { set glide_config to config_TR["GlideEnergy"]. }
+    route:add("glide_active",glide_active).
+    route:add("glide_loss_scale",1).
+    if glide_active { set route["glide_loss_scale"] to glide_config["scale_initial"]. }
+    // The legacy planner feeds the energy margin and the shortest-route margin
+    // that decide thrust. Its 0.22 prior came from AoA-16 flying; the glide
+    // controller flies the natural AoA, so start from the straight-flight loss.
+    if glide_active { set route["clean_energy_loss"] to glide_config["legacy_clean_loss"]. }
+    route:add("glide_scale_logged",route["glide_loss_scale"]).
+    route:add("glide_scale_time",time:seconds).
+    route:add("glide_scale_energy",terminal_route_energy_height()).
+    route:add("glide_scale_position",ship:geoposition).
+    route:add("glide_scale_fraction",0).
+    route:add("glide_scale_eligible",false).
+    route:add("glide_class","inactive").
+    route:add("glide_committed",false).
+    route:add("glide_probe_time",-100).
+    route:add("glide_pending_key","").
+    route:add("glide_pending_count",0).
+    route:add("glide_reject_log_time",-100).
+    route:add("glide_geometry_changed",false).
+    route:add("glide_vertical_active",false).
+    route:add("glide_vs_command",0).
+    route:add("glide_nominal_error",0).
+    route:add("glide_excess_energy",0).
+    route:add("glide_measured_loss",0).
+    route:add("glide_predicted_loss",0).
+    route:add("shortest_glide_margin",0).
+    route:add("shortest_margin_time",-100).
+    route:add("airbrake_fraction",0).
+    route:add("airbrake_request",0).
+    route:add("airbrake_angle",70).
+    route:add("airbrake_update_time",time:seconds).
+    route:add("s_turn_active",false).
+    route:add("s_turn_since",-1).
+    route:add("s_turn_side",0).
+    route:add("s_turn_offset",0).
+    route:add("route_extension",downwind_extension).
+    route:add("route_straight_in",false).
+    route:add("route_candidate","legacy").
+
     // A well positioned arrival may join final directly.  All other arrival
-    // orientations get a deliberately wide downwind/base/final setup.
-    if (not force_circuit) and arrival_geometry["along_track"] > geometry_config["direct_final_min_along_track"] and
+    // orientations get a deliberately wide downwind/base/final setup. With
+    // glide management a far aligned arrival flies a straight-in route to
+    // the final fix instead: a 100 km "final" from the TEAM interface left
+    // the excess energy to a dive at the runway (flight 543).
+    local direct_final_limit is 999999999.
+    if glide_active { set direct_final_limit to glide_config["direct_final_max_along_track"]. }
+    // An arrival too high to reach the preflare at the allowed sink loses its
+    // energy on a route first. Flight 507 joined final at 16 km and 4,400 m
+    // and crossed the threshold 286 m up.
+    local direct_final_feasible is true.
+    if glide_active and arrival_geometry["along_track"] > AVES["glideslope"]["preflare_start"] and
+       arrival_geometry["altitude"] > config_TR["FinalEnergyGate"]["minimum_clearance"] and
+       ship:altitude > calculate_glideslope_alt(arrival_geometry["along_track"]) {
+        set direct_final_feasible to terminal_final_descent_feasible(
+            arrival_geometry["along_track"],arrival_geometry["altitude"],AVES["glideslope"]["preflare_start"],
+            calculate_glideslope_alt(AVES["glideslope"]["preflare_start"])-runway_altitude,
+            sqrt(max(0,ship:velocity:surface:mag^2-ship:verticalspeed^2))*max(0,cos(arrival_geometry["heading_error"])),
+            abs(glide_config["final_catch_up_vs"]),config_TR["FinalEnergyGate"]["capture_time_reserve"]).
+    }
+    if direct_final_feasible and (not force_circuit) and
+       arrival_geometry["along_track"] > geometry_config["direct_final_min_along_track"] and
+       arrival_geometry["along_track"] <= direct_final_limit and
        abs(arrival_geometry["cross_track"]) < geometry_config["direct_final_cross_track"] and
        abs(arrival_geometry["heading_error"]) < geometry_config["direct_final_heading_error"] {
         set route["phase"] to "final".
+    }
+
+    // Size the first route to the glide range from wherever terminal
+    // guidance starts: a downwind extension or a straight-in, chosen so the
+    // nominal airbrake fraction absorbs the energy.
+    if glide_active {
+        terminal_glide_refresh_table(route,true).
+        local init_speed_scale is terminal_mass_speed_scale(ship:mass,config_TR).
+        local init_reference_speed is config_TR["target_speed"]*init_speed_scale.
+        set route["shortest_glide_margin"] to terminal_glide_shortest_margin(route,arrival_geometry,init_reference_speed).
+        if route["phase"] = "reposition" and not force_circuit {
+            local init_target is terminal_glide_target(route,terminal_route_remaining_distance(route),
+                init_speed_scale,init_reference_speed).
+            local init_state is glide_energy_state(route["glide_table"],terminal_route_energy_height(),
+                init_target["energy"],init_target["distance"],route["glide_loss_scale"],glide_config).
+            terminal_glide_probe(route,init_state,true).
+        }
     }
 
     // Low-energy arrivals still enter through reposition and the circuit.
@@ -1906,7 +2777,7 @@ function terminal_route_init {
         "|shallow_gradient="+AVES["glideslope"]["angle2"]+"|steep_intercept="+AVES["glideslope"]["target1"]+
         "|preflare_start="+AVES["glideslope"]["preflare_start"]+"|preflare_end="+AVES["glideslope"]["preflare_end"]+
         "|shallow_aimpoint="+AVES["glideslope"]["shallow_aimpoint"]+
-        "|go_around_enabled="+config_TR["GoAround"]["enabled"]+
+        "|go_around_enabled="+config_TR["GoAround"]["enabled"]+"|glide_energy="+route["glide_active"]+
         "|brake_engage_confirm="+config_TR["BrakeTiming"]["engage_confirm"]+
         "|brake_release_dwell="+config_TR["BrakeTiming"]["release_dwell"]+
         "|brake_overspeed_margin="+config_TR["BrakeTiming"]["overspeed_margin"]).
@@ -1918,17 +2789,14 @@ function terminal_route_init {
 
 function terminal_route_current_target {
     parameter route.
-    local config_TR is AVES["TerminalRoute"].
-    if route["phase"] = "reposition" or route["phase"] = "go_around" {
+    local phase is route["phase"].
+    if phase = "reposition" or phase = "downwind" or phase = "go_around" {
         return route["downwind_fix"].
     }
-    if route["phase"] = "intercept" or route["phase"] = "hold" {
+    if phase = "intercept" or phase = "hold" {
         return route["hold_points"][route["hold_index"]].
     }
-    if route["phase"] = "downwind" {
-        return route["downwind_fix"].
-    }
-    if route["phase"] = "base" {
+    if phase = "base" {
         if not route["laythe_localizer_active"] { return route["base_fix"]. }
         local along_track is route["geometry"]["along_track"].
         local lookahead is max(3500,ship:velocity:surface:mag*20).
@@ -1938,12 +2806,12 @@ function terminal_route_current_target {
     // On final, aim at a point on the extended centreline.  The aim point
     // is now allowed to sit farther out when the aircraft is still distant,
     // so alignment begins sooner and is less likely to be a late correction.
+    local config_TR is AVES["TerminalRoute"].
     local distance is calcdistance_m(ship:geoposition, runway_start).
-    local lead_distance is 0.
-    if abs(normalized_heading_error(heading_to_target(runway_start),runway_heading)) < 3 {
+    local lead_distance is distance * config_TR["final_lead_fraction"].
+    if abs(normalized_heading_error(heading_to_target(runway_start),
+        terminal_centreline_course(runway_heading,runway_start,ship:geoposition,config_TR))) < 3 {
         set lead_distance to distance * (config_TR["final_lead_fraction"] * 0.5).
-    }else{
-        set lead_distance to distance * config_TR["final_lead_fraction"].
     }
     set lead_distance to max(0,min(min(lead_distance,config_TR["final_lead_max"]),distance - config_TR["Geometry"]["final_target_lookahead"])).
     return get_geoposition_along_heading(runway_start, runway_heading + 180, lead_distance).
@@ -2071,6 +2939,8 @@ function terminal_route_refresh_turn_forces {
 
 function terminal_route_clear_turn_model {
     parameter route.
+    // An invalid model is already cleared: every field is set together.
+    if not route["turn_model_valid"] and route["turn_model_mode"] < 0 { return. }
     set route["turn_model_valid"] to false.
     set route["turn_model_mode"] to -1.
     set route["turn_model_aoa"] to 0.
@@ -2107,26 +2977,28 @@ function terminal_route_log_turn_rejection {
 }
 
 function terminal_route_choose_turn {
-    parameter route, turn_target, target_distance.
+    parameter route, turn_target, target_distance,
+        target_heading is heading_between(ship:geoposition,turn_target),
+        track_course is compass_for_prograde().
     local prior_mode is route["turn_model_mode"].
-    if route["phase"] = "final" or route["phase"] = "go_around" or
-       ship:altitude < 7000 or not ship:body:atm:exists or
-       ship:altitude >= ship:body:atm:height or
+    if ship:altitude < 7000 or route["phase"] = "final" or route["phase"] = "go_around" or
+       not ship:body:atm:exists or ship:altitude >= ship:body:atm:height or
        ship:airspeed < 100 {
         terminal_route_clear_turn_model(route).
         if prior_mode >= 0 { flight_log_event("terminal_turn_model","mode=-1|reason=outside_envelope"). }
         return.
     }
-    local heading_error is normalized_heading_error(
-        heading_between(ship:geoposition,turn_target),compass_for_prograde()).
-    local nominal_bank is terminal_route_bank_command(heading_to_target(turn_target),AVES["TerminalRoute"]).
-    if abs(nominal_bank) < AVES["TerminalRoute"]["EnergyPlan"]["turn_model_min_bank"] {
+    local config_TR is AVES["TerminalRoute"].
+    local energy_config is config_TR["EnergyPlan"].
+    local heading_error is normalized_heading_error(target_heading,track_course).
+    local nominal_bank is terminal_route_bank_command(target_heading,config_TR,track_course).
+    if abs(nominal_bank) < energy_config["turn_model_min_bank"] {
         terminal_route_log_turn_rejection(route,"small_turn",nominal_bank,heading_error,target_distance).
         terminal_route_clear_turn_model(route).
         if prior_mode >= 0 { flight_log_event("terminal_turn_model","mode=-1|reason=small_turn"). }
         return.
     }
-    terminal_route_refresh_turn_forces(route,AVES["TerminalRoute"]["EnergyPlan"]).
+    terminal_route_refresh_turn_forces(route,energy_config).
     if not route["turn_force_valid"] {
         terminal_route_log_turn_rejection(route,"far_sample_pending",nominal_bank,heading_error,target_distance).
         terminal_route_clear_turn_model(route).
@@ -2144,12 +3016,12 @@ function terminal_route_choose_turn {
         set route["turn_model_loss"] to cached["loss"].
         set route["turn_model_required_radius"] to target_distance/
             (2*sin(min(90,max(1,abs(heading_error))))) *
-            AVES["TerminalRoute"]["EnergyPlan"]["turn_radius_safety_fraction"].
+            energy_config["turn_radius_safety_fraction"].
         return.
     }
     local choice is terminal_turn_choice(route["turn_force_rates"],route["turn_force_losses"],
         ship:airspeed,ship:mass,
-        target_distance,heading_error,prior_mode,AVES["TerminalRoute"]["EnergyPlan"]).
+        target_distance,heading_error,prior_mode,energy_config).
     terminal_route_clear_turn_model(route).
     set route["turn_choice_time"] to time:seconds.
     set route["turn_choice_distance"] to target_distance.
@@ -2183,30 +3055,25 @@ function terminal_route_choose_turn {
 }
 
 function terminal_route_remaining_distance {
-    parameter route.
-    local route_target is terminal_route_current_target(route).
-    local distance is calcdistance_m(ship:geoposition, route_target).
-    local final_distance is calcdistance_m(route["final_fix"], runway_start).
-    local base_distance is calcdistance_m(route["base_fix"], route["final_fix"]).
-    local downwind_distance is calcdistance_m(route["downwind_fix"], route["base_fix"]).
-
-    if route["phase"] = "reposition" or route["phase"] = "go_around" {
-        return distance + downwind_distance + base_distance + final_distance.
+    parameter route, route_target is terminal_route_current_target(route),
+        distance is calcdistance_m(ship:geoposition,route_target).
+    local phase is route["phase"].
+    if phase = "final" { return calcdistance_m(ship:geoposition, runway_start). }
+    if phase = "base" and route["laythe_localizer_active"] {
+        return distance + calcdistance_m(route_target,runway_start).
     }
-    if route["phase"] = "intercept" {
-        return distance + route["hold_segment"] * 4 + calcdistance_m(route["hold_points"][0], route["downwind_fix"]) + downwind_distance + base_distance + final_distance.
+    // From the active target, add the legs still behind it.
+    local fix_legs is terminal_route_legs(route).
+    local remaining is distance + fix_legs["base"] + fix_legs["final"].
+    if phase = "base" { return remaining. }
+    set remaining to remaining + fix_legs["downwind"].
+    if phase = "intercept" or phase = "hold" {
+        local segments is 4.
+        if phase = "hold" { set segments to 4 - route["hold_index"]. }
+        set remaining to remaining + route["hold_segment"] * segments +
+            calcdistance_m(route["hold_points"][0], route["downwind_fix"]).
     }
-    if route["phase"] = "hold" {
-        return distance + route["hold_segment"] * (4 - route["hold_index"]) + calcdistance_m(route["hold_points"][0], route["downwind_fix"]) + downwind_distance + base_distance + final_distance.
-    }
-    if route["phase"] = "downwind" {
-        return distance + downwind_distance + base_distance + final_distance.
-    }
-    if route["phase"] = "base" {
-        if route["laythe_localizer_active"] { return distance + calcdistance_m(route_target,runway_start). }
-        return distance + base_distance + final_distance.
-    }
-    return calcdistance_m(ship:geoposition, runway_start).
+    return remaining.
 }
 
 function terminal_route_update {
@@ -2223,18 +3090,24 @@ function terminal_route_update {
 
     set route["dump_lf_floor"] to dump_config["minimum_lf"].
     set route["dump_ox_floor"] to dump_config["minimum_ox"].
-    if defined abort_state and abort_state:haskey("active") and abort_state["active"] {
-        set abort_state to abort_refresh_state(abort_state).
+    local abort_active is defined abort_state and abort_state:haskey("active") and abort_state["active"].
+    if abort_active {
+        // The reentry loop has normally just checked the engines.
+        if not abort_state:haskey("last_failure_refresh") or time:seconds-abort_state["last_failure_refresh"] > 0.2 {
+            set abort_state to abort_refresh_state(abort_state).
+        }
         set route["dump_lf_floor"] to max(abort_state["lf_reserve"],dump_config["minimum_lf"]).
         set route["dump_ox_floor"] to 0.
         if abort_state:haskey("ox_reserve") {
             set route["dump_ox_floor"] to abort_state["ox_reserve"].
         }
     }
+    local debug_data is terminal_route_debug.
+    local debug_due is terminal_route_debug_due(route).
+    local contact is ship:status = "LANDED" or ship:status = "SPLASHED".
     local atmospheric_descent is false.
-    if defined step and step = "TEAM" and ship:body:atm:exists and
-       ship:altitude < ship:body:atm:height and ship:verticalspeed < 0 and
-       ship:status <> "LANDED" and ship:status <> "SPLASHED" {
+    if defined step and step = "TEAM" and ship:verticalspeed < 0 and not contact and
+       ship:body:atm:exists and ship:altitude < ship:body:atm:height {
         set atmospheric_descent to true.
     }
     local healthy_rapiers is 0.
@@ -2242,11 +3115,11 @@ function terminal_route_update {
     set route["dump_lf_paired_floor"] to terminal_route_paired_lf_dump_floor(
         route["dump_lf_floor"],ship:oxidizer,route["dump_ox_floor"],healthy_rapiers,config_TR).
     local speed_scale is terminal_mass_speed_scale(ship:mass,config_TR).
-    set terminal_route_debug["mass_speed_scale"] to speed_scale.
     terminal_route_measure_energy(route).
     local geometry is terminal_route_geometry().
     set route["geometry"] to geometry.
-    if body_profile_has("wheeled_circuit") and route["phase"] = "base" and not route["laythe_localizer_active"] and
+    local wheeled_circuit is body_profile_has("wheeled_circuit").
+    if wheeled_circuit and route["phase"] = "base" and not route["laythe_localizer_active"] and
        (calcdistance_m(ship:geoposition,route["base_fix"]) < 9000 or
         abs(geometry["heading_error"]) < 30 and abs(geometry["cross_track"]) < 3500) {
         set route["laythe_localizer_active"] to true.
@@ -2256,53 +3129,67 @@ function terminal_route_update {
             "|liquid_fuel="+round(ship:liquidfuel,1)).
     }
     local energy_phase is route["phase"].
+    // Follows route["phase"]; read again wherever this update can change it.
+    local phase is energy_phase.
     local energy_hold_index is route["hold_index"].
     local route_target is terminal_route_current_target(route).
     local target_distance is calcdistance_m(ship:geoposition, route_target).
-    terminal_route_choose_turn(route,route_target,target_distance).
-    local remaining_distance is terminal_route_remaining_distance(route).
-    local profile is calculate_glideslope_profile(remaining_distance).
-    local profile_altitude is profile["altitude"].
-    local speed_active is terminal_speed_control_active(route["phase"],remaining_distance,config_TR["ApproachSpeed"]).
+    local target_heading is heading_between(ship:geoposition,route_target).
+    local track_course is compass_for_prograde().
+    terminal_route_choose_turn(route,route_target,target_distance,target_heading,track_course).
+    local remaining_distance is geometry["distance"].
+    if phase <> "final" { set remaining_distance to terminal_route_remaining_distance(route,route_target,target_distance). }
+    local profile_altitude is calculate_glideslope_alt(remaining_distance).
+    local speed_active is terminal_speed_control_active(phase,remaining_distance,config_TR["ApproachSpeed"]).
     local reference_speed is config_TR["target_speed"].
     if speed_active { set reference_speed to config_TR["ApproachSpeed"]["target_speed"]. }
     set reference_speed to reference_speed*speed_scale.
-    local energy_plan is terminal_route_energy_plan(route,reference_speed).
+    local energy_plan is terminal_route_energy_plan(route,reference_speed,route_target,target_distance,
+        remaining_distance,target_heading,track_course).
     local target_energy is energy_plan["required"].
     local energy_margin is terminal_route_energy_height() - target_energy.
 
     local target_altitude is profile_altitude.
     local speed is max(ship:airspeed, config_TR["time_to_go_min_speed"]).
-    if route["phase"] = "intercept" or route["phase"] = "hold" or route["phase"] = "reposition" or route["phase"] = "go_around" {
+    if phase = "reposition" or phase = "intercept" or phase = "hold" or phase = "go_around" {
         local hold_time is max(remaining_distance / speed, config_TR["time_to_go_min"]).
         local descent_time is min(hold_time, config_TR["hold_descent_time_limit"]).
         local descent_target is ship:altitude - config_TR["hold_descent_rate"] * descent_time.
         set target_altitude to min(profile_altitude - config_TR["early_descent_margin"], descent_target).
         set target_altitude to max(target_altitude, runway_altitude + 500).
-    } else if route["phase"] = "downwind" or route["phase"] = "base" {
+    } else if phase = "downwind" or phase = "base" {
         local downwind_time is max(remaining_distance / speed, config_TR["time_to_go_min"]).
         local descent_target is ship:altitude - config_TR["downwind_descent_rate"] * min(downwind_time, config_TR["downwind_descent_time_limit"]).
         set target_altitude to min(profile_altitude - config_TR["early_descent_margin"], descent_target).
         set target_altitude to max(target_altitude, runway_altitude + 300).
-    } else if route["phase"] = "final" {
+    } else if phase = "final" {
         local final_time is max(remaining_distance / speed, config_TR["final_time_to_go_min"]).
         local descent_target is ship:altitude - config_TR["final_descent_rate"] * min(final_time, config_TR["final_descent_time_limit"]).
         set target_altitude to min(profile_altitude, descent_target).
         set target_altitude to max(target_altitude, runway_altitude + 100).
     }
     local laythe_base_ceiling is 0.
-    if body_profile_has("wheeled_circuit") and (route["phase"] = "base" or route["phase"] = "downwind") {
+    if wheeled_circuit and (phase = "base" or phase = "downwind") {
         local capture_distance is AVES["glideslope"]["preflare_start"].
-        local capture_profile is calculate_glideslope_profile(capture_distance).
-        local final_fix_distance is calcdistance_m(route["final_fix"],runway_start).
+        local final_fix_distance is terminal_route_legs(route)["final"].
         local planning_speed is max(ship:velocity:surface:mag,config_TR["ApproachSpeed"]["target_speed"]*speed_scale).
         set laythe_base_ceiling to terminal_laythe_base_ceiling(final_fix_distance,capture_distance,
-            capture_profile["altitude"],planning_speed,abs(config_TR["final_profile_min_vertical_speed"]),
+            calculate_glideslope_alt(capture_distance),planning_speed,abs(config_TR["final_profile_min_vertical_speed"]),
             config_TR["FinalEnergyGate"]["capture_time_reserve"]).
         local terrain_floor is max(runway_altitude,ship:geoposition:terrainheight) + 500.
         set target_altitude to min(target_altitude,max(terrain_floor,laythe_base_ceiling)).
     }
-    if route["phase"] = "go_around" {
+    local circuit_state is lex("throttle_scale",1,"climb_vs",0,"descent_vs",0,"ceiling",0,"path",0).
+    local powered_circuit is terminal_powered_circuit_active(route).
+    if powered_circuit {
+        set circuit_state to terminal_powered_circuit_state(route,remaining_distance,
+            energy_margin < -config_TR["low_energy_margin"],config_TR).
+        if phase = "base" or phase = "downwind" {
+            local circuit_terrain_floor is max(runway_altitude,ship:geoposition:terrainheight) + 500.
+            set target_altitude to min(target_altitude,max(circuit_terrain_floor,circuit_state["path"])).
+        }
+    }
+    if phase = "go_around" {
         set target_altitude to max(target_altitude,runway_altitude + config_TR["GoAround"]["target_altitude"]).
     }
 
@@ -2313,10 +3200,24 @@ function terminal_route_update {
     local phase_elapsed is time:seconds - route["last_phase_change_time"].
     local captured_target is terminal_route_waypoint_captured(route,target_distance).
 
-    local final_energy is terminal_route_final_energy_check(route).
-    set route["energy_hold_margin"] to final_energy["margin"].
-    if (route["phase"] = "final" or route["phase"] = "base" or route["phase"] = "reposition") and
-       final_energy["hold_needed"] and not route["landing_ready"] and
+
+    // The powered circuit's outbound leg climbs on purpose and passes abeam
+    // the runway, where the direct-to-runway check called it high; its climb
+    // ceiling already bounds it to a path it can descend (simulator).
+    // With glide management the reposition leg is sized to the energy and
+    // has S-turns; the straight-to-runway check would call it high.
+    local direct_energy_phase is phase = "final" or phase = "base" or
+        (phase = "reposition" and not powered_circuit and not route["glide_active"]).
+    // Nothing reads the direct-to-runway energy on the other circuit legs.
+    local final_energy is lex().
+    if direct_energy_phase or phase = "intercept" or phase = "hold" {
+        set final_energy to terminal_route_final_energy_check(route,geometry,speed_scale).
+        set route["energy_hold_margin"] to final_energy["margin"].
+    }
+    if direct_energy_phase and final_energy["hold_needed"] and not route["landing_ready"] and
+       // A hold lap costs more energy than a modest excess (flights 355 and 373
+       // ended in engines after one); the high-energy final takes the rest.
+       (not route["glide_active"] or final_energy["profile_excess"] > config_TR["GlideEnergy"]["hold_min_excess"]) and
        terminal_laythe_retry_allowed(route,"final_energy_hold") {
         set route["energy_hold_active"] to true.
         set route["hold_index"] to 0.
@@ -2330,11 +3231,12 @@ function terminal_route_update {
             "|capture_time="+round(final_energy["capture_time"],1)).
     }
 
-    if route["phase"] = "reposition" {
+    set phase to route["phase"].
+    if phase = "reposition" {
         if captured_target {
             terminal_route_change_phase(route,"base").
         }
-    } else if route["phase"] = "intercept" {
+    } else if phase = "intercept" {
         // A low-energy craft must not spend more time intercepting a hold
         // point.  Go directly to the downwind leg and preserve its energy.
         if (route["energy_hold_active"] and final_energy["ready"]) or
@@ -2352,7 +3254,7 @@ function terminal_route_update {
             set route["last_phase_change_time"] to time:seconds.
             set route["closest_target_distance"] to 999999999.
         }
-    } else if route["phase"] = "hold" {
+    } else if phase = "hold" {
         // A low-energy aircraft leaves the hold immediately.  A high-energy
         // aircraft completes as many full circuits as necessary before exit.
         if (route["energy_hold_active"] and final_energy["ready"]) or
@@ -2380,11 +3282,11 @@ function terminal_route_update {
                 }
             }
         }
-    } else if route["phase"] = "downwind" and phase_elapsed > config_TR["phase_change_delay"] and captured_target {
+    } else if phase = "downwind" and phase_elapsed > config_TR["phase_change_delay"] and captured_target {
         terminal_route_change_phase(route,"base").
-    } else if route["phase"] = "base" and phase_elapsed > config_TR["phase_change_delay"] {
+    } else if phase = "base" and phase_elapsed > config_TR["phase_change_delay"] {
         local join_final is captured_target.
-        if body_profile_has("wheeled_circuit") {
+        if wheeled_circuit {
             local capture_distance is AVES["glideslope"]["preflare_start"].
             set join_final to route["laythe_localizer_active"] and geometry["along_track"] > capture_distance and
                 abs(geometry["cross_track"]) <= 1000 and abs(geometry["heading_error"]) <= 15.
@@ -2398,7 +3300,13 @@ function terminal_route_update {
         }
         if join_final {
             terminal_route_change_phase(route,"final").
+            // The circuit-entry check for a later flight: how far above the
+            // profile, how fast and with how much energy the final starts,
+            // and whether this is a circuit flown after a go-around.
             flight_log_event("terminal_final_descent_plan","feasible="+final_energy["descent_feasible"]+
+                "|go_arounds="+route["go_around_count"]+"|altitude="+round(geometry["altitude"],1)+
+                "|airspeed="+round(ship:airspeed,1)+"|energy_margin="+round(energy_margin,1)+
+                "|direct_energy_margin="+round(final_energy["margin"],1)+
                 "|required_sink="+round(final_energy["required_sink"],2)+
                 "|capture_time="+round(final_energy["capture_time"],1)+
                 "|profile_excess="+round(final_energy["profile_excess"],1)+
@@ -2409,26 +3317,35 @@ function terminal_route_update {
         }
     }
 
+    set phase to route["phase"].
     local direct_distance is geometry["distance"].
     local direct_profile is calculate_glideslope_profile(direct_distance).
+    local surface_clearance is terminal_route_surface_clearance(ship:altitude,runway_altitude,
+        ship:geoposition:terrainheight).
+    local descent_recovery_active is false.
+    local preflare_capture is lex().
+    // Sink arrest, preflare anticipation and the go-around decision act only
+    // on final. On the circuit legs they run when a log sample is close, and
+    // once after final to close whatever state it left open.
+    if phase = "final" or debug_due or route["preflare_anticipation_active"] or
+       route["descent_recovery_active"] or route["pullup_far_valid"] {
     local recovery_closure_speed is sqrt(max(0,ship:velocity:surface:mag^2-ship:verticalspeed^2)) *
         max(0,cos(geometry["heading_error"])).
-    local contact is ship:status = "LANDED" or ship:status = "SPLASHED".
-    local preview_enabled is route["phase"] = "final" and
+    local preview_enabled is phase = "final" and
         not route["high_energy_final_active"] and not route["landing_ready"] and not contact.
     local final_profile_command is terminal_final_profile_command(direct_distance,ship:altitude,
         recovery_closure_speed,ship:mass,config_TR,AVES["glideslope"],runway_altitude,preview_enabled).
     local recovery_wanted_vs is final_profile_command["desired_vs"].
     if route["high_energy_final_active"] {
-        local recovery_aim_profile is calculate_glideslope_profile(config_TR["HighEnergyFinal"]["aim_distance"]).
+        local high_energy_config is config_TR["HighEnergyFinal"].
         local recovery_high_energy is calculate_high_energy_final_command(geometry["altitude"],direct_distance,
-            recovery_closure_speed,recovery_aim_profile["altitude"]-runway_altitude,config_TR["HighEnergyFinal"]).
+            recovery_closure_speed,calculate_glideslope_alt(high_energy_config["aim_distance"])-runway_altitude,
+            high_energy_config).
         set recovery_wanted_vs to recovery_high_energy["desired_vertical_speed"].
     }
-    local preflare_end_distance is AVES["glideslope"]["preflare_end"].
-    local shallow_profile is calculate_glideslope_profile(preflare_end_distance).
+    // From the end of the preflare on, the profile gradient is angle2.
     local preflare_target_vs is -max(recovery_closure_speed,config_TR["time_to_go_min_speed"])*
-        shallow_profile["gradient"].
+        AVES["glideslope"]["angle2"].
     local prior_far_valid is route["pullup_far_valid"].
     terminal_route_refresh_pullup_force(route,config_TR["PreflarePrediction"],preview_enabled).
     local pullup_acceleration is -1.
@@ -2469,10 +3386,9 @@ function terminal_route_update {
     set route["preflare_altitude_correction"] to final_profile_command["altitude_correction"].
     // Escape margin uses the absolute height to reach near-zero sink, not the
     // smaller relative profile-deficit height used for preflare anticipation.
-    local sink_arrest is terminal_sink_arrest_prediction(ship:verticalspeed,0,
-        recovery_closure_speed,ship:mass,ship:airspeed,config_TR,pullup_acceleration).
-    local surface_clearance is terminal_route_surface_clearance(ship:altitude,runway_altitude,
-        ship:geoposition:terrainheight).
+    local sink_arrest is terminal_sink_arrest_solution(ship:verticalspeed,0,recovery_closure_speed,
+        preflare_prediction["response_delay"],preflare_prediction["vertical_deceleration"],
+        preflare_prediction["capability_ratio"]).
     local sink_arrest_margin is surface_clearance-sink_arrest["absolute_arrest_height"]-
         config_TR["PreflarePrediction"]["minimum_clearance"].
     set route["preflare_predictive_fraction"] to preflare_prediction["fraction"].
@@ -2511,9 +3427,9 @@ function terminal_route_update {
     // final keeps the independent escape.
     local safe_preflare_commit is false.
     local committed_preflare is route["landing_ready"] and route["landing_handoff_kind"] = "preflare".
-    if route["phase"] = "final" and not contact and
+    if phase = "final" and not contact and
        (direct_profile["region"] = "preflare" or committed_preflare) {
-        local preflare_capture is terminal_route_preflare_commit_check(route).
+        set preflare_capture to terminal_route_preflare_commit_check(route,geometry).
         if preflare_capture["exit_margin"] >= config_TR["PreflareCommit"]["minimum_exit_margin"] and
            (preflare_capture["stable"] or committed_preflare) {
             set safe_preflare_commit to true.
@@ -2522,12 +3438,12 @@ function terminal_route_update {
     // Phase "final" also covers the steep leg and the turn off base. Sink
     // arrest belongs only to an aligned preflare or shallow final, still
     // short of the threshold.
-    local on_landing_final is route["phase"] = "final" and
+    local on_landing_final is phase = "final" and
         direct_profile["region"] <> "steep" and
         abs(geometry["cross_track"]) <= config_TR["LandingGate"]["cross_track"] and
         abs(geometry["heading_error"]) <= config_TR["LandingGate"]["heading_error"] and
         geometry["along_track"] > 0.
-    local descent_recovery_active is terminal_final_descent_recovery(route["phase"],
+    set descent_recovery_active to terminal_final_descent_recovery(phase,
         direct_profile["altitude"]-ship:altitude,recovery_wanted_vs,ship:verticalspeed,config_TR,
         sink_arrest_margin,surface_clearance,contact,safe_preflare_commit,on_landing_final).
     if descent_recovery_active {
@@ -2564,11 +3480,11 @@ function terminal_route_update {
         surface_clearance,contact,config_TR).
     local lateral_unstable is unstable_final and direct_distance < go_around_config["decision_distance"].
     local powered_vertical_escape is false.
-    if vertical_unstable and defined abort_state and abort_state:haskey("active") and abort_state["active"] {
+    if vertical_unstable and abort_active {
         set powered_vertical_escape to abort_state["engines"]["rapier"]["working"] > 0 and
             ship:liquidfuel > abort_state["lf_reserve"].
     }
-    if route["phase"] = "final" and
+    if phase = "final" and
        surface_clearance > go_around_config["minimum_altitude"] and not contact and
        (vertical_unstable or lateral_unstable) and
        (energy_margin > go_around_config["minimum_reposition_energy"] or powered_vertical_escape) and
@@ -2590,13 +3506,15 @@ function terminal_route_update {
             round(sink_arrest["absolute_arrest_height"],1)+"|arrest_margin="+round(sink_arrest_margin,1)+
             "|critical="+vertical_critical+"|powered_escape="+powered_vertical_escape).
         terminal_route_change_phase(route,"go_around").
+        set phase to route["phase"].
+    }
     }
 
     // Do not re-enter intercept from downwind/base during the terminal phase.
     // This avoids oscillation and keeps the approach stable once the pattern
     // has already committed to downwind or base.
     local active_profile_region is "inactive".
-    if route["phase"] = "final" { set active_profile_region to direct_profile["region"]. }
+    if phase = "final" { set active_profile_region to direct_profile["region"]. }
     if active_profile_region <> route["profile_region"] {
         flight_log_event("terminal_profile_region","from="+route["profile_region"]+"|to="+active_profile_region+
             "|distance="+round(direct_distance,1)+"|altitude="+round(geometry["altitude"],1)+
@@ -2605,30 +3523,37 @@ function terminal_route_update {
     }
     set route["profile_altitude"] to direct_profile["altitude"].
     set route["profile_gradient"] to direct_profile["gradient"].
+    if route["glide_active"] {
+        terminal_glide_manage_route(route,geometry,energy_margin,speed_scale,reference_speed).
+        set phase to route["phase"].
+    }
     // Phase changes alter the route immediately; do not command brakes or
     // thrust using the discarded leg's energy budget for one more update.
-    if route["phase"] <> energy_phase or route["hold_index"] <> energy_hold_index {
+    if phase <> energy_phase or route["hold_index"] <> energy_hold_index or route["glide_geometry_changed"] {
+        set route["glide_geometry_changed"] to false.
         set route_target to terminal_route_current_target(route).
         set target_distance to calcdistance_m(ship:geoposition,route_target).
-        terminal_route_choose_turn(route,route_target,target_distance).
-        set remaining_distance to terminal_route_remaining_distance(route).
+        set target_heading to heading_between(ship:geoposition,route_target).
+        terminal_route_choose_turn(route,route_target,target_distance,target_heading,track_course).
+        set remaining_distance to terminal_route_remaining_distance(route,route_target,target_distance).
         set route["remaining_distance"] to remaining_distance.
-        set speed_active to terminal_speed_control_active(route["phase"],remaining_distance,config_TR["ApproachSpeed"]).
+        set speed_active to terminal_speed_control_active(phase,remaining_distance,config_TR["ApproachSpeed"]).
         set reference_speed to config_TR["target_speed"].
         if speed_active { set reference_speed to config_TR["ApproachSpeed"]["target_speed"]. }
         set reference_speed to reference_speed*speed_scale.
-        set energy_plan to terminal_route_energy_plan(route,reference_speed).
+        set energy_plan to terminal_route_energy_plan(route,reference_speed,route_target,target_distance,
+            remaining_distance,target_heading,track_course).
         set target_energy to energy_plan["required"].
         set energy_margin to terminal_route_energy_height()-target_energy.
         set route["energy_margin"] to energy_margin.
     }
     local energy_config is config_TR["EnergyPlan"].
     local margin_elapsed is time:seconds-route["margin_sample_time"].
-    if route["margin_sample_phase"] <> route["phase"] or route["hold_index"] <> energy_hold_index {
+    if route["margin_sample_phase"] <> phase or route["hold_index"] <> energy_hold_index {
         set route["margin_rate"] to 0.
         set route["margin_sample_time"] to time:seconds.
         set route["margin_sample_value"] to energy_margin.
-        set route["margin_sample_phase"] to route["phase"].
+        set route["margin_sample_phase"] to phase.
     } else if margin_elapsed >= energy_config["sample_interval"] {
         set route["margin_rate"] to (energy_margin-route["margin_sample_value"])/max(margin_elapsed,0.01).
         set route["margin_sample_time"] to time:seconds.
@@ -2637,60 +3562,84 @@ function terminal_route_update {
     set route["brake_energy_margin"] to terminal_energy_brake_margin(
         energy_margin,energy_plan["reserve"],route["margin_rate"],energy_config).
     local current_turn is lex("extra_distance",0,"reserve",0).
-    if route["phase"] <> "final" and route["phase"] <> "go_around" {
+    if phase <> "final" and phase <> "go_around" {
         local calibrated_radius is -1.
         if route["turn_model_valid"] { set calibrated_radius to route["turn_model_radius"]. }
         set current_turn to terminal_energy_current_turn(target_distance,
-            normalized_heading_error(heading_between(ship:geoposition,route_target),compass_for_prograde()),
+            normalized_heading_error(target_heading,track_course),
             ship:airspeed,roll_for(),ship:body:mu/(ship:body:radius^2),
             route["clean_energy_loss"],energy_config,calibrated_radius).
         set route["brake_energy_margin"] to route["brake_energy_margin"]-current_turn["reserve"].
     }
-    set terminal_route_debug["energy_capture"] to energy_plan["capture"].
-    set terminal_route_debug["energy_drag_work"] to energy_plan["drag_work"].
-    set terminal_route_debug["energy_turn_work"] to energy_plan["turn_work"].
-    set terminal_route_debug["energy_reserve"] to energy_plan["reserve"].
-    set terminal_route_debug["energy_turn_extra_distance"] to current_turn["extra_distance"].
-    set terminal_route_debug["energy_turn_reserve"] to current_turn["reserve"].
-    set terminal_route_debug["energy_clean_loss"] to route["clean_energy_loss"].
-    set terminal_route_debug["energy_margin_rate"] to route["margin_rate"].
-    set terminal_route_debug["energy_brake_margin"] to route["brake_energy_margin"].
-    set terminal_route_debug["turn_model_mode"] to route["turn_model_mode"].
-    set terminal_route_debug["turn_model_rate"] to route["turn_model_rate"].
-    set terminal_route_debug["turn_model_radius"] to route["turn_model_radius"].
-    set terminal_route_debug["turn_model_loss"] to route["turn_model_loss"].
-    set terminal_route_debug["turn_model_required_radius"] to route["turn_model_required_radius"].
-    set terminal_route_debug["turn_sample_age"] to -1.
-    if route["turn_force_valid"] {
-        set terminal_route_debug["turn_sample_age"] to time:seconds-route["turn_force_time"].
+    if debug_due {
+        set debug_data["mass_speed_scale"] to speed_scale.
+        set debug_data["energy_capture"] to energy_plan["capture"].
+        set debug_data["energy_drag_work"] to energy_plan["drag_work"].
+        set debug_data["energy_turn_work"] to energy_plan["turn_work"].
+        set debug_data["energy_reserve"] to energy_plan["reserve"].
+        set debug_data["energy_turn_extra_distance"] to current_turn["extra_distance"].
+        set debug_data["energy_turn_reserve"] to current_turn["reserve"].
+        set debug_data["energy_clean_loss"] to route["clean_energy_loss"].
+        set debug_data["energy_margin_rate"] to route["margin_rate"].
+        set debug_data["energy_brake_margin"] to route["brake_energy_margin"].
+        set debug_data["turn_model_mode"] to route["turn_model_mode"].
+        set debug_data["turn_model_rate"] to route["turn_model_rate"].
+        set debug_data["turn_model_radius"] to route["turn_model_radius"].
+        set debug_data["turn_model_loss"] to route["turn_model_loss"].
+        set debug_data["turn_model_required_radius"] to route["turn_model_required_radius"].
+        set debug_data["turn_sample_age"] to -1.
+        if route["turn_force_valid"] {
+            set debug_data["turn_sample_age"] to time:seconds-route["turn_force_time"].
+        }
+        set debug_data["turn_sample_altitude"] to route["turn_force_altitude"].
+        set debug_data["turn_sample_speed"] to route["turn_force_speed"].
+        set debug_data["turn_sample_pending"] to route["turn_force_pending_index"].
     }
-    set terminal_route_debug["turn_sample_altitude"] to route["turn_force_altitude"].
-    set terminal_route_debug["turn_sample_speed"] to route["turn_force_speed"].
-    set terminal_route_debug["turn_sample_pending"] to route["turn_force_pending_index"].
     local landing_gate is config_TR["LandingGate"].
     // Final/preflare use speed hysteresis; early descent retains energy control.
     // Use the same activation/reference as this update's energy calculation.
     // Go-around releases immediately even if the phase changed above.
-    local brake_decision is terminal_brake_decision(route["airbrake"],route["phase"],speed_active,
-        ship:airspeed,energy_margin,config_TR,route["brake_energy_margin"],speed_scale).
-    if descent_recovery_active {
-        set brake_decision to lex("command",false,"mode","recovery","reason","unrecovered_descent").
+    local brake_decision is lex("command",false,"mode","inactive","reason","inactive").
+    if route["glide_active"] {
+        // Continuous airbrake: the fraction is slewed and hysteresis-gated
+        // inside the glide controller, so no engagement debounce is needed.
+        set brake_decision to terminal_glide_control(route,energy_plan,energy_margin,remaining_distance,
+            speed_active,speed_scale,reference_speed,geometry,debug_due).
+        if descent_recovery_active {
+            set brake_decision to lex("command",false,"mode","recovery","reason","unrecovered_descent").
+            set route["airbrake_fraction"] to 0.
+        }
+    } else {
+        set brake_decision to terminal_brake_decision(route["airbrake"],route["phase"],speed_active,
+            ship:airspeed,energy_margin,config_TR,route["brake_energy_margin"],speed_scale).
+        if descent_recovery_active {
+            set brake_decision to lex("command",false,"mode","recovery","reason","unrecovered_descent").
+        }
+        local urgent_braking is route["brake_energy_margin"] > config_TR["high_energy_threshold"].
+        if speed_active {
+            set urgent_braking to ship:airspeed >= (config_TR["ApproachSpeed"]["brake_on_speed"]+
+                config_TR["BrakeTiming"]["overspeed_margin"])*speed_scale.
+        }
+        local brake_timing is terminal_brake_timing(route["airbrake"],brake_decision["command"],
+            route["brake_pending_since"],route["brake_released_at"],time:seconds,
+            urgent_braking,config_TR["BrakeTiming"]).
+        set route["brake_pending_since"] to brake_timing["pending_since"].
+        if route["airbrake"] and not brake_timing["command"] { set route["brake_released_at"] to time:seconds. }
+        set brake_decision["command"] to brake_timing["command"].
+        if brake_timing["delayed"] { set brake_decision["reason"] to "engagement_delay". }
+        set route["airbrake_fraction"] to 0.
+        if brake_decision["command"] { set route["airbrake_fraction"] to 1. }
+        set route["airbrake_angle"] to 70.
+        if AVES["TerminalRoute"]:haskey("GlideEnergy") {
+            set route["airbrake_angle"] to AVES["TerminalRoute"]["GlideEnergy"]["maximum_deploy_angle"].
+        }
+        set terminal_route_debug["glide_active"] to false.
+        set terminal_route_debug["brake_fraction"] to route["airbrake_fraction"].
+        set terminal_route_debug["brake_angle"] to route["airbrake_angle"].
     }
-    local urgent_braking is route["brake_energy_margin"] > config_TR["high_energy_threshold"].
-    if speed_active {
-        set urgent_braking to ship:airspeed >= (config_TR["ApproachSpeed"]["brake_on_speed"]+
-            config_TR["BrakeTiming"]["overspeed_margin"])*speed_scale.
-    }
-    local brake_timing is terminal_brake_timing(route["airbrake"],brake_decision["command"],
-        route["brake_pending_since"],route["brake_released_at"],time:seconds,
-        urgent_braking,config_TR["BrakeTiming"]).
-    set route["brake_pending_since"] to brake_timing["pending_since"].
-    if route["airbrake"] and not brake_timing["command"] { set route["brake_released_at"] to time:seconds. }
-    set brake_decision["command"] to brake_timing["command"].
-    if brake_timing["delayed"] { set brake_decision["reason"] to "engagement_delay". }
-    set route["recovery_throttle_floor"] to terminal_recovery_throttle_floor(route["phase"],descent_recovery_active,config_TR).
-    local laythe_circuit_descent is body_profile_has("wheeled_circuit") and
-        (route["phase"] = "base" or route["phase"] = "downwind") and
+    set route["recovery_throttle_floor"] to terminal_recovery_throttle_floor(phase,descent_recovery_active,config_TR).
+    local laythe_circuit_descent is wheeled_circuit and
+        (phase = "base" or phase = "downwind") and
         ship:altitude > route["target_altitude"] + 200 and alt:radar > 800.
     if laythe_circuit_descent <> route["laythe_circuit_descent"] {
         flight_log_event("laythe_circuit_descent","active="+laythe_circuit_descent+
@@ -2699,30 +3648,34 @@ function terminal_route_update {
             "|vertical_speed="+round(ship:verticalspeed,1)+"|lf="+round(ship:liquidfuel,1)).
         set route["laythe_circuit_descent"] to laythe_circuit_descent.
     }
-    set terminal_route_debug["descent_recovery_active"] to descent_recovery_active.
-    set terminal_route_debug["descent_recovery_elapsed"] to route["descent_recovery_elapsed"].
-    set terminal_route_debug["descent_tracking_error"] to route["descent_tracking_error"].
-    set terminal_route_debug["descent_arrest_margin"] to route["descent_arrest_margin"].
-    set terminal_route_debug["descent_arrest_height"] to route["descent_arrest_height"].
-    set terminal_route_debug["pullup_far_valid"] to route["pullup_far_valid"].
-    set terminal_route_debug["pullup_far_age"] to route["pullup_far_age"].
-    set terminal_route_debug["pullup_far_lift"] to route["pullup_far_lift"].
-    set terminal_route_debug["pullup_far_raw_accel"] to route["pullup_far_raw_accel"].
-    set terminal_route_debug["pullup_far_accel"] to route["pullup_far_accel"].
-    set terminal_route_debug["recovery_throttle_floor"] to route["recovery_throttle_floor"].
-    local propulsion_margin is route["energy_margin"].
+    if debug_due {
+        set debug_data["descent_recovery_active"] to descent_recovery_active.
+        set debug_data["descent_recovery_elapsed"] to route["descent_recovery_elapsed"].
+        set debug_data["descent_tracking_error"] to route["descent_tracking_error"].
+        set debug_data["recovery_throttle_floor"] to route["recovery_throttle_floor"].
+    }
+    local propulsion_margin is terminal_glide_assist_margin(route,route["energy_margin"]).
     if route["energy_hold_active"] { set propulsion_margin to max(propulsion_margin,route["energy_hold_margin"]). }
     if laythe_circuit_descent { set propulsion_margin to max(0,propulsion_margin). }
+    // Same thrust floor as terminal_route_fly, so the engine mode and fuel dump
+    // follow the throttle that is really commanded.
+    local propulsion_speed_scale is speed_scale.
+    if route["glide_active"] and phase <> "go_around" {
+        set propulsion_speed_scale to speed_scale*config_TR["GlideEnergy"]["thrust_floor_speed"]/
+            config_TR["Propulsion"]["throttle_speed"].
+    }
     local propulsion_assist is terminal_energy_throttle(propulsion_margin,ship:airspeed,
-        config_TR,speed_scale).
+        config_TR,propulsion_speed_scale).
+    if terminal_powered_circuit_active(route) {
+        set propulsion_assist to terminal_scaled_assist(propulsion_assist,circuit_state["throttle_scale"],config_TR).
+    }
     local requested_throttle is max(propulsion_assist["command"],route["recovery_throttle_floor"]).
     local propulsion_mode is "idle".
     if requested_throttle > 0.05 { set propulsion_mode to "air". }
     if atmospheric_descent and requested_throttle > 0.05 {
-        set propulsion_mode to terminal_descent_rapier_mode(step,route["phase"],requested_throttle,
+        set propulsion_mode to terminal_descent_rapier_mode(step,phase,requested_throttle,
             atmospheric_descent,surface_clearance,healthy_rapiers,ship:liquidfuel,
-            ship:oxidizer,route["dump_lf_floor"],route["dump_ox_floor"],config_TR,
-            defined abort_state and abort_state:haskey("active") and abort_state["active"]).
+            ship:oxidizer,route["dump_lf_floor"],route["dump_ox_floor"],config_TR,abort_active).
     }
     // Hysteresis: after leaving closed cycle, stay air-breathing for a while. With one RAPIER
     // left (flights 652/653) the mode flipped air/closed every 15-20 s, each flip changing the
@@ -2732,22 +3685,22 @@ function terminal_route_update {
         set route["closed_block_until"] to time:seconds+config_TR["RecoveryFuelDump"]["closed_reentry_hold_s"].
     }
     if propulsion_mode = "closed" and route["propulsion_mode"] <> "closed" and
-       time:seconds < route["closed_block_until"] and route["phase"] <> "go_around" {
+       time:seconds < route["closed_block_until"] and phase <> "go_around" {
         set propulsion_mode to "air".
     }
     local commanded_propulsion_throttle is requested_throttle.
     if propulsion_mode = "closed" and
-       route["phase"] <> "go_around" and not descent_recovery_active {
+       phase <> "go_around" and not descent_recovery_active {
         set commanded_propulsion_throttle to min(requested_throttle,
             config_TR["RecoveryFuelDump"]["cc_assist_throttle_limit"]).
     }
-    local abort_mode_label is "none".
-    local abort_ox_reserve is 0.
-    if defined abort_state and abort_state:haskey("active") and abort_state["active"] {
-        if abort_state:haskey("mode") { set abort_mode_label to abort_state["mode"]. }
-        if abort_state:haskey("ox_reserve") { set abort_ox_reserve to abort_state["ox_reserve"]. }
-    }
     if propulsion_mode <> route["propulsion_mode"] {
+        local abort_mode_label is "none".
+        local abort_ox_reserve is 0.
+        if abort_active {
+            if abort_state:haskey("mode") { set abort_mode_label to abort_state["mode"]. }
+            if abort_state:haskey("ox_reserve") { set abort_ox_reserve to abort_state["ox_reserve"]. }
+        }
         flight_log_event("terminal_propulsion_mode","from="+route["propulsion_mode"]+
             "|to="+propulsion_mode+"|phase="+route["phase"]+
             "|requested_throttle="+round(requested_throttle,3)+
@@ -2761,12 +3714,11 @@ function terminal_route_update {
     }
     set route["propulsion_mode"] to propulsion_mode.
     set route["propulsion_throttle"] to commanded_propulsion_throttle.
-    set terminal_route_debug["propulsion_mode"] to propulsion_mode.
     local dump_command is false.
     if propulsion_mode <> "closed" {
         // Dump only LF that is above both the true recovery floor and a
         // bounded reserve for a future partial CC burn. OX remains untouched.
-        set dump_command to terminal_fuel_dump_decision(route["phase"],ship:mass,
+        set dump_command to terminal_fuel_dump_decision(phase,ship:mass,
             ship:liquidfuel,route["dump_lf_paired_floor"],descent_recovery_active,
             atmospheric_descent,surface_clearance,ship:verticalspeed,config_TR).
     }
@@ -2781,10 +3733,7 @@ function terminal_route_update {
     }
     set route["fuel_dump"] to dump_command.
     abort_set_fuel_dump(dump_command).
-    set terminal_route_debug["dump_lf_floor"] to route["dump_lf_floor"].
-    set terminal_route_debug["dump_lf_paired_floor"] to route["dump_lf_paired_floor"].
-    set terminal_route_debug["dump_ox_floor"] to route["dump_ox_floor"].
-    set terminal_route_debug["fuel_dump_active"] to route["fuel_dump"].
+    if debug_due { set debug_data["fuel_dump_active"] to dump_command. }
     if brake_decision["command"] <> route["airbrake"] or brake_decision["mode"] <> route["brake_mode"] or
        brake_decision["reason"] <> route["brake_reason"] {
         flight_log_approach_brake(brake_decision["mode"],brake_decision["reason"],brake_decision["command"],
@@ -2794,17 +3743,15 @@ function terminal_route_update {
     set route["airbrake"] to brake_decision["command"].
     set route["brake_mode"] to brake_decision["mode"].
     set route["brake_reason"] to brake_decision["reason"].
-    set terminal_route_debug["brake_reason"] to route["brake_reason"].
-    set terminal_route_debug["brake_mode"] to route["brake_mode"].
-    set route["gear"] to direct_distance < landing_gate["gear_distance"] and geometry["altitude"] < landing_gate["gear_altitude"].
-    if route["phase"] = "final" and not route["high_energy_final_active"] and
-       direct_distance < config_TR["PreflareCommit"]["gear_distance"] and
-       geometry["altitude"] < config_TR["PreflareCommit"]["gear_height"] {
-        set route["gear"] to true.
-    }
+    set debug_data["brake_reason"] to brake_decision["reason"].
+    set debug_data["brake_mode"] to brake_decision["mode"].
+    set route["gear"] to (direct_distance < landing_gate["gear_distance"] and geometry["altitude"] < landing_gate["gear_altitude"]) or
+        (phase = "final" and not route["high_energy_final_active"] and
+         direct_distance < config_TR["PreflareCommit"]["gear_distance"] and
+         geometry["altitude"] < config_TR["PreflareCommit"]["gear_height"]).
     // Do not start the landing handoff timer until the preflare is complete
     // and the aircraft is established on the three-degree shallow segment.
-    local landing_stable is route["phase"] = "final" and route["profile_region"] = "shallow" and
+    local landing_stable is phase = "final" and route["profile_region"] = "shallow" and
         direct_distance < landing_gate["distance"] and
         geometry["altitude"] < landing_gate["altitude"] and geometry["along_track"] > landing_gate["minimum_along_track"] and
         abs(geometry["heading_error"]) < landing_gate["heading_error"] and abs(geometry["cross_track"]) < landing_gate["cross_track"] and
@@ -2815,9 +3762,11 @@ function terminal_route_update {
         set route["landing_stable_since"] to -1.
     }
     local preflare_commit is lex("stable",false,"exit_margin",0).
-    if route["phase"] = "final" and not route["high_energy_final_active"] and
+    if phase = "final" and not route["high_energy_final_active"] and
        direct_profile["region"] = "preflare" and direct_distance <= config_TR["PreflareCommit"]["distance"] {
-        set preflare_commit to terminal_route_preflare_commit_check(route).
+        // The escape logic above already ran this check for this update.
+        if preflare_capture:haskey("stable") { set preflare_commit to preflare_capture. }
+        else { set preflare_commit to terminal_route_preflare_commit_check(route,geometry). }
     }
     if preflare_commit["stable"] {
         if route["preflare_stable_since"] < 0 { set route["preflare_stable_since"] to time:seconds. }
@@ -2831,9 +3780,11 @@ function terminal_route_update {
     set route["landing_handoff_kind"] to "none".
     if shallow_ready { set route["landing_handoff_kind"] to "shallow". }
     if preflare_ready { set route["landing_handoff_kind"] to "preflare". }
-    set terminal_route_debug["landing_handoff_kind"] to route["landing_handoff_kind"].
-    set terminal_route_debug["preflare_commit_stable"] to preflare_commit["stable"].
-    set terminal_route_debug["preflare_commit_margin"] to preflare_commit["exit_margin"].
+    if debug_due or route["landing_ready"] {
+        set debug_data["landing_handoff_kind"] to route["landing_handoff_kind"].
+        set debug_data["preflare_commit_stable"] to preflare_commit["stable"].
+        set debug_data["preflare_commit_margin"] to preflare_commit["exit_margin"].
+    }
     if route["landing_ready"] and not landing_was_ready {
         flight_log_event("landing_gate_ready","distance="+round(direct_distance,1)+
             "|altitude="+round(geometry["altitude"],1)+"|vertical_speed="+round(ship:verticalspeed,2)+
@@ -2841,46 +3792,89 @@ function terminal_route_update {
             "|exit_margin="+round(preflare_commit["exit_margin"],1)).
     }
 
-    set terminal_route_debug["active"] to true.
-    set terminal_route_debug["phase"] to route["phase"].
-    set terminal_route_debug["side"] to route["side"].
-    local target_location is "unknown".
-    local target_runway is "unknown".
-    if defined Location { set target_location to Location. }
-    if defined runway_nr { set target_runway to runway_nr. }
-    set terminal_route_debug["target_location"] to target_location.
-    set terminal_route_debug["target_runway"] to target_runway.
-    set terminal_route_debug["hold_laps"] to route["hold_laps"].
-    set terminal_route_debug["target_distance"] to target_distance.
-    set terminal_route_debug["remaining_distance"] to remaining_distance.
-    set terminal_route_debug["target_altitude"] to target_altitude.
-    set terminal_route_debug["profile_region"] to route["profile_region"].
-    set terminal_route_debug["profile_altitude"] to route["profile_altitude"].
-    set terminal_route_debug["profile_gradient"] to route["profile_gradient"].
-    set terminal_route_debug["profile_error"] to route["profile_altitude"] - ship:altitude.
-    set terminal_route_debug["energy_margin"] to energy_margin.
-    set terminal_route_debug["target_energy"] to target_energy.
-    set terminal_route_debug["airbrake"] to route["airbrake"].
-    set terminal_route_debug["gear"] to route["gear"].
-    set terminal_route_debug["along_track"] to geometry["along_track"].
-    set terminal_route_debug["cross_track"] to geometry["cross_track"].
-    set terminal_route_debug["runway_heading_error"] to geometry["heading_error"].
-    set terminal_route_debug["landing_stable"] to landing_stable.
-    set terminal_route_debug["go_around_reason"] to route["go_around_reason"].
+    set debug_data["active"] to true.
+    set debug_data["phase"] to phase.
+    set debug_data["side"] to route["side"].
+    if defined Location { set debug_data["target_location"] to Location. }
+    else { set debug_data["target_location"] to "unknown". }
+    if defined runway_nr { set debug_data["target_runway"] to runway_nr. }
+    else { set debug_data["target_runway"] to "unknown". }
+    set debug_data["hold_laps"] to route["hold_laps"].
+    set debug_data["target_distance"] to target_distance.
+    set debug_data["remaining_distance"] to remaining_distance.
+    set debug_data["target_altitude"] to route["target_altitude"].
+    set debug_data["profile_region"] to active_profile_region.
+    set debug_data["energy_margin"] to energy_margin.
+    set debug_data["target_energy"] to target_energy.
+    set debug_data["airbrake"] to brake_decision["command"].
+    set debug_data["gear"] to route["gear"].
+    set debug_data["along_track"] to geometry["along_track"].
+    set debug_data["cross_track"] to geometry["cross_track"].
+    set debug_data["runway_heading_error"] to geometry["heading_error"].
+    if debug_due {
+        set debug_data["landing_stable"] to landing_stable.
+        set debug_data["go_around_reason"] to route["go_around_reason"].
+    }
     return route.
+}
+
+// Heading for a final that is not lined up yet. Homing on the threshold keeps the
+// bearing error of an overshot turn all the way in. Positive cross-track needs a
+// positive heading offset. The angle never drops below the threshold bearing.
+function terminal_final_intercept_heading {
+    parameter threshold_heading, runway_course, cross_track, along_track, track_error, config_TR.
+    if along_track <= 0 or abs(track_error) > config_TR["final_intercept_max_track_error"] { return threshold_heading. }
+    local lookahead is max(1,min(config_TR["final_intercept_lookahead"],along_track)).
+    return runway_course+max(-config_TR["final_intercept_angle"],
+        min(config_TR["final_intercept_angle"],arctan(cross_track/lookahead))).
 }
 
 function terminal_route_fly {
     parameter route.
     local config_TR is AVES["TerminalRoute"].
+    local debug_data is terminal_route_debug.
+    local debug_due is terminal_route_debug_due(route).
+    // This function never changes the phase.
+    local phase is route["phase"].
+    local on_final is phase = "final".
+    local glide_active is route:haskey("glide_active") and route["glide_active"].
     local route_target is terminal_route_current_target(route).
     local target_distance is calcdistance_m(ship:geoposition,route_target).
     local laythe_circuit_descent is route["laythe_circuit_descent"] and
-        (route["phase"] = "base" or route["phase"] = "downwind").
-    local turn_bank_command is terminal_route_bank_command(heading_to_target(route_target),config_TR).
+        (phase = "base" or phase = "downwind").
+    local target_heading is heading_to_target(route_target).
+    local route_heading is target_heading.
+    local track_course is compass_for_prograde().
+    if route:haskey("s_turn_active") and route["s_turn_active"] {
+        // S-turn: hold a heading offset from the route to add path length.
+        set route_heading to route_heading+route["s_turn_offset"].
+    }
+    local final_intercept_active is false.
+    // Compass course of the centreline here. It differs from runway_heading only
+    // near the poles, where runway_heading alone kept aerostr off (flight 507).
+    local centreline_course is runway_heading.
+    if on_final { set centreline_course to terminal_centreline_course(runway_heading,runway_start,ship:geoposition,config_TR). }
+    if route["phase"] = "final" and route:haskey("glide_active") and route["glide_active"] {
+        // The aerostr final below ignores this bank heading.
+        local intercept_heading is terminal_final_intercept_heading(route_heading,centreline_course,
+            route["geometry"]["cross_track"],route["geometry"]["along_track"],
+            route["geometry"]["heading_error"],config_TR).
+        set final_intercept_active to intercept_heading <> route_heading and
+            abs(normalized_heading_error(route_heading,centreline_course)) >= config_TR["final_alignment_heading_tolerance"].
+        set route_heading to intercept_heading.
+    }
+    if not route:haskey("final_intercept_active") { route:add("final_intercept_active",false). }
+    if final_intercept_active <> route["final_intercept_active"] {
+        set route["final_intercept_active"] to final_intercept_active.
+        flight_log_event("terminal_final_intercept","active="+final_intercept_active+"|phase="+route["phase"]+
+            "|along_track="+round(route["geometry"]["along_track"],1)+"|cross_track="+round(route["geometry"]["cross_track"],1)+
+            "|track_error="+round(route["geometry"]["heading_error"],2)+"|heading="+round(route_heading,2)+
+            "|runway_heading="+round(runway_heading,2)).
+    }
+    local turn_bank_command is terminal_route_bank_command(route_heading,config_TR,track_course).
     local turn_pitch_gs_altitude is 0.
     local fast_turn_active is false.
-    if route["phase"] <> "final" and route["phase"] <> "go_around" {
+    if not on_final and phase <> "go_around" {
         set turn_pitch_gs_altitude to calculate_glideslope_alt(target_distance).
         if route["turn_model_valid"] {
             if turn_bank_command > 0 { set turn_bank_command to route["turn_model_bank"]. }
@@ -2906,20 +3900,24 @@ function terminal_route_fly {
     local active_profile_region is "inactive".
     local pid_log is "none".
     local high_energy_config is config_TR["HighEnergyFinal"].
-    local high_energy_aim_profile is calculate_glideslope_profile(high_energy_config["aim_distance"]).
-    local high_energy_horizontal_speed is sqrt(max(0,ship:velocity:surface:mag^2 - ship:verticalspeed^2)).
-    local high_energy_closure_speed is high_energy_horizontal_speed *
-        max(0,cos(route["geometry"]["heading_error"])).
-    local high_energy_solution is calculate_high_energy_final_command(
-        route["geometry"]["altitude"],distance,high_energy_closure_speed,
-        high_energy_aim_profile["altitude"]-runway_altitude,high_energy_config
-    ).
     local high_energy_was_active is route["high_energy_final_active"].
-    if route["phase"] = "final" and not route["high_energy_final_active"] and
+    local high_energy_active is high_energy_was_active.
+    local runway_closure_speed is 0.
+    local high_energy_solution is lex().
+    // Only final flies this law; the other phases need it for the log alone.
+    if on_final or high_energy_was_active or debug_due {
+        set runway_closure_speed to sqrt(max(0,ship:velocity:surface:mag^2 - ship:verticalspeed^2)) *
+            max(0,cos(route["geometry"]["heading_error"])).
+        set high_energy_solution to calculate_high_energy_final_command(
+            route["geometry"]["altitude"],distance,runway_closure_speed,
+            calculate_glideslope_alt(high_energy_config["aim_distance"])-runway_altitude,high_energy_config
+        ).
+    }
+    if on_final and not high_energy_was_active and
        ship:airspeed >= high_energy_config["activation_speed"] and
        route["energy_margin"] >= high_energy_config["activation_energy_margin"] and
        distance > high_energy_config["aim_distance"] {
-        set route["high_energy_final_active"] to true.
+        set high_energy_active to true.
         set route["high_energy_pitch_pid"] to pidloop(
             high_energy_config["pitch_kp"],
             high_energy_config["pitch_ki"],
@@ -2928,33 +3926,32 @@ function terminal_route_fly {
         set route["high_energy_pitch_pid"]:minoutput to high_energy_config["minimum_pitch"].
         set route["high_energy_pitch_pid"]:maxoutput to high_energy_config["maximum_pitch"].
     }
-    if route["high_energy_final_active"] {
+    if high_energy_active {
         local high_energy_profile_error is route["profile_altitude"]-ship:altitude.
         local high_energy_captured is
             ship:airspeed <= high_energy_config["exit_speed"] and
             high_energy_solution["desired_vertical_speed"] >= high_energy_config["exit_desired_vertical_speed"] and
             abs(high_energy_profile_error) <= high_energy_config["profile_capture_tolerance"].
-        if route["phase"] <> "final" or high_energy_captured {
-            set route["high_energy_final_active"] to false.
+        if not on_final or high_energy_captured {
+            set high_energy_active to false.
         }
     }
-    if route["high_energy_final_active"] <> high_energy_was_active {
-        flight_log_event("terminal_high_energy_final","active="+route["high_energy_final_active"]+
+    if high_energy_active <> high_energy_was_active {
+        set route["high_energy_final_active"] to high_energy_active.
+        flight_log_event("terminal_high_energy_final","active="+high_energy_active+
             "|distance="+round(distance,1)+"|altitude="+round(route["geometry"]["altitude"],1)+
             "|airspeed="+round(ship:airspeed,1)+"|vertical_speed="+round(ship:verticalspeed,2)+
             "|desired_vertical_speed="+round(high_energy_solution["desired_vertical_speed"],2)+
             "|profile_error="+round(route["profile_altitude"]-ship:altitude,1)).
     }
 
-    if route["phase"] = "final" and route["high_energy_final_active"] {
+    if high_energy_active {
         set desired_vertical_speed to high_energy_solution["desired_vertical_speed"].
         set profile_feedforward_vs to desired_vertical_speed.
         set profile_altitude_error to route["profile_altitude"]-ship:altitude.
         set active_profile_region to route["profile_region"].
         set pid_log to "high_energy_final".
-    } else if route["phase"] = "final" {
-        local horizontal_groundspeed is sqrt(max(0,ship:velocity:surface:mag^2 - ship:verticalspeed^2)).
-        local runway_closure_speed is horizontal_groundspeed * max(0,cos(route["geometry"]["heading_error"])).
+    } else if on_final {
         local profile_command is terminal_final_profile_command(distance,ship:altitude,
             runway_closure_speed,ship:mass,config_TR,AVES["glideslope"],runway_altitude,
             not route["landing_ready"] and ship:status <> "LANDED" and ship:status <> "SPLASHED").
@@ -2962,6 +3959,27 @@ function terminal_route_fly {
         set profile_altitude_error to profile_command["profile_error"].
         set active_profile_region to profile_command["region"].
         set desired_vertical_speed to profile_command["desired_vs"].
+        // The glideslope alone needs 42 m/s at 160 m/s, so the -45 limit never
+        // closes a high join: flight 387 flew 13 km of final 150-400 m high and
+        // went around. While high up, allow a steeper catch-up; the extra speed
+        // also burns the surplus energy.
+        if glide_active and
+           ship:altitude-runway_altitude > config_TR["GlideEnergy"]["final_catch_up_height"] {
+            set desired_vertical_speed to max(config_TR["GlideEnergy"]["final_catch_up_vs"],
+                min(desired_vertical_speed,profile_command["preview_feedforward_vs"]+profile_command["altitude_correction"])).
+        }
+        // Below the profile the final waits level for it to come down, and the
+        // speed bleeds to the thrust floor (flight 345). Trade height for
+        // speed instead while there is height to spare.
+        if glide_active and active_profile_region <> "preflare" and
+           not route["landing_ready"] and distance > AVES["glideslope"]["preflare_start"]+1500 and
+           ship:altitude-runway_altitude > 1200 {
+            local final_guard_config is config_TR["GlideEnergy"].
+            if ship:airspeed < final_guard_config["final_guard_speed"] {
+                set desired_vertical_speed to min(desired_vertical_speed,
+                    -final_guard_config["guard_gain"]*(final_guard_config["final_guard_speed"]-ship:airspeed)).
+            }
+        }
         if route["descent_recovery_active"] {
             // Power alone cannot recover sink while pitch still requests the
             // unsafe steep descent. Command the shallow exit speed now.
@@ -2976,6 +3994,8 @@ function terminal_route_fly {
         set route["preflare_altitude_correction"] to profile_command["altitude_correction"].
         set route["preflare_predictive_fraction"] to profile_command["fraction"].
         set route["preflare_target_vertical_speed"] to desired_vertical_speed.
+    } else if route:haskey("glide_vertical_active") and route["glide_vertical_active"] {
+        set desired_vertical_speed to route["glide_vs_command"].
     } else {
         set desired_vertical_speed to (route["target_altitude"] - ship:altitude) / time_to_go.
         if laythe_circuit_descent {
@@ -2984,12 +4004,44 @@ function terminal_route_fly {
         }
     }
 
-    if route["phase"] = "intercept" or route["phase"] = "hold" or route["phase"] = "reposition" {
+    local powered_circuit is terminal_powered_circuit_active(route).
+    local circuit_low_energy is powered_circuit and route["energy_margin"] < -config_TR["low_energy_margin"].
+    local circuit_command is lex("throttle_scale",1,"climb_vs",0,"descent_vs",0,"ceiling",0,"path",0).
+    if powered_circuit {
+        set circuit_command to terminal_powered_circuit_state(route,route["remaining_distance"],
+            circuit_low_energy,config_TR).
+    }
+    local glide_vertical is route:haskey("glide_vertical_active") and route["glide_vertical_active"].
+    if (phase = "intercept" or phase = "hold" or
+        (phase = "reposition" and not glide_vertical)) and
+       not circuit_low_energy {
         // Bleed excess energy in a controlled descent rather than trying to
         // climb onto the glideslope calculated from the entire holding route.
         set desired_vertical_speed to min(desired_vertical_speed, -config_TR["hold_descent_rate"]).
-    }else if route["phase"] = "go_around" {
+    }else if phase = "go_around" {
         set desired_vertical_speed to max(desired_vertical_speed,config_TR["GoAround"]["target_climb_rate"]).
+    }
+    if circuit_command["climb_vs"] > 0 {
+        set desired_vertical_speed to max(desired_vertical_speed,circuit_command["climb_vs"]).
+    } else if circuit_command["descent_vs"] < 0 {
+        set desired_vertical_speed to min(desired_vertical_speed,circuit_command["descent_vs"]).
+    }
+    if powered_circuit <> route["powered_circuit"] {
+        flight_log_event("terminal_powered_circuit","active="+powered_circuit+"|phase="+route["phase"]+
+            "|go_arounds="+route["go_around_count"]+"|altitude="+round(ship:altitude-runway_altitude,1)+
+            "|ceiling="+round(circuit_command["ceiling"]-runway_altitude,1)+
+            "|airspeed="+round(ship:airspeed,1)+"|vertical_speed="+round(ship:verticalspeed,2)+
+            "|energy_margin="+round(route["energy_margin"],1)+"|remaining_distance="+round(distance,1)).
+        set route["powered_circuit"] to powered_circuit.
+    }
+    set route["circuit_climb_vs"] to circuit_command["climb_vs"].
+    set route["circuit_throttle_scale"] to circuit_command["throttle_scale"].
+    if debug_due {
+        set debug_data["circuit_climb_vs"] to circuit_command["climb_vs"].
+        set debug_data["circuit_throttle_scale"] to circuit_command["throttle_scale"].
+        set debug_data["circuit_ceiling"] to 0.
+        if powered_circuit { set debug_data["circuit_ceiling"] to circuit_command["ceiling"]-runway_altitude. }
+        set debug_data["go_around_count"] to route["go_around_count"].
     }
 
     local pitch_bias is 0.
@@ -3000,7 +4052,7 @@ function terminal_route_fly {
     local high_energy_pid_output is 0.
     local turn_pitch_raw_bias is 0.
     local turn_pitch_limit_active is false.
-    if route["phase"] = "final" and route["high_energy_final_active"] {
+    if high_energy_active {
         set route["high_energy_pitch_pid"]:setpoint to desired_vertical_speed.
         set high_energy_pid_output to route["high_energy_pitch_pid"]:update(time:seconds,ship:verticalspeed).
         set pitch_bias to high_energy_pid_output.
@@ -3010,7 +4062,7 @@ function terminal_route_fly {
         set route["pitch_saturated"] to pitch_saturated.
         set route["preflare_pullup_active"] to false.
         set pid_log to high_energy_pid_output.
-    } else if route["phase"] = "final" {
+    } else if on_final {
         local pitch_solution is calculate_glideslope_pitch_command(
             desired_vertical_speed,ship:verticalspeed,ship:velocity:surface:mag,
             config_TR["final_pitch_trim_aoa"],config_TR["final_pitch_vertical_speed_gain"],
@@ -3062,7 +4114,7 @@ function terminal_route_fly {
                 ship:velocity:surface:mag,0,config_TR["pitch_bias_gain"],-27,8).
             set pitch_bias to descent_pitch["command"].
             set profile_pitch_feedforward to descent_pitch["feedforward"].
-        } else if route["phase"] <> "go_around" {
+        } else if phase <> "go_around" {
             local turn_pitch_solution is terminal_turn_pitch_limit(
                 pitch_bias,turn_bank_command,roll_for(),turn_pitch_gs_altitude,
                 ship:altitude,config_TR).
@@ -3088,29 +4140,42 @@ function terminal_route_fly {
     local max_energy_aoa is config_TR["max_energy_aoa"].
     local descent_min_aoa is config_TR["descent_min_aoa"].
     local descent_aoa_max is config_TR["descent_aoa_max"].
-    if route["phase"] = "base" {
+    if phase = "base" {
         set max_energy_aoa to config_TR["base_aoa_max"].
         set descent_min_aoa to config_TR["base_aoa_min"].
         set descent_aoa_max to config_TR["base_aoa_max"].
     }
-    if route["phase"] = "intercept" or route["phase"] = "hold" {
+    if phase = "intercept" or phase = "hold" {
         set max_energy_aoa to config_TR["hold_aoa_max"].
     }
 
-    if route["brake_energy_margin"] > config_TR["high_energy_threshold"] {
+    if glide_active {
+        // Lift-induced drag is the next lever once the airbrake is open.
+        if route["airbrake_fraction"] >= 0.95 and route["glide_excess_energy"] > 0 {
+            set target_aoa to min(max_energy_aoa, config_TR["nominal_target_aoa"] +
+                route["glide_excess_energy"] / config_TR["energy_aoa_gain_denominator"]).
+        }
+    } else if route["brake_energy_margin"] > config_TR["high_energy_threshold"] {
         set target_aoa to min(max_energy_aoa, config_TR["nominal_target_aoa"] + route["brake_energy_margin"] / config_TR["energy_aoa_gain_denominator"]).
     }
     if route["energy_margin"] < -config_TR["low_energy_margin"] {
         set target_aoa to descent_min_aoa.
     }
-
     // Protect the mass-adjusted speed floor and energy budget. Unarrested
     // descent and go-around also require power, even with positive energy.
     local assist_margin is route["energy_margin"].
+    if route:haskey("glide_active") { set assist_margin to terminal_glide_assist_margin(route,assist_margin). }
     if route["energy_hold_active"] { set assist_margin to max(assist_margin,route["energy_hold_margin"]). }
     if laythe_circuit_descent { set assist_margin to max(0,assist_margin). }
-    local assist is terminal_energy_throttle(assist_margin,ship:airspeed,config_TR,
-        terminal_mass_speed_scale(ship:mass,config_TR)).
+    // Gliding: the speed guard trades height for speed first, so thrust for
+    // speed waits for a lower floor than the legacy 120 m/s.
+    local assist_speed_scale is terminal_mass_speed_scale(ship:mass,config_TR).
+    if glide_active and phase <> "go_around" {
+        set assist_speed_scale to assist_speed_scale*config_TR["GlideEnergy"]["thrust_floor_speed"]/
+            config_TR["Propulsion"]["throttle_speed"].
+    }
+    local assist is terminal_scaled_assist(terminal_energy_throttle(assist_margin,ship:airspeed,config_TR,
+        assist_speed_scale),circuit_command["throttle_scale"],config_TR).
     local energy_throttle is assist["energy"].
     local speed_throttle is assist["speed"].
     set dapthrottle to assist["command"].
@@ -3122,10 +4187,13 @@ function terminal_route_fly {
     if energy_throttle > 0 { set assist_reason to "route_deficit". }
     if speed_throttle > energy_throttle { set assist_reason to "speed_floor". }
     if route["recovery_throttle_floor"] > 0 { set assist_reason to "descent_recovery". }
-    if route["phase"] = "go_around" { set assist_reason to "go_around". }
+    if phase = "go_around" { set assist_reason to "go_around". }
     if assist_reason <> route["energy_assist_reason"] {
+        local shortest_margin_text is "none".
+        if route:haskey("shortest_glide_margin") { set shortest_margin_text to round(route["shortest_glide_margin"],1). }
         flight_log_event("terminal_energy_assist","from="+route["energy_assist_reason"]+"|to="+assist_reason+
-            "|margin="+round(route["energy_margin"],1)+"|energy_request="+round(energy_throttle,3)+
+            "|margin="+round(route["energy_margin"],1)+"|assist_margin="+round(assist_margin,1)+
+            "|shortest_glide_margin="+shortest_margin_text+"|energy_request="+round(energy_throttle,3)+
             "|speed_request="+round(speed_throttle,3)+"|throttle="+round(dapthrottle,3)).
         set route["energy_assist_reason"] to assist_reason.
     }
@@ -3165,6 +4233,20 @@ function terminal_route_fly {
     } else if fast_turn_active {
         set target_aoa to max(target_aoa,config_TR["fast_turn_target_aoa"]).
     }
+    // Speed guard on the circuit legs (after the turn-model AoA, which
+    // otherwise holds 20 deg and keeps the nose up while the speed bleeds,
+    // flight 351): AoA 16 settles near 115 m/s, where the
+    // envelope protection adds thrust (flight 346). With energy to spare,
+    // lower the AoA command as the speed falls below the guard speed so the
+    // aircraft trades height for speed.
+    if glide_active and phase <> "go_around" and not on_final and route["shortest_glide_margin"] > 0 {
+        local aoa_guard_config is config_TR["GlideEnergy"].
+        local aoa_guard_deficit is max(0,aoa_guard_config["guard_speed"]-ship:airspeed).
+        if aoa_guard_deficit > 0 {
+            set target_aoa to max(aoa_guard_config["guard_min_aoa"],target_aoa-aoa_guard_config["guard_aoa_gain"]*aoa_guard_deficit).
+        }
+    }
+
     if fast_turn_active <> route["fast_turn_active"] {
         flight_log_event("terminal_fast_turn","active="+fast_turn_active+
             "|phase="+route["phase"]+"|target_distance="+round(target_distance,1)+
@@ -3178,10 +4260,15 @@ function terminal_route_fly {
     // to the threshold matches the runway heading.  Do not add a cross-track
     // or actual-prograde gate here; aerostr is responsible for the small
     // corrections that finish the alignment.
-    local aerostr_final is route["phase"] = "final" and
-        abs(normalized_heading_error(heading_to_target(runway_start),runway_heading)) < config_TR["final_alignment_heading_tolerance"] and
-        abs(normalized_heading_error(heading_to_target(runway_start),compass_for_prograde())) < config_TR["final_alignment_heading_tolerance"] * 5.
-    local go_around_climbout is route["phase"] = "go_around".
+    local aerostr_final is false.
+    if on_final {
+        local threshold_heading is heading_to_target(runway_start).
+        local alignment_tolerance is config_TR["final_alignment_heading_tolerance"].
+        set aerostr_final to
+            abs(normalized_heading_error(threshold_heading,centreline_course)) < alignment_tolerance and
+            abs(normalized_heading_error(threshold_heading,track_course)) < alignment_tolerance * 5.
+    }
+    local go_around_climbout is phase = "go_around".
     if go_around_climbout {
         // Wings level while the commanded climb takes effect.  Turning at low
         // altitude was allowing the route to keep descending toward terrain.
@@ -3196,9 +4283,8 @@ function terminal_route_fly {
 
     }else{
         set dap["str_mode"] to "aerostr".
-        local desired_heading is heading_to_target(route_target).
-        local hed_error is normalized_heading_error(desired_heading,compass_for_prograde()).
-        set dap["aerostr"]["turn_heading"] to desired_heading + hed_error * config_TR["final_heading_correction"].
+        local hed_error is normalized_heading_error(target_heading,track_course).
+        set dap["aerostr"]["turn_heading"] to target_heading + hed_error * config_TR["final_heading_correction"].
         //if dap["aerostr"]["turn_heading"] > compass_for_prograde() + 2{
         //    set dap["aerostr"]["aerostr_Roll"] to 10.
         //}else if dap["aerostr"]["turn_heading"] < compass_for_prograde() - 2{
@@ -3221,7 +4307,9 @@ function terminal_route_fly {
     // the displayed bias.
     set dap["aoa"]["base_pitch_override"] to true.
     local level_pitch_fraction is 0.
-    if route["phase"] ="final"{
+    local base_capture_active is false.
+    local base_capture_pitch is 0.
+    if on_final {
         local final_aoa is target_aoa + config_TR["final_aoa_offset"].
         set dap["aoa"]["base_pitch"] to pitch_bias.
         set dap["aoa"]["target_aoa"] to final_aoa.
@@ -3230,7 +4318,7 @@ function terminal_route_fly {
         // that added up to 20 deg, so the command bottomed out near -2 deg and
         // the craft floated above the glideslope (flights 489, 530, 641).
         if dap["str_mode"] = "aoa" and active_profile_region = "steep" and
-           not route["high_energy_final_active"] and not preflare_pullup_active {
+           not high_energy_active and not preflare_pullup_active {
             set level_pitch_fraction to max(0,min(1,(20-abs(turn_bank_command))/15)).
         }
         if level_pitch_fraction > 0 {
@@ -3239,6 +4327,43 @@ function terminal_route_fly {
         }
     }else{
         set dap["aoa"]["base_pitch"] to pitch_bias.
+        // Every circuit leg, not only base: flights 510 and 511 repositioned with
+        // -5 to -9 m/s for a -25 command, bled to 140 m/s, where the airbrake
+        // closes, and reached base 2 km above the glideslope.
+        if route:haskey("glide_vertical_active") and route["glide_vertical_active"] and
+           route["shortest_glide_margin"] > 0 {
+            // The stored profile is for the direct distance to the runway. Legs that
+            // lead away from it need the height for the way still to fly: flights
+            // 537 and 545 dived early on it and joined final badly placed.
+            local leg_profile_altitude is route["profile_altitude"].
+            local leg_profile_gradient is route["profile_gradient"].
+            if route["phase"] <> "base" {
+                set leg_profile_altitude to max(leg_profile_altitude,calculate_glideslope_alt(distance)).
+                set leg_profile_gradient to AVES["glideslope"]["angle1"].
+            }
+            local base_descent is glide_base_descent_command(desired_vertical_speed,ship:verticalspeed,ship:altitude,
+                leg_profile_altitude,leg_profile_gradient,
+                sqrt(max(0,ship:velocity:surface:mag^2-ship:verticalspeed^2)),ship:airspeed,
+                max(abs(turn_bank_command),abs(roll_for())),config_TR["GlideEnergy"]).
+            // AoA steering adds AoA*cos(bank) to the baseline. Only ever lower the nose.
+            local lift_pitch is min(target_aoa,dap["envelope"]["max_aoa"])*cos(turn_bank_command).
+            set dap["aoa"]["base_pitch"] to pitch_bias+base_descent["weight"]*
+                min(0,base_descent["pitch"]-lift_pitch-pitch_bias).
+            set desired_vertical_speed to desired_vertical_speed+base_descent["weight"]*
+                (base_descent["vertical_speed"]-desired_vertical_speed).
+            set base_capture_active to base_descent["weight"] > 0.5.
+            set base_capture_pitch to base_descent["pitch"].
+        }
+    }
+    if not route:haskey("base_capture_active") { route:add("base_capture_active",false). }
+    if base_capture_active <> route["base_capture_active"] {
+        set route["base_capture_active"] to base_capture_active.
+        flight_log_event("terminal_base_capture","active="+base_capture_active+"|phase="+route["phase"]+
+            "|distance="+round(distance,1)+"|altitude="+round(ship:altitude,1)+
+            "|profile_altitude="+round(route["profile_altitude"],1)+"|airspeed="+round(ship:airspeed,1)+
+            "|vertical_speed="+round(ship:verticalspeed,2)+"|target_vertical_speed="+round(desired_vertical_speed,2)+
+            "|pitch="+round(pitch_for(),2)+"|pitch_command="+round(base_capture_pitch,2)+
+            "|bank="+round(turn_bank_command,1)).
     }
     if not route:haskey("level_pitch_active") { route:add("level_pitch_active",false). }
     if (level_pitch_fraction > 0.5) <> route["level_pitch_active"] {
@@ -3249,67 +4374,45 @@ function terminal_route_fly {
             "|aoa="+round(target_aoa,1)+"|base_pitch="+round(dap["aoa"]["base_pitch"],2)+
             "|vertical_speed="+round(ship:verticalspeed,2)).
     }
-    set terminal_route_debug["desired_vertical_speed"] to desired_vertical_speed.
-    set terminal_route_debug["profile_altitude"] to route["profile_altitude"].
-    set terminal_route_debug["profile_gradient"] to route["profile_gradient"].
-    set terminal_route_debug["profile_error"] to route["profile_altitude"] - ship:altitude.
-    set terminal_route_debug["profile_feedforward_vs"] to profile_feedforward_vs.
-    set terminal_route_debug["profile_pitch_feedforward"] to profile_pitch_feedforward.
-    set terminal_route_debug["pitch_saturated"] to pitch_saturated.
-    set terminal_route_debug["preflare_pullup_active"] to preflare_pullup_active.
-    set terminal_route_debug["preflare_pullup_fraction"] to preflare_pullup_fraction.
-    set terminal_route_debug["preflare_anticipation_active"] to route["preflare_anticipation_active"].
-    set terminal_route_debug["preflare_predictive_fraction"] to route["preflare_predictive_fraction"].
-    set terminal_route_debug["preflare_pitch_floor_fraction"] to route["preflare_pitch_floor_fraction"].
-    set terminal_route_debug["preflare_arrest_distance"] to route["preflare_arrest_distance"].
-    set terminal_route_debug["preflare_profile_deficit_height"] to route["preflare_profile_deficit_height"].
-    set terminal_route_debug["preflare_absolute_arrest_height"] to route["preflare_absolute_arrest_height"].
-    set terminal_route_debug["preflare_clearance_margin"] to route["preflare_clearance_margin"].
-    set terminal_route_debug["preflare_clearance_used"] to route["preflare_clearance_used"].
-    set terminal_route_debug["preflare_target_vertical_speed"] to route["preflare_target_vertical_speed"].
-    set terminal_route_debug["preflare_preview_seconds"] to route["preflare_preview_seconds"].
-    set terminal_route_debug["preflare_preview_distance"] to route["preflare_preview_distance"].
-    set terminal_route_debug["preflare_preview_feedforward_vs"] to route["preflare_preview_feedforward_vs"].
-    set terminal_route_debug["preflare_altitude_correction"] to route["preflare_altitude_correction"].
-    set terminal_route_debug["preflare_response_delay"] to route["preflare_response_delay"].
-    set terminal_route_debug["preflare_vertical_deceleration"] to route["preflare_vertical_deceleration"].
-    set terminal_route_debug["descent_arrest_margin"] to route["descent_arrest_margin"].
-    set terminal_route_debug["descent_arrest_height"] to route["descent_arrest_height"].
-    set terminal_route_debug["pullup_far_valid"] to route["pullup_far_valid"].
-    set terminal_route_debug["pullup_far_age"] to route["pullup_far_age"].
-    set terminal_route_debug["pullup_far_lift"] to route["pullup_far_lift"].
-    set terminal_route_debug["pullup_far_raw_accel"] to route["pullup_far_raw_accel"].
-    set terminal_route_debug["pullup_far_accel"] to route["pullup_far_accel"].
-    set terminal_route_debug["propulsion_mode"] to route["propulsion_mode"].
-    set terminal_route_debug["propulsion_throttle"] to route["propulsion_throttle"].
-    set terminal_route_debug["dump_lf_floor"] to route["dump_lf_floor"].
-    set terminal_route_debug["dump_lf_paired_floor"] to route["dump_lf_paired_floor"].
-    set terminal_route_debug["dump_ox_floor"] to route["dump_ox_floor"].
-    set terminal_route_debug["pitch_bias"] to pitch_bias.
-    set terminal_route_debug["turn_pitch_limit_active"] to turn_pitch_limit_active.
-    set terminal_route_debug["turn_pitch_raw_bias"] to turn_pitch_raw_bias.
-    set terminal_route_debug["turn_pitch_gs_altitude"] to turn_pitch_gs_altitude.
-    set terminal_route_debug["turn_pitch_bank"] to turn_bank_command.
-    set terminal_route_debug["fast_turn_active"] to fast_turn_active.
-    set terminal_route_debug["target_aoa"] to target_aoa.
-    set terminal_route_debug["high_energy_final_active"] to route["high_energy_final_active"].
-    set terminal_route_debug["high_energy_desired_vs"] to high_energy_solution["desired_vertical_speed"].
-    set terminal_route_debug["high_energy_pitch_command"] to pitch_bias.
-    set terminal_route_debug["high_energy_pid_output"] to high_energy_pid_output.
-    set terminal_route_debug["high_energy_time_to_aim"] to high_energy_solution["time_to_aim"].
-    set terminal_route_debug["throttle"] to dapthrottle.
-    set terminal_route_debug["Pid_log"] to pid_log.
+    set debug_data["desired_vertical_speed"] to desired_vertical_speed.
+    set debug_data["preflare_pullup_active"] to preflare_pullup_active.
+    set debug_data["pitch_bias"] to pitch_bias.
+    set debug_data["target_aoa"] to target_aoa.
+    set debug_data["throttle"] to dapthrottle.
+    set debug_data["Pid_log"] to pid_log.
+    if debug_due {
+        set debug_data["profile_altitude"] to route["profile_altitude"].
+        set debug_data["profile_gradient"] to route["profile_gradient"].
+        set debug_data["profile_error"] to route["profile_altitude"] - ship:altitude.
+        set debug_data["profile_feedforward_vs"] to profile_feedforward_vs.
+        set debug_data["profile_pitch_feedforward"] to profile_pitch_feedforward.
+        set debug_data["pitch_saturated"] to pitch_saturated.
+        set debug_data["preflare_pullup_fraction"] to preflare_pullup_fraction.
+        for route_field in terminal_route_logged_fields { set debug_data[route_field] to route[route_field]. }
+        set debug_data["turn_pitch_limit_active"] to turn_pitch_limit_active.
+        set debug_data["turn_pitch_raw_bias"] to turn_pitch_raw_bias.
+        set debug_data["turn_pitch_gs_altitude"] to turn_pitch_gs_altitude.
+        set debug_data["turn_pitch_bank"] to turn_bank_command.
+        set debug_data["fast_turn_active"] to fast_turn_active.
+        set debug_data["high_energy_final_active"] to high_energy_active.
+        set debug_data["high_energy_pitch_command"] to pitch_bias.
+        set debug_data["high_energy_pid_output"] to high_energy_pid_output.
+        if high_energy_solution:haskey("time_to_aim") {
+            set debug_data["high_energy_desired_vs"] to high_energy_solution["desired_vertical_speed"].
+            set debug_data["high_energy_time_to_aim"] to high_energy_solution["time_to_aim"].
+        }
+    }
 
     // pos_arrow's length is the height above the surface waypoint.  Clearing
     // before each redraw guarantees one current marker at the target altitude.
     if terminal_route_target_arrow_enabled {
         clearVecDraws().
-        pos_arrow(route_target,"TR " + route["phase"],route["target_altitude"],0.1).
+        pos_arrow(route_target,"TR " + phase,route["target_altitude"],0.1).
         set terminal_route_target_arrow_active to true.
     } else if terminal_route_target_arrow_active {
         clearVecDraws().
         set terminal_route_target_arrow_active to false.
     }
 
-    set Lastest_status to "terminal " + route["phase"] + " | energy " + round(route["energy_margin"]) + "m | loop " + route["hold_laps"].
+    set Lastest_status to "terminal " + phase + " | energy " + round(route["energy_margin"]) + "m | loop " + route["hold_laps"].
 }

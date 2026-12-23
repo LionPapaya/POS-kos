@@ -28,21 +28,38 @@ global body_profiles is lex(
     )
 ).
 
+// Guidance asks for these several times per update. The answers change only
+// with the body, so they are resolved once per sphere of influence.
+global body_cached_name is "".
+global body_cached_profile is lex().
+global body_cached_home is false.
+global body_cached_gates is lex().
+
+function body_cache_refresh {
+    set body_cached_profile to lex().
+    if body_profiles:haskey(ship:body:name) { set body_cached_profile to body_profiles[ship:body:name]. }
+    set body_cached_home to body_cached_profile:haskey("home_tuning") and body_cached_profile["home_tuning"].
+    set body_cached_gates to lex().
+    set body_cached_name to ship:body:name.
+}
+
 function body_profile_value {
     parameter key, fallback.
-    local name is ship:body:name.
-    if not body_profiles:haskey(name) { return fallback. }
-    if not body_profiles[name]:haskey(key) { return fallback. }
-    return body_profiles[name][key].
+    if ship:body:name <> body_cached_name { body_cache_refresh(). }
+    if not body_cached_profile:haskey(key) { return fallback. }
+    return body_cached_profile[key].
 }
 
 function body_profile_has {
     parameter key.
-    return body_profile_value(key, false).
+    if ship:body:name <> body_cached_name { body_cache_refresh(). }
+    if not body_cached_profile:haskey(key) { return false. }
+    return body_cached_profile[key].
 }
 
 function body_is_kerbin {
-    return body_profile_has("home_tuning").
+    if ship:body:name <> body_cached_name { body_cache_refresh(). }
+    return body_cached_home.
 }
 
 function body_has_atmosphere {
@@ -104,17 +121,21 @@ function body_kerbin_pressure_at {
 function body_kerbin_equivalent_altitude {
     parameter alt_.
     if body_is_kerbin() or not body_has_atmosphere() { return alt_. }
-    body_env_init().
-    if not (defined body_kerbin_pressure_vals) { return alt_. }
+    if not (defined body_kerbin_pressure_index) {
+        body_env_init().
+        global body_kerbin_pressure_index is 0.
+    }
     if body_kerbin_pressure_vals:length < 2 { return alt_. }
     local p is ship:body:atm:altitudepressure(max(0, alt_)).
     if p >= body_kerbin_pressure_vals[0] { return 0. }
     local last is body_kerbin_pressure_vals:length - 1.
     if p <= body_kerbin_pressure_vals[last] { return body_kerbin_pressure_alts[last]. }
-    local i is 0.
-    until i >= last or body_kerbin_pressure_vals[i + 1] <= p {
-        set i to i + 1.
-    }
+    // Pressure falls steadily with height and consecutive queries are close
+    // together, so walk from the previous interval instead of from sea level.
+    local i is body_kerbin_pressure_index.
+    until i <= 0 or body_kerbin_pressure_vals[i] > p { set i to i - 1. }
+    until body_kerbin_pressure_vals[i + 1] <= p { set i to i + 1. }
+    set body_kerbin_pressure_index to i.
     local p0 is body_kerbin_pressure_vals[i].
     local p1 is body_kerbin_pressure_vals[i + 1].
     local fraction is 0.
@@ -147,12 +168,32 @@ function body_pressure_altitude {
 function body_team_agl {
     if not (defined AVES) { return 25000. }
     if body_is_kerbin() or not body_has_atmosphere() { return AVES["TEAMAltitude"]. }
-    local matched is body_pressure_altitude(AVES["TEAMAltitude"]).
-    return max(3500, min(ship:body:atm:height * 0.55, matched)).
+    if not body_cached_gates:haskey("team_agl") {
+        local matched is body_pressure_altitude(AVES["TEAMAltitude"]).
+        set body_cached_gates["team_agl"] to max(3500, min(ship:body:atm:height * 0.55, matched)).
+    }
+    return body_cached_gates["team_agl"].
 }
 
-// Named altitude gates. Kerbin values are the historical literals.
+// The gates the entry loop compares on every pass, in one lexicon.
+function body_entry_gates {
+    if ship:body:name <> body_cached_name { body_cache_refresh(). }
+    if not body_cached_gates:haskey("rcs_aoa") or not body_cached_gates:haskey("solver_low") {
+        for which in list("solver_high","solver_status","solver_low","display","entry_ref","rcs_aoa") { body_entry_gate(which). }
+    }
+    return body_cached_gates.
+}
+
+// Named altitude gates. They depend only on the body.
 function body_entry_gate {
+    parameter which.
+    if ship:body:name <> body_cached_name { body_cache_refresh(). }
+    if not body_cached_gates:haskey(which) { set body_cached_gates[which] to body_entry_gate_altitude(which). }
+    return body_cached_gates[which].
+}
+
+// Kerbin values are the historical literals.
+function body_entry_gate_altitude {
     parameter which.
     local kerbin_gate is body_is_kerbin() or not body_has_atmosphere().
     if which = "init" or which = "solver_high" {

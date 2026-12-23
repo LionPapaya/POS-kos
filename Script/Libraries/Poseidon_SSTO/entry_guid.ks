@@ -313,6 +313,7 @@ function sim_with_bank{
     }
     local hed2tgt is heading_between(simstate["latlong"],target_latlong).
     local heading_error is normalized_heading_error(hed,hed2tgt).
+    local reversal_degrees is AVES["EG_reversal_degrees"].
     if heading_error > 0{
         set bank_side to "right".
     }
@@ -329,7 +330,6 @@ function sim_with_bank{
                 set candidate_valid to false. set candidate_reason to "simulation_horizon". break.
             }
         }
-        set hed to 0.
         if use_entry_sim_heading {
             set hed to entry_sim_heading_for_simstate(simstate).
         } else {
@@ -337,15 +337,15 @@ function sim_with_bank{
         }
         set hed2tgt to heading_between(simstate["latlong"],target_latlong).
         set heading_error to normalized_heading_error(hed,hed2tgt).
-        if heading_error > AVES["EG_reversal_degrees"]{
-            set bank_side to "right".
-        }
-        if heading_error < -AVES["EG_reversal_degrees"]{
-            set bank_side to "left".
-        }
+        if heading_error > reversal_degrees { set bank_side to "right". }
+        if heading_error < -reversal_degrees { set bank_side to "left". }
         contrl:add(simstate["simtime"],lex("simstate",simstate,"inputs",lex("bank_side",bank_side,"bank_angle",bank_angle))).
-        set simstate to simulate_trajectory_time(simstate,bank_angle,bank_side,timestep,"EGAOA",timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right).
-
+        // One step of simulate_trajectory_time, with its convention that
+        // "right" is a negative roll.
+        local signed_bank_angle is bank_angle.
+        if bank_side = "right" { set signed_bank_angle to -bank_angle. }
+        set simstate to sim_aero_step(simstate,AVES["EGAOA"](simstate["altitude"]),signed_bank_angle,timestep,
+            sim_context_mu,sim_context_radius,sim_context_angularvel).
     }
     // Include the terminal point so even a one-step recovery trajectory has
     // a chronological segment for the live reference lookup.
@@ -872,47 +872,56 @@ function calc_entry_traj {
 // wrap and endpoint ordering cannot corrupt the hull test.
 function entry_envelope_miss {
     parameter target_position, endpoints.
-    local points is list().
+    local points_x is list().
+    local points_y is list().
     for endpoint in endpoints {
         if endpoint:istype("lexicon") {
             if endpoint:haskey("latlong") {
                 local range_m is calcdistance_m(target_position,endpoint["latlong"]).
                 local bearing_deg is heading_between(target_position,endpoint["latlong"]).
-                points:add(lex("x",range_m*sin(bearing_deg),"y",range_m*cos(bearing_deg))).
+                points_x:add(range_m*sin(bearing_deg)).
+                points_y:add(range_m*cos(bearing_deg)).
             }
         }
     }
     local best_miss is 999999999.
     local inside_hull is false.
-    for a in points {
-        for b in points {
-            local dx is b["x"]-a["x"].
-            local dy is b["y"]-a["y"].
+    local point_count is points_x:length.
+    // Every pair once: neither test depends on the order of its corners.
+    for a in range(0,point_count) {
+        local ax is points_x[a].
+        local ay is points_y[a].
+        for b in range(a+1,point_count) {
+            local bx is points_x[b].
+            local by is points_y[b].
+            local dx is bx-ax.
+            local dy is by-ay.
             local length_sq is dx^2+dy^2.
             if length_sq > 0.001 {
                 // Only convex-hull boundary pairs contribute to the depth.
                 local has_positive_side is false.
                 local has_negative_side is false.
-                for point in points {
-                    local side is dx*(point["y"]-a["y"])-dy*(point["x"]-a["x"]).
+                local side_ab is ax*by-ay*bx.
+                for c in range(0,point_count) {
+                    local cx is points_x[c].
+                    local cy is points_y[c].
+                    // Twice the signed area of the triangle a, b, c.
+                    local side is dx*(cy-ay)-dy*(cx-ax).
                     if side > 0.001 { set has_positive_side to true. }
                     if side < -0.001 { set has_negative_side to true. }
-                }
-                if not (has_positive_side and has_negative_side) {
-                    local fraction is max(0,min(1,-(a["x"]*dx+a["y"]*dy)/length_sq)).
-                    set best_miss to min(best_miss,sqrt((a["x"]+fraction*dx)^2+(a["y"]+fraction*dy)^2)).
-                }
-                for c in points {
-                    local area_twice is dx*(c["y"]-a["y"])-dy*(c["x"]-a["x"]).
-                    if abs(area_twice) > 0.001 {
-                        local side_ab is a["x"]*b["y"]-a["y"]*b["x"].
-                        local side_bc is b["x"]*c["y"]-b["y"]*c["x"].
-                        local side_ca is c["x"]*a["y"]-c["y"]*a["x"].
+                    // The target is the origin; c > b visits each triangle once.
+                    if not inside_hull and c > b and abs(side) > 0.001 {
+                        local side_bc is bx*cy-by*cx.
+                        local side_ca is cx*ay-cy*ax.
                         if (side_ab >= 0 and side_bc >= 0 and side_ca >= 0) or
                            (side_ab <= 0 and side_bc <= 0 and side_ca <= 0) {
                             set inside_hull to true.
                         }
                     }
+                }
+                if not (has_positive_side and has_negative_side) {
+                    local fraction is max(0,min(1,-(ax*dx+ay*dy)/length_sq)).
+                    set best_miss to min(best_miss,sqrt((ax+fraction*dx)^2+(ay+fraction*dy)^2)).
                 }
             }
         }

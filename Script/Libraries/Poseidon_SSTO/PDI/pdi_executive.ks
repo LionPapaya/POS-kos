@@ -85,9 +85,10 @@ function vacuum_command {
     set dap["vector"]["targetVector"] to thrust_direction.
     set dapthrottle to pdi_clamp(throttle_set,0,1).
     if mission["flip_committed"] { set dapthrottle to 0. }
-    set mission["telemetry"]["steer_x"] to thrust_direction:x.
-    set mission["telemetry"]["steer_y"] to thrust_direction:y.
-    set mission["telemetry"]["steer_z"] to thrust_direction:z.
+    local telemetry is mission["telemetry"].
+    set telemetry["steer_x"] to thrust_direction:x.
+    set telemetry["steer_y"] to thrust_direction:y.
+    set telemetry["steer_z"] to thrust_direction:z.
 }
 
 function vacuum_tick {
@@ -99,17 +100,18 @@ function vacuum_tick {
     local target_radius is mission["site"]:altitudeposition(mission["altitude"])-ship:body:position.
     set mission["distance"] to vang(radius,target_radius)*constant:degtorad*ship:body:radius.
     set mission["clearance"] to pdi_ground_clearance(mission["bounds"]).
-    set mission["telemetry"]["horizontal_speed"] to lateral_velocity:mag.
-    set mission["telemetry"]["flip_committed"] to mission["flip_committed"].
+    local telemetry is mission["telemetry"].
+    set telemetry["horizontal_speed"] to lateral_velocity:mag.
+    set telemetry["flip_committed"] to mission["flip_committed"].
     // A solution's tgo is measured from the accepted command epoch.  Keep
     // the live value in telemetry instead of displaying the solver's
     // original duration throughout the powered descent.
     if mission["command"]:haskey("tgo") {
         local command_elapsed is max(0,time:seconds-mission["command"]["ut"]).
-        set mission["telemetry"]["tgo"] to max(0,mission["command"]["tgo"]-command_elapsed).
+        set telemetry["tgo"] to max(0,mission["command"]["tgo"]-command_elapsed).
     }
     dap:update().
-    flight_log_capture_pdi(mission["telemetry"],mission["solver_reason"]).
+    flight_log_capture_pdi(telemetry,mission["solver_reason"]).
     flight_log_capture_vacuum_guidance(mission["phase"],mission["distance"],mission["clearance"],surface_velocity:mag,
         mission["desired_vs"],dapthrottle,mission["stopping_distance"],mission["vehicle"]["thrust"]/max(0.001,ship:mass),
         ship:status = "LANDED",mission["pitch_target"]).
@@ -177,18 +179,20 @@ function vacuum_approve_node {
     set warp to 0.
     local fingerprint is vacuum_node_fingerprint(maneuver).
     local decision is "pending".
-    local dialog is GUI(470,270).
-    pos_gui_window_style(dialog,470).
-    dialog:addlabel("Review "+purpose+" node in the map").
-    dialog:addlabel(details).
-    dialog:addlabel("Target: "+round(mission["site"]:lat,5)+", "+round(mission["site"]:lng,5)).
+    local dialog is pos_gui_new(500,20).
+    pos_gui_title(dialog,"REVIEW "+purpose:toupper+" NODE").
+    pos_gui_note(dialog,"Inspect the node in map view, then choose an action.").
+    pos_gui_note(dialog,details).
+    pos_gui_note(dialog,"Target: "+round(mission["site"]:lat,5)+", "+round(mission["site"]:lng,5)).
     local summary is dialog:addlabel("").
+    set summary:style:wordwrap to true.
+    pos_gui_label_style(summary,13).
     local approve is dialog:addbutton("Execute this node").
+    set approve:style:margin:top to 6.
     set approve:onclick to { set decision to "execute". }.
-    local replan is dialog:addbutton("Replan").
-    set replan:onclick to { set decision to "replan". }.
-    local cancel is dialog:addbutton("Cancel program (keep node)").
-    set cancel:onclick to { set decision to "cancel". }.
+    local node_buttons is pos_gui_buttons(dialog,"Replan","Cancel program (keep node)").
+    set node_buttons["primary"]:onclick to { set decision to "replan". }.
+    set node_buttons["secondary"]:onclick to { set decision to "cancel". }.
     dialog:show().
     set mission["display"]:text to "Node ready. Use the separate review window to Execute, Replan, or Cancel.".
     set mission["telemetry"]["node_approved"] to false.
@@ -196,12 +200,16 @@ function vacuum_approve_node {
     vacuum_phase(mission,"vacuum_node_review",purpose+" approval required").
     flight_log_event("pdi_node_review","purpose="+purpose+"|ut="+maneuver:time+"|dv="+maneuver:deltav:mag+
         "|periapsis="+maneuver:orbit:periapsis+"|inclination="+maneuver:orbit:inclination).
+    local next_summary is 0.
     until decision <> "pending" {
         if mission["cancel"] { set decision to "cancel". }
         if not vacuum_node_matches(fingerprint) { set decision to "changed". }
         if maneuver:eta < pdi_node_duration(maneuver,mission["vehicle"])/2+45 { set decision to "expired". }
-        set summary:text to "ETA "+round(maneuver:eta,1)+" s | Delta-v "+round(maneuver:deltav:mag,1)+
-            " m/s | Inclination "+round(maneuver:orbit:inclination,2)+" deg | Pe "+round(maneuver:orbit:periapsis,0)+" m".
+        if time:seconds >= next_summary {
+            set next_summary to time:seconds+0.5.
+            set summary:text to "ETA "+round(maneuver:eta,1)+" s | Delta-v "+round(maneuver:deltav:mag,1)+
+                " m/s | Inclination "+round(maneuver:orbit:inclination,2)+" deg | Pe "+round(maneuver:orbit:periapsis,0)+" m".
+        }
         vacuum_tick(mission).
         wait 0.1.
     }

@@ -18,7 +18,7 @@ function vacuum_ascent_run {
     parameter target_altitude_override is "ASK", target_inclination_override is "ASK".
     local thin_atmosphere is ship:body:atm:exists and body_profile_has("rocket_ascent").
     if (ship:body:atm:exists and not thin_atmosphere) or not ship:body:hassolidsurface {
-        print "Vacuum ascent requires an airless or thin-atmosphere body with a solid surface.". return.
+        print "The ascent program needs an airless body or a thin-atmosphere body (Duna) with a solid surface.". return.
     }
     if ship:status <> "LANDED" and ship:status <> "PRELAUNCH" {
         print "Start vacuum ascent after the Poseidon has landed.". return.
@@ -40,17 +40,28 @@ function vacuum_ascent_run {
     if not(defined rapier_mode) { global rapier_mode is "off". }
     flight_log_begin("vacuum_ascent").
     flight_log_set_vacuum_ascent_target(ascent_target["altitude"],ascent_target["inclination"],ascent_target["heading"]).
-    local gui_ is GUI(500,210).
-    pos_gui_window_style(gui_,500).
+    local gui_ is pos_gui_new(500,20).
+    pos_gui_title(gui_,"POSEIDON VACUUM ASCENT").
     local display is gui_:addlabel("Preparing Poseidon vacuum ascent").
+    set display:style:wordwrap to true.
+    pos_gui_label_style(display,13).
     local cancel is gui_:addbutton("Abort ascent / release controls").
+    set cancel:style:margin:top to 6.
     local inclination_command is ascent_inclination_guidance(ascent_target["inclination"],ship:geoposition:lat).
     local inclination_log is lex("mode","","northbound",true,"next_sample",0).
     flight_log_inclination_observe(inclination_command,ascent_target["inclination"],ship:geoposition:lat,inclination_log).
     local mission is lex("config",ascent_config,"target_altitude",ascent_target["altitude"],"target_inclination",ascent_target["inclination"],
         "launch_heading",ascent_target["heading"],"phase","vacuum_ascent_setup","reason","preflight","phase_started",time:seconds,
         "started",time:seconds,"running",true,"cancel",false,"gui",gui_,"display",display,"next_display",0,
-        "thin",body_setup["thin"],"thin_config",body_setup["thin_config"],"rapier_sustain",false,"insertion_burning",false).
+        "thin",body_setup["thin"],"thin_config",body_setup["thin_config"],"rapier_sustain",false,"insertion_burning",false,
+        "ascent_deadline",time:seconds+ascent_config["maximum_ascent_duration"],"kick_time",-1,"site_altitude",ship:altitude,
+        "engine_out",false,"nerv_lost",false,"rapier_lost",false,"engine_out_law",false,"nerv_reference",0,"rapier_reference",0,
+        "next_reach_check",0,"reach_decision","","reach_stop_count",0,"throttle_cap",1,"throttle_ceiling",1,"throttle_cut",false,"last_attitude_error",0,"cap_integral",0,"cap_seconds",0,"reach_throttle",1,
+        "insertion_limits",body_setup["thin_config"],"last_tick",time:seconds,"next_throttle_sample",0).
+    // Flight-test hook: inert unless 0:/POS_engine_faults.txt exists. Here its
+    // times count from the RAPIER liftoff kick.
+    if defined engine_fault_test { unset engine_fault_test. }
+    engine_fault_test_load().
     if mission["thin"] {
         flight_log_event("vacuum_ascent_thin_atmosphere","atm_height="+round(ship:body:atm:height,0)+
             "|target_altitude="+round(ascent_target["altitude"],0)+"|oxidizer="+round(vacuum_ascent_oxidizer_units(),1)+
@@ -71,12 +82,14 @@ function vacuum_ascent_run {
     vacuum_ascent_phase(mission,"vacuum_ascent_orient_vertical","using RCS until the minimum liftoff pitch is reached").
     until not mission["running"] {
         if mission["cancel"] { vacuum_ascent_stop(mission,false,"pilot_cancelled"). return. }
-        if time:seconds-mission["started"] > ascent_config["maximum_ascent_duration"] {
+        if time:seconds > mission["ascent_deadline"] {
             vacuum_ascent_stop(mission,false,"ascent_timeout"). return.
         }
         local surface_up is ship:up:vector.
         local vertical_error is vang(surface_up,ship:facing:vector).
         vacuum_ascent_rapier_sustain_update(mission).
+        engine_fault_test_tick(mission["kick_time"]).
+        if mission["thin"] and vacuum_ascent_engine_out_update(mission) { return. }
         if mission["thin"] and vacuum_ascent_thrust_lost(mission) { return. }
         if mission["phase"] = "vacuum_ascent_orient_vertical" {
             set dap["vector"]["targetVector"] to surface_up.
@@ -111,6 +124,7 @@ function vacuum_ascent_run {
                 togglerapiermode("CLOSED").
                 rapierson().
                 set dapthrottle to 1.
+                set mission["kick_time"] to time:seconds.
                 vacuum_ascent_phase(mission,"vacuum_ascent_rapier_kick","full-throttle RAPIER liftoff kick").
                 flight_log_event("vacuum_ascent_rapier_kick","duration_limit="+ascent_config["rapier_kick_duration"]+"|nerv_twr="+round(nerv_twr,3)).
             }
@@ -174,6 +188,7 @@ function vacuum_ascent_run {
             local thin_config is mission["thin_config"].
             local orbital_velocity is ship:velocity:orbit.
             local thrust_now is max(0.001,ship:availablethrust).
+            if mission["engine_out_law"] { set thrust_now to max(0.001,thrust_now*mission["throttle_cap"]). }
             local burn_time is vacuum_ascent_insertion_burn_time(ship:body:radius+ship:apoapsis,ship:orbit:semimajoraxis,
                 ship:body:mu,thrust_now,ship:mass).
             local apoapsis_eta is ship:orbit:eta:apoapsis.
@@ -182,23 +197,60 @@ function vacuum_ascent_run {
             local horizontal_orbital_speed is vxcl(surface_up,orbital_velocity):mag.
             local net_down_accel is ship:body:mu/orbit_radius^2-horizontal_orbital_speed^2/orbit_radius.
             local insertion_pitch is vacuum_ascent_insertion_pitch(ship:altitude,mission["target_altitude"],
-                ship:verticalspeed,net_down_accel,thrust_now/max(0.001,ship:mass),thin_config).
-            local below_target is ship:apoapsis < mission["target_altitude"]-thin_config["insertion_rebuild_margin"].
-            if not mission["insertion_burning"] and (apoapsis_eta <= burn_time/2+thin_config["insertion_minimum_lead"] or below_target) {
-                set mission["insertion_burning"] to true.
+                ship:verticalspeed,net_down_accel,thrust_now/max(0.001,ship:mass),mission["insertion_limits"]).
+            local burn_now is vacuum_ascent_insertion_should_burn(mission["insertion_burning"],ship:altitude,ship:verticalspeed,
+                ship:apoapsis,apoapsis_eta,burn_time,mission["target_altitude"],ascent_config["minimum_orbit_altitude"],thin_config).
+            if burn_now and not mission["insertion_burning"] {
                 local burn_reason is "apoapsis_lead".
-                if below_target { set burn_reason to "apoapsis_decay". }
+                if ship:apoapsis < mission["target_altitude"]-thin_config["insertion_rebuild_margin"] { set burn_reason to "apoapsis_decay". }
                 flight_log_event("vacuum_ascent_insertion_burn","reason="+burn_reason+
                     "|eta_apoapsis="+round(apoapsis_eta,1)+"|burn_time="+round(burn_time,1)+"|altitude="+round(ship:altitude,1)+
+                    "|apoapsis="+round(ship:apoapsis,1)+"|periapsis="+round(ship:periapsis,1)+"|engine_out="+mission["engine_out_law"]).
+            } else if mission["insertion_burning"] and not burn_now {
+                flight_log_event("vacuum_ascent_insertion_coast","reason=apoapsis_at_target_below_minimum_orbit"+
+                    "|eta_apoapsis="+round(apoapsis_eta,1)+"|altitude="+round(ship:altitude,1)+"|vertical_speed="+round(ship:verticalspeed,2)+
                     "|apoapsis="+round(ship:apoapsis,1)+"|periapsis="+round(ship:periapsis,1)).
             }
+            set mission["insertion_burning"] to burn_now.
             if mission["insertion_burning"] {
                 set dap["vector"]["targetVector"] to heading(mission["launch_heading"],insertion_pitch,0):vector.
-                set dapthrottle to 1.
+                local insertion_throttle is 1.
+                if mission["engine_out_law"] {
+                    local attitude_error is vang(dap["vector"]["targetVector"],ship:facing:vector).
+                    local tick_seconds is min(1,time:seconds-mission["last_tick"]).
+                    local cap_state is vacuum_ascent_attitude_throttle_cap(mission["throttle_cap"],mission["throttle_ceiling"],
+                        attitude_error,mission["last_attitude_error"],tick_seconds,thin_config).
+                    set mission["throttle_cap"] to cap_state["cap"].
+                    set mission["throttle_ceiling"] to cap_state["ceiling"].
+                    set mission["last_attitude_error"] to attitude_error.
+                    set insertion_throttle to vacuum_ascent_attitude_throttle(mission["throttle_cap"],attitude_error,thin_config).
+                    // The reach check uses the throttle actually delivered.
+                    set mission["cap_integral"] to mission["cap_integral"]+insertion_throttle*tick_seconds.
+                    set mission["cap_seconds"] to mission["cap_seconds"]+tick_seconds.
+                    if (insertion_throttle = 0) <> mission["throttle_cut"] {
+                        set mission["throttle_cut"] to insertion_throttle = 0.
+                        flight_log_vacuum_ascent_engine_out("vacuum_ascent_attitude_throttle","cut="+mission["throttle_cut"]+
+                            "|attitude_error="+round(attitude_error,2)+"|throttle_cap="+round(mission["throttle_cap"],3)+
+                            "|altitude="+round(ship:altitude,1)).
+                    }
+                    flight_log_vacuum_ascent_attitude_throttle(mission,attitude_error,insertion_throttle).
+                }
+                set dapthrottle to insertion_throttle.
+                // Never burn on toward escape: past the guard, end the burn.
+                if vacuum_ascent_escape_guard_tripped(ship:apoapsis,ship:orbit:eccentricity,mission["target_altitude"],thin_config) {
+                    set dapthrottle to 0.
+                    flight_log_vacuum_ascent_engine_out("vacuum_ascent_escape_guard","apoapsis="+round(ship:apoapsis,1)+
+                        "|periapsis="+round(ship:periapsis,1)+"|eccentricity="+round(ship:orbit:eccentricity,4)+
+                        "|altitude="+round(ship:altitude,1)+"|target_altitude="+round(mission["target_altitude"],0)).
+                    local guard_reason is "escape_guard_below_orbit".
+                    if ship:periapsis > ship:body:atm:height { set guard_reason to "escape_guard_in_orbit". }
+                    vacuum_ascent_stop(mission,false,guard_reason). return.
+                }
             } else {
                 set dap["vector"]["targetVector"] to orbital_velocity.
                 set dapthrottle to 0.
             }
+            set mission["last_tick"] to time:seconds.
             vacuum_ascent_tick(mission,insertion_pitch,vang(dap["vector"]["targetVector"],ship:facing:vector),mission["rapier_sustain"],0,apoapsis_eta).
             // Normal end: periapsis near the target. A runaway apoapsis may end
             // the burn earlier, but only with the periapsis at the minimum orbit.

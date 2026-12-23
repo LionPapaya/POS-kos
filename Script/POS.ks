@@ -36,6 +36,15 @@ set nervs to false.
 set rapier_mode to "air".
 set rapiers to false.
 create_main_gui().
+// Showing a window every tick costs opcodes; only change visibility on a change.
+global main_gui_visible is true.
+function main_gui_show {
+    if not main_gui_visible { poseidon_gui_main:show(). set main_gui_visible to true. }
+}
+function main_gui_hide {
+    poseidon_gui_main:hide().
+    set main_gui_visible to false.
+}
 
 reset_sys().
 dap:setup().
@@ -86,7 +95,7 @@ until closed{
     if manual_logging_active {
         set dapthrottle to ship:control:pilotmainthrottle.
         flight_log_tick("manual","manual_flight","").
-        poseidon_gui_main:show().
+        main_gui_show().
     }
     if main_step = "findstep"{
         // Airborne in an atmosphere: return/landing. Space or airless: menu.
@@ -102,55 +111,56 @@ until closed{
         }
     }
     if main_step = "ask_Step"{
-        poseidon_gui_main:show().
+        pos_program_menu_sync().
+        main_gui_show().
     }
     if main_step = "POS1"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Orbit_Main.ks").
         set main_step to "ask_Step".
     }  
     if main_step = "POS3"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Reentry.ks").
         set main_step to "ask_Step".
     }
     if main_step = "Aerobrake"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Aerobrake.ks").
         set main_step to "ask_Step".
     }
     if main_step = "POS4"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Vacuum_Landing.ks", "ASK", "ASK", -1, 90, "suborbital").
         set main_step to "ask_Step".
     }
     if main_step = "POS5"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Vacuum_Landing.ks", 0, 0, -1, 90, "convenient").
         set main_step to "ask_Step".
     }
     if main_step = "POS6"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Vacuum_Ascent.ks").
         set main_step to "ask_Step".
     }
     if main_step = "OM1"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_OM1.ks").
         set main_step to "ask_Step".
     }
     if main_step = "POS2"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Docking.ks").
         set main_step to "ask_Step".
     }
     if main_step = "Undock"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Undock.ks").
         set main_step to "ask_Step".
     }
     if main_step = "Budget"{
-        poseidon_gui_main:hide().
+        main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Budget.ks").
         set main_step to "ask_Step".
     }

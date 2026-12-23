@@ -34,18 +34,24 @@ function undock_find_ready_port {
 }
 
 // Release a docked port. kOS 1.4 has DockingPort:UNDOCK; the module event is
-// a fallback for other builds. Returns the method used, or "" if none.
+// a fallback for other builds. DOEVENT aborts the program when the event is
+// missing or inactive, so check first. Returns the method used, or "" if none.
 function undock_release_port {
     parameter port.
     if port:hassuffix("undock") {
         port:undock().
         return "port_undock".
     }
-    if port:hassuffix("getmodule") {
+    local release_failure is "no_module".
+    if port:hassuffix("getmodule") and port:hasmodule("ModuleDockingNode") {
         local node_module is port:getmodule("ModuleDockingNode").
-        node_module:doevent("undock").
-        return "module_event".
+        if node_module:hasevent("undock") {
+            node_module:doevent("undock").
+            return "module_event".
+        }
+        set release_failure to "no_event".
     }
+    flight_log_event("undock_command_unavailable","reason="+release_failure+"|port="+port:title).
     return "".
 }
 

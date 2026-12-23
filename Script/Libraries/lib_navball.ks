@@ -1,117 +1,51 @@
 // Libraries/lib_navball.ks
 // Purpose: navball and attitude helpers returning human-friendly heading/pitch/roll values.
 // - Provides `compass_for`, `compass_for_prograde`, `pitch_for`, `roll_for` and helpers.
-// Notes: comments added only; no code changed.
+// Notes: the argument-free helpers read the active ship. They run many times
+// per control update, so they carry no optional parameters or type tests.
+// Use compass_and_pitch_for or type_to_vector for another vessel or target.
 function compass_for_prograde {
-  parameter ves is ship,thing is "default".
-
-  // Set pointing to the Prograde vector of the vessel
-  local pointing is ves:velocity:surface:normalized.
-
-  if not thing:istype("string") {
-    set pointing to type_to_vector(ves,thing).
-  }
-
-  local east is east_for(ves).
-
-  local trig_x is vdot(ves:north:vector, pointing).
-  local trig_y is vdot(east, pointing).
-
-  local result is arctan2(trig_y, trig_x).
-
-  if result < 0 {
-    return 360 + result.
-  } else {
-    return result.
-  }
+  local pointing is ship:velocity:surface:normalized.
+  local north_vector is ship:north:vector.
+  local result is arctan2(vdot(vcrs(ship:up:vector,north_vector),pointing),vdot(north_vector,pointing)).
+  if result < 0 { return 360 + result. }
+  return result.
 }
 function calc_aoa {
-    // Get the ship's velocity vector and forward vector
-    local velocity_vector is ship:velocity:surface.
-    local forward_vector is ship:facing:vector.
-
-    // Calculate the angle between the velocity vector and the forward vector
-    local aoa is vang(velocity_vector, forward_vector).
-
-    return aoa.
+    // Angle between the surface velocity and the nose.
+    return vang(ship:velocity:surface,ship:facing:vector).
 }
 
 function pitch_for_prograde {
-  parameter ves is ship,thing is "default".
-
-  local pointing is ves:velocity:surface:normalized.
-  if not thing:istype("string") {
-    set pointing to type_to_vector(ves,thing).
-  }
-
-  return 90 - vang(ves:up:vector, pointing).
+  return 90 - vang(ship:up:vector,ship:velocity:surface:normalized).
 }
 
-function east_for {
-  parameter ves is ship.
 
-  return vcrs(ves:up:vector, ves:north:vector).
-}
 function compass_for {
-  parameter ves is ship,thing is "default".
-
-  local pointing is ves:facing:forevector.
-  if not thing:istype("string") {
-    set pointing to type_to_vector(ves,thing).
-  }
-
-  local east is east_for(ves).
-
-  local trig_x is vdot(ves:north:vector, pointing).
-  local trig_y is vdot(east, pointing).
-
-  local result is arctan2(trig_y, trig_x).
-
-  if result < 0 {
-    return 360 + result.
-  } else {
-    return result.
-  }
+  local pointing is ship:facing:forevector.
+  local north_vector is ship:north:vector.
+  local result is arctan2(vdot(vcrs(ship:up:vector,north_vector),pointing),vdot(north_vector,pointing)).
+  if result < 0 { return 360 + result. }
+  return result.
 }
 function compass_for_simstate{
     parameter simstate.
-    local a is update_simstate(simstate).
-    return heading_between(simstate["latlong"],a["latlong"]).
+    // Direction of the undisturbed motion over one integration step.
+    return heading_between(simstate["latlong"],
+        vec2pos(simstate["position"] + simstate["velocity"] * AVES["simulation"]["timestep"])).
 }
 
 function pitch_for {
-  parameter ves is ship,thing is "default".
-
-  local pointing is ves:facing:forevector.
-  if not thing:istype("string") {
-    set pointing to type_to_vector(ves,thing).
-  }
-
-  return 90 - vang(ves:up:vector, pointing).
+  return 90 - vang(ship:up:vector,ship:facing:forevector).
 }
 
 function roll_for {
-  parameter ves is ship,thing is "default".
-
-  local pointing is ves:facing.
-  if not thing:istype("string") {
-    if thing:istype("vessel") or thing:istype("part") {
-      set pointing to thing:facing.
-    } else if thing:istype("direction") {
-      set pointing to thing.
-    } else {
-      print "type: " + thing:typename + " is not recognized by roll_for".
-    }
-  }
-
-  if vang(pointing:topvector,ves:up:vector) < 0.2 {//this is the dead zone for roll when within 0.2 degrees of vertical
-    return 0.
-  } else {
-    local trig_x is vdot(pointing:topvector,ves:up:vector).
-    local vec_y is vcrs(ves:up:vector,ves:facing:forevector).
-    local trig_y is vdot(pointing:topvector,vec_y).
-    return arctan2(trig_y,trig_x).
-  }
+  local pointing is ship:facing.
+  local top_vector is pointing:topvector.
+  local up_vector is ship:up:vector.
+  // Dead zone: within 0.2 degrees of vertical is wings level.
+  if vang(top_vector,up_vector) < 0.2 { return 0. }
+  return arctan2(vdot(top_vector,vcrs(up_vector,pointing:forevector)),vdot(top_vector,up_vector)).
 }
 
 function compass_and_pitch_for {

@@ -259,6 +259,16 @@ function atm_powered_finished {
 function atm_powered_update {
     if not (defined atm_land) { atm_powered_init(). }
     if atm_land["duna_profile"] { return atm_duna_update(). }
+    // CSS and OFF belong to the pilot: stop moving limits, engines, gear and
+    // brakes. The Duna controller makes the same check itself. NOT FLOWN.
+    if dap["dap_mode"] <> "auto" {
+        flight_log_event("atm_powered_pilot_handoff","dap_mode="+dap["dap_mode"]+
+            "|agl="+round(alt:radar,1)+"|ground_speed="+round(ship:groundspeed,1)+
+            "|vertical_speed="+round(ship:verticalspeed,1)).
+        // No DAP tick follows, so a CSS steering lock would freeze in place.
+        dap:set_off().
+        return atm_powered_finished(calcdistance_m(ship:geoposition, runway_start), "pilot_handoff").
+    }
     local agl is alt:radar.
     local geometry is terminal_route_geometry().
     local length_m is calcdistance_m(runway_start, runway_end).
@@ -422,7 +432,12 @@ function atm_duna_thrust_command {
     if off_site {
         // Preserve upward authority on the off-site stop. Flight 611
         // pitched close to horizontal and could not turn upright in time.
-        set target_sink to min(90, sqrt(1.8^2 + 2 * min(2.2,arrest_decel) * arrest_height)).
+        // Descend fast and arrest late. Holding 90 m/s on the engines cost the
+        // gravity loss for the whole descent: with a 170 m/s cap and 6 m/s^2 arrest
+        // the same stop from 250 m/s used 8-12 % less propellant and 12-15 s less
+        // (flights 159, 173 against 150-151, 172; touchdown 2 m/s, no damage).
+        local off_site_decel is min(6, max(1, 0.7 * thrust_accel - gravity)).
+        set target_sink to min(170, sqrt(1.8^2 + 2 * off_site_decel * arrest_height)).
     }
     if settling {
         set target_sink to min(target_sink, sqrt(1.8^2 + 1.5 * height_to_contact)).

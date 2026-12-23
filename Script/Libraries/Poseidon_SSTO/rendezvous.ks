@@ -228,6 +228,9 @@ function rendezvous_midcourse {
             rsvp:create_maneuver(ship,correction_ut,best_dv).
             flight_log_event("rendezvous_midcourse_planned","ut="+round(correction_ut,1)+"|dv="+round(best_mag,3)+
                 "|miss_before_m="+round(result["miss_before"],1)).
+            // NEXTNODE may still hold the arrival node removed above: kOS caches
+            // it until the next physics tick. NOT FLOWN.
+            wait 0.
             if pos_execute_node() {
                 set result["applied"] to true.
                 set result["reason"] to "applied".
@@ -241,9 +244,12 @@ function rendezvous_midcourse {
     // Rebuild the arrival burn from the actual orbit.
     local arrival_dv is velocityat(target_vessel,arrival_ut):orbit-velocityat(ship,arrival_ut):orbit.
     rsvp:create_maneuver(ship,arrival_ut,arrival_dv).
+    // The caller executes NEXTNODE; drop the cached, already removed node first.
+    wait 0.
     flight_log_event("rendezvous_midcourse","reason="+result["reason"]+"|applied="+result["applied"]+
         "|miss_before_m="+round(result["miss_before"],1)+"|miss_after_m="+round(result["miss_after"],1)+
-        "|correction_dv="+round(result["dv"],3)+"|arrival_dv="+round(arrival_dv:mag,3)).
+        "|correction_dv="+round(result["dv"],3)+"|arrival_dv="+round(arrival_dv:mag,3)+
+        "|arrival_ut="+round(arrival_ut,1)).
     return result.
 }
 

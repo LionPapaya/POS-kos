@@ -380,32 +380,48 @@ function aerobrake_default_capture_ap {
 // caller releases its own locks first. Returns true on reported completion.
 function aerobrake_apsis_burn {
     parameter target_pe, purpose.
+    local state_detail is "|ut="+round(time:seconds,2)+"|target_pe="+round(target_pe,1)+
+        "|altitude="+round(SHIP:altitude,1)+"|apoapsis="+round(SHIP:apoapsis,1)+
+        "|periapsis="+round(SHIP:periapsis,1)+"|eccentricity="+round(SHIP:orbit:eccentricity,5).
     if SHIP:orbit:eccentricity >= 1 {
-        flight_log_event("aerobrake_burn_rejected","purpose="+purpose+"|reason=hyperbolic").
+        flight_log_event("aerobrake_burn_rejected","purpose="+purpose+"|reason=hyperbolic"+state_detail).
         return false.
     }
     if hasnode {
-        flight_log_event("aerobrake_burn_rejected","purpose="+purpose+"|reason=existing_node").
+        flight_log_event("aerobrake_burn_rejected","purpose="+purpose+"|reason=existing_node"+state_detail).
         return false.
     }
     local pe is min(target_pe,SHIP:apoapsis-1000).
     local plan is change_periapsis(pe,"at apoapsis").
     if not plan:istype("list") or plan:length <> 4 {
-        flight_log_event("aerobrake_burn_rejected","purpose="+purpose+"|reason=no_plan").
+        flight_log_event("aerobrake_burn_rejected","purpose="+purpose+"|reason=no_plan"+state_detail).
         return false.
     }
     if plan[0] <= time:seconds {
-        flight_log_event("aerobrake_burn_rejected","purpose="+purpose+"|reason=no_future_plan").
+        flight_log_event("aerobrake_burn_rejected","purpose="+purpose+"|reason=no_future_plan"+state_detail).
         return false.
     }
     if abs(plan[3]) < 0.2 {
-        flight_log_event("aerobrake_burn_skipped","purpose="+purpose+"|dv="+round(plan[3],2)).
+        flight_log_event("aerobrake_burn_skipped","purpose="+purpose+"|dv="+round(plan[3],2)+state_detail).
         return true.
     }
     create_node(plan).
-    if not hasnode { return false. }
+    // kOS caches HASNODE, NEXTNODE and ALLNODES from their first read until the
+    // next physics tick. The check above cached "no node", so testing again in
+    // the same tick misses the new node (likely cause of flight 658's missing
+    // raise). Yield one tick before reading them. NOT FLOWN.
+    local same_tick_hasnode is hasnode.
+    wait 0.
+    if not hasnode {
+        flight_log_event("aerobrake_burn_rejected","purpose="+purpose+"|reason=node_not_created"+
+            "|node_ut="+round(plan[0],2)+"|node_prograde="+round(plan[3],2)+
+            "|same_tick_hasnode="+same_tick_hasnode+"|check_ut="+round(time:seconds,2)+
+            "|can_make_nodes="+career():canmakenodes+state_detail).
+        return false.
+    }
     flight_log_event("aerobrake_burn_planned","purpose="+purpose+"|target_pe="+round(pe,1)+
-        "|dv="+round(nextnode:deltav:mag,2)+"|eta="+round(nextnode:eta,1)).
+        "|dv="+round(nextnode:deltav:mag,2)+"|eta="+round(nextnode:eta,1)+
+        "|node_ut="+round(plan[0],2)+"|same_tick_hasnode="+same_tick_hasnode).
     nervson().
     rapiersoff().
     local ok is pos_execute_node().

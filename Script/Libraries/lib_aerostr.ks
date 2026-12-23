@@ -13,10 +13,7 @@ function aeroturn {
     local heading_error to desired_heading - cur_heading.
 
     // Normalize error to -180..180
-    until abs(heading_error) <= 180 {
-        if heading_error > 180  { set heading_error to heading_error - 360. }
-        if heading_error < -180 { set heading_error to heading_error + 360. }
-    }
+    if abs(heading_error) > 180 { set heading_error to heading_error-360*round(heading_error/360). }
 
     local bank_angle is 0.
 
@@ -82,50 +79,29 @@ function aerostr{
   // Resolve the command map per invocation; never cache it across updates.
   local aero_state is dap["aerostr"].
 
-  if not(defined turn_roll){
-    set turn_roll to 0.
-  }
-  set aero_state["aerostr_pitch"] to (aero_state["distance_pitch"]+aero_state["turn_pitch"]).
-  set aero_state["aerostr_heading"] to aero_state["turn_heading"].
-   set aero_state["aerostr_Roll"] to aero_state["turn_roll"].
 
-  checksrt_inputs(aero_state["aerostr_pitch"],aero_state["aerostr_heading"],aero_state["aerostr_Roll"]).
+  checksrt_inputs(aero_state["distance_pitch"]+aero_state["turn_pitch"],aero_state["turn_heading"],aero_state["turn_roll"]).
   set aero_state["targetPitch"] to aero_state["aerostr_pitch"].
   set aero_state["targetDirection"] to aero_state["aerostr_heading"].
   set aero_state["targetRoll"] to aero_state["aerostr_Roll"].
 }
+// Limit one steering request to the airframe and publish it.
 function checksrt_inputs{
   declare parameter input_pitch, input_heading, input_roll.
 
   local aero_state is dap["aerostr"].
-  local heading_err to normalized_heading_error(input_heading,compass_for_prograde()).
-  if input_roll < -AVES["MaxRoll"]{
-    set aero_state["aerostr_Roll"] to -AVES["MaxRoll"].
-  }
-  if input_roll > AVES["MaxRoll"]{
-    set aero_state["aerostr_Roll"] to AVES["MaxRoll"].
-  }
-  if roll_for() < -AVES["MaxRoll"]{
-    set aero_state["aerostr_Roll"] to -AVES["MaxRoll"].
-  }
-  if roll_for() > AVES["MaxRoll"]{
-    set aero_state["aerostr_Roll"] to AVES["MaxRoll"].
-  }
-  if heading_err > AVES["MaxYaw"]{
-    set aero_state["aerostr_heading"] to compass_for_prograde() +AVES["MaxYaw"].
-  }
-  if heading_err < -AVES["MaxYaw"]{
-    set aero_state["aerostr_heading"] to compass_for_prograde() -AVES["MaxYaw"].
-  }
-  if input_pitch > AVES["MaxPitch"]{
-    set aero_state["aerostr_pitch"] to AVES["MaxPitch"].
-  }
-  if input_pitch < AVES["MinPitch"]{
-    set aero_state["aerostr_pitch"] to AVES["MinPitch"].
-  }
-
-
-
+  local max_roll is AVES["MaxRoll"].
+  local max_yaw is AVES["MaxYaw"].
+  local live_roll is roll_for().
+  local prograde_heading is compass_for_prograde().
+  local heading_err to normalized_heading_error(input_heading,prograde_heading).
+  // An aircraft already beyond its roll limit is commanded to that limit.
+  if abs(live_roll) <= max_roll { set live_roll to input_roll. }
+  if heading_err > max_yaw { set input_heading to prograde_heading+max_yaw. }
+  else if heading_err < -max_yaw { set input_heading to prograde_heading-max_yaw. }
+  set aero_state["aerostr_Roll"] to max(-max_roll,min(max_roll,live_roll)).
+  set aero_state["aerostr_heading"] to input_heading.
+  set aero_state["aerostr_pitch"] to max(AVES["MinPitch"],min(AVES["MaxPitch"],input_pitch)).
 }
 function calc_vvdot {
     parameter distance.
@@ -149,9 +125,7 @@ function calc_vvdot {
 function calculate_glideslope_profile {
     parameter distance,rnw_alt is runway_altitude, gs is AVES["glideslope"].
     local steep_gradient is gs["angle1"].
-    local shallow_gradient is gs["angle2"].
     local preflare_start is gs["preflare_start"].
-    local preflare_end is gs["preflare_end"].
 
     if distance >= preflare_start {
         return lex(
@@ -160,6 +134,8 @@ function calculate_glideslope_profile {
             "region","steep"
         ).
     }
+    local shallow_gradient is gs["angle2"].
+    local preflare_end is gs["preflare_end"].
     if distance <= preflare_end {
         return lex(
             "altitude",((distance + gs["shallow_aimpoint"]) * shallow_gradient)+rnw_alt,
@@ -194,18 +170,17 @@ function calculate_glideslope_alt {
     parameter distance,rnw_alt is runway_altitude, gs is AVES["glideslope"].
     // Same altitude expressions and boundary order as calculate_glideslope_profile.
     // Scalar callers (including inverse bisection) need no gradient or lexicon.
-    local steep_gradient is gs["angle1"].
-    local shallow_gradient is gs["angle2"].
     local preflare_start is gs["preflare_start"].
-    local preflare_end is gs["preflare_end"].
-
     if distance >= preflare_start {
-        return ((distance - gs["target1"]) * steep_gradient)+rnw_alt.
+        return ((distance - gs["target1"]) * gs["angle1"])+rnw_alt.
     }
+    local shallow_gradient is gs["angle2"].
+    local preflare_end is gs["preflare_end"].
     if distance <= preflare_end {
         return ((distance + gs["shallow_aimpoint"]) * shallow_gradient)+rnw_alt.
     }
 
+    local steep_gradient is gs["angle1"].
     local span is preflare_start - preflare_end.
     local t is (distance - preflare_end) / span.
     local shallow_altitude is (preflare_end + gs["shallow_aimpoint"]) * shallow_gradient.
@@ -334,13 +309,8 @@ function aoa_bank_management {
     parameter css is false.
 
 
-    local theta to (target_bank / 90) * (constant:pi / 2).
-
-    local aoa_pitch to target_aoa * cos(theta*constant:radtodeg).
-    local aoa_yaw to target_aoa * sin(theta*constant:radtodeg) .
-
-    local new_pitch to base_pitch + aoa_pitch.
-    local new_yaw to compass_for_prograde() - aoa_yaw.
+    local new_pitch to base_pitch + target_aoa * cos(target_bank).
+    local new_yaw to compass_for_prograde() - target_aoa * sin(target_bank).
 
     if not(css){
         local output_state is dap["aoa"].

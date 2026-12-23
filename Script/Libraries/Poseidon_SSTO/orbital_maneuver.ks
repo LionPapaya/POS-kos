@@ -80,16 +80,18 @@ function pos_om_validate {
 
 function pos_om_review_node {
     parameter maneuver, title is "Review maneuver".
-    local panel is gui(520,360).
-    panel:addlabel(title).
-    panel:addlabel("Inspect the orbit in map view, then choose an action.").
+    local panel is pos_gui_new(560).
+    pos_gui_title(panel,title).
+    pos_gui_note(panel,"Inspect the orbit in map view, then choose an action.").
     local reviewed_ut is maneuver:time.
     local reviewed_prograde is maneuver:prograde.
     local reviewed_radial is maneuver:radialout.
     local reviewed_normal is maneuver:normal.
     local summary is panel:addlabel(pos_om_node_summary(maneuver)).
+    set summary:style:wordwrap to false.
     local decision is "pending".
     local buttons is panel:addhlayout().
+    set buttons:style:margin:top to 6.
     local execute_button is buttons:addbutton("Execute this node").
     local keep_button is buttons:addbutton("Keep node; do not execute").
     local delete_button is buttons:addbutton("Delete this node").
@@ -97,6 +99,7 @@ function pos_om_review_node {
     set keep_button:onclick to { set decision to "keep". }.
     set delete_button:onclick to { set decision to "delete". }.
     panel:show().
+    local next_summary is 0.
     until decision <> "pending" {
         local present is false.
         for candidate in allnodes { if candidate = maneuver { set present to true. } }
@@ -106,9 +109,13 @@ function pos_om_review_node {
             set reviewed_prograde to maneuver:prograde.
             set reviewed_radial to maneuver:radialout.
             set reviewed_normal to maneuver:normal.
-            set summary:text to pos_om_node_summary(maneuver).
+            // The ETA line changes every second; refreshing faster only costs opcodes.
+            if time:seconds >= next_summary {
+                set summary:text to pos_om_node_summary(maneuver).
+                set next_summary to time:seconds+0.5.
+            }
         }
-        wait 0.1.
+        wait 0.25.
     }
     panel:dispose().
     flight_log_event("maneuver_review","decision="+decision+"|command="+title).
@@ -142,23 +149,31 @@ function pos_om_create_review {
     }
     if hasnode { print "Resolve existing nodes before creating a new maneuver.". return false. }
     create_node(plan).
-    if not hasnode { return false. }
-    flight_log_event("maneuver_created","command="+title+"|ut="+nextnode:time+"|dv="+nextnode:deltav:mag+"|predicted_ap="+nextnode:orbit:apoapsis+"|predicted_pe="+nextnode:orbit:periapsis+"|predicted_inc="+nextnode:orbit:inclination).
+    // HASNODE and NEXTNODE stay cached until the next physics tick, so the check
+    // above would still read "no node" here and skip the review. NOT FLOWN.
+    local same_tick_hasnode is hasnode.
+    wait 0.
+    if not hasnode {
+        flight_log_event("maneuver_plan_rejected","command="+title+"|reason=node_not_created|same_tick_hasnode="+same_tick_hasnode).
+        print "The maneuver node was not created.".
+        return false.
+    }
+    flight_log_event("maneuver_created","command="+title+"|ut="+nextnode:time+"|dv="+nextnode:deltav:mag+"|predicted_ap="+nextnode:orbit:apoapsis+"|predicted_pe="+nextnode:orbit:periapsis+"|predicted_inc="+nextnode:orbit:inclination+"|same_tick_hasnode="+same_tick_hasnode).
     return pos_om_review_node(nextnode,title).
 }
 
 function pos_om_rcs_review {
     parameter mode, n.
-    local panel is gui(500,240).
-    panel:addlabel("RCS correction: "+mode+" to "+n[0]+" m; tolerance "+n[1]+" m").
-    panel:addlabel("This directly controls RCS; no maneuver node is created.").
+    local panel is pos_gui_new(500).
+    pos_gui_title(panel,"RCS correction").
+    pos_gui_note(panel,mode+" to "+n[0]+" m, tolerance "+n[1]+" m.").
+    pos_gui_note(panel,"This directly controls RCS; no maneuver node is created.").
     local decision is "pending".
-    local go_button is panel:addbutton("Start RCS correction").
-    local cancel_button is panel:addbutton("Cancel").
-    set go_button:onclick to { set decision to "execute". }.
-    set cancel_button:onclick to { set decision to "cancel". }.
+    local buttons is pos_gui_buttons(panel,"Start RCS correction","Cancel").
+    set buttons["primary"]:onclick to { set decision to "execute". }.
+    set buttons["secondary"]:onclick to { set decision to "cancel". }.
     panel:show().
-    until decision <> "pending" { wait 0.1. }
+    wait until decision <> "pending".
     panel:dispose().
     flight_log_event("rcs_correction_review","decision="+decision+"|apsis="+mode+"|target_m="+n[0]+"|tolerance_m="+n[1]).
     if decision <> "execute" { return. }

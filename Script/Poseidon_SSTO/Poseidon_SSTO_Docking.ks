@@ -337,15 +337,13 @@ function docking_abort {
 }
 
 function docking_create_control_gui {
-    set docking_control_gui to GUI(260,90).
-    pos_gui_window_style(docking_control_gui,260).
-    set docking_control_gui:style:width to 260.
-    set docking_control_gui:style:height to 90.
-    local title_row is docking_control_gui:addhbox().
-    title_row:addlabel("<b>POS Docking Control</b>").
-    local button_row is docking_control_gui:addhbox().
-    set docking_pause_button to button_row:addbutton("Pause / hold").
-    local abort_button is button_row:addbutton("ABORT").
+    // Compact corner window so the docking view stays clear.
+    set docking_control_gui to pos_gui_new(280,40).
+    set docking_control_gui:x to 20.
+    pos_gui_title(docking_control_gui,"POS DOCKING CONTROL",16).
+    local dock_buttons is pos_gui_buttons(docking_control_gui,"Pause / hold","ABORT").
+    set docking_pause_button to dock_buttons["primary"].
+    local abort_button is dock_buttons["secondary"].
     set docking_pause_button:onclick to docking_toggle_pause@.
     set abort_button:onclick to docking_abort@.
     docking_control_gui:show().
@@ -448,6 +446,8 @@ if docking_result = "running" {
     local last_progress_time is time:seconds.
     local stall_recoveries is 0.
     local capture_started is 0.
+
+    local next_print_time is -1.
 
     until not docking_running {
         docking_read_keys().
@@ -675,15 +675,20 @@ if docking_result = "running" {
             }
         }
 
-        local pause_text is choose " (PAUSED)" if docking_paused else "          ".
-        print ("Phase: " + docking_phase + pause_text):padright(52) at(0,7).
-        print ("Port distance: " + round(port_delta:mag,2) + " m"):padright(52) at(0,8).
-        print ("Axial / lateral: " + round(axial_distance,2) + " / " + round(lateral_error,2) + " m"):padright(52) at(0,9).
-        print ("Relative speed: " + round(relative_speed,3) + " m/s"):padright(52) at(0,10).
-        print ("Target clearance: " + round(center_distance - docking_keepout_radius,1) + " m"):padright(52) at(0,11).
-        print ("Port face angle: " + round(alignment_error,2) + " deg"):padright(52) at(0,12).
-        print ("Status: " + docking_status_detail):padright(60) at(0,13).
-        print "Use docking-control window | terminal P/Q also work" at(0,14).
+        // The text only informs the pilot: five times a second is enough,
+        // plus once with the last status when the program ends.
+        if sample_time >= next_print_time or not docking_running {
+            set next_print_time to sample_time + 0.2.
+            local pause_text is choose " (PAUSED)" if docking_paused else "          ".
+            print ("Phase: " + docking_phase + pause_text):padright(52) at(0,7).
+            print ("Port distance: " + round(port_delta:mag,2) + " m"):padright(52) at(0,8).
+            print ("Axial / lateral: " + round(axial_distance,2) + " / " + round(lateral_error,2) + " m"):padright(52) at(0,9).
+            print ("Relative speed: " + round(relative_speed,3) + " m/s"):padright(52) at(0,10).
+            print ("Target clearance: " + round(center_distance - docking_keepout_radius,1) + " m"):padright(52) at(0,11).
+            print ("Port face angle: " + round(alignment_error,2) + " deg"):padright(52) at(0,12).
+            print ("Status: " + docking_status_detail):padright(60) at(0,13).
+            print "Use docking-control window | terminal P/Q also work" at(0,14).
+        }
         // Keep the observer's established 13-argument interface compatible
         // with a logger already cached by RUNONCEPATH on this processor.
         set docking_log_state["requested_translation"] to docking_translation_request.

@@ -22,6 +22,7 @@ RUNONCEPATH("0:/Libraries/lib_location_constants.ks").
 
 global abort_state is lex("active",false).
 if defined recovery_engines { unset recovery_engines. }
+if defined engine_fault_test { unset engine_fault_test. }
 set step to "launch".
 set running to true.
 clearScreen.  
@@ -154,6 +155,7 @@ print("3").
 global recovery_nominal_cutoff is false.
 if running {
     recovery_register_engines().
+    engine_fault_test_load().
     // reset_sys only selects atmospheric engine configuration below 1 km.
     // Elevated runways must start in the same intended air-breathing mode.
     nervsoff().
@@ -181,6 +183,7 @@ until running = false{
     }
     update_readouts().
     dap:update().
+    engine_fault_test_tick(t0).
     update_assent_gui().
     flight_log_ascent_display_observe(ascent_display_data,ascent_display_log).
     set speed_trend to ship:airspeed - previous_speed.
@@ -251,7 +254,7 @@ until running = false{
         }
     }
     if step = "launch"{ 
-        update_team_dap_gui().
+        //update_team_dap_gui().
         if ascent_launch_ut < 0 { set ascent_launch_ut to time:seconds. }
          
         if ship:altitude < liftoff_altitude{
@@ -334,7 +337,7 @@ until running = false{
     }
     }
     if step = "rotate"{
-        update_team_dap_gui().
+        //update_team_dap_gui().
         set dap["aerostr"]["targetPitch"] to ascent["rotate_pitch"].
         set dap["aerostr"]["turn_pitch"] to ascent["rotate_pitch"].
         set dap["aerostr"]["turn_heading"] to runway_heading.
@@ -362,7 +365,7 @@ until running = false{
         }
     }
     if step = "ascent_alignment"{
-        update_team_dap_gui().
+        //update_team_dap_gui().
         set assent_heading to inclination_command["heading"].
 
         local orbital_course is assent_heading.
@@ -413,7 +416,7 @@ until running = false{
         set dapthrottle to 1.
     }
     if step = "speed_build"{
-        update_team_dap_gui().
+        //update_team_dap_gui().
         set assent_heading to inclination_command["heading"].
         set dap["aerostr"]["turn_heading"] to assent_heading.
         set dap["aerostr"]["targetPitch"] to ascent["shallow_climb_pitch"].
@@ -429,7 +432,7 @@ until running = false{
         }
     }
     if step = "high_altitude_climb"{
-        update_team_dap_gui().
+        //update_team_dap_gui().
         set abort_info to check_abort(step).
         if abort_info["abort"]{
             set abort_state to create_abort_state(abort_info,step,active_runway).
@@ -483,7 +486,7 @@ until running = false{
         }
     }
     if step = "nerv_assist"{
-        update_team_dap_gui().
+        //update_team_dap_gui().
         set abort_info to check_abort(step).
         if abort_info["abort"] {
             set abort_state to create_abort_state(abort_info,step,active_runway).
@@ -509,7 +512,7 @@ until running = false{
                 set step to abort_state["mode"].
             } else {
                 togglerapiermode("CLOSED").
-                update_team_dap_gui().
+                //update_team_dap_gui().
                 set Lastest_status to "rapiers in closed cycle".
                 set dap["str_mode"] to "aerostr".
                 set assent_heading to inclination_command["heading"].
@@ -530,7 +533,7 @@ until running = false{
             }
     }
     if step = "apoapsis_build"{
-        update_team_dap_gui().
+        //update_team_dap_gui().
         set abort_info to check_abort(step).
         if abort_info["abort"] {
             set abort_state to create_abort_state(abort_info,step,active_runway).
@@ -772,8 +775,8 @@ until running = false{
     if step = "ato" or step = "aed" or step = "edr" {
         // BEGIN MANAGED ABORT TICK
         local failures_before is abort_state["scenario"]["rapiers_out"]+abort_state["scenario"]["nervs_out"].
+        // Also applies the recovery thrust limits.
         set abort_state to abort_refresh_state(abort_state).
-        recovery_apply_limits().
         local failures_after is abort_state["scenario"]["rapiers_out"]+abort_state["scenario"]["nervs_out"].
         if failures_after > failures_before {
             // An engine failure abandons the original mission orbit and rendezvous.
@@ -921,7 +924,14 @@ until running = false{
                 }
                 if not abort_tick_complete {
                     local rapier_continue is abort_state["rapier_continue"] and not abort_state["nominal_cutoff"].
-                    set abort_state["power"] to recovery_power(abort_state,rapier_continue,true).
+                    // Thrust and propellant do not change while coasting, so
+                    // the coast refreshes them twice a second.
+                    local coasting is abort_state["phase"] = "coast_align".
+                    if not coasting or not abort_state:haskey("power_next_ut") or time:seconds >= abort_state["power_next_ut"] {
+                        set abort_state["power"] to recovery_power(abort_state,rapier_continue,true).
+                        set abort_state["power_next_ut"] to -1.
+                        if coasting { set abort_state["power_next_ut"] to time:seconds+0.5. }
+                    }
                     local power is abort_state["power"].
                     local radial_mps is vdot(ship:velocity:orbit,ship:up:vector).
                     // The time limit is for flying, not for the coast to apoapsis: a
@@ -1748,7 +1758,7 @@ until running = false{
         // Preserve the failed-spool ground hold after generic system cleanup.
         if takeoff_spool["status"] = "timeout" { brakes on. }
         set warp to 0.
-        update_readouts().
+        update_readouts(true).
         update_assent_gui().
         flight_log_ascent_display_observe(ascent_display_data,ascent_display_log).
     }

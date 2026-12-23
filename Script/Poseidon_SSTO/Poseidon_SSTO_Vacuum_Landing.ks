@@ -80,13 +80,16 @@ function pdi_run {
         for resource in part:resources { if resource:name = "LiquidFuel" { set contains_fuel to true. } }
         if contains_fuel { fuel_parts:add(part). }
     }
-    local gui_ is GUI(470,220).
-    pos_gui_window_style(gui_,470).
+    local gui_ is pos_gui_new(500,20).
+    pos_gui_title(gui_,"POSEIDON POWERED DESCENT").
     local display is gui_:addlabel("Preparing Poseidon PDI").
+    set display:style:wordwrap to true.
+    pos_gui_label_style(display,13).
     set PDI_PLANNING_DISPLAY to display.
     set PDI_PLANNING_STATUS_ACTIVE to true.
     set PDI_PLANNING_NEXT_CONSOLE_TIME to -1.
     local cancel is gui_:addbutton("Abort PDI / release controls").
+    set cancel:style:margin:top to 6.
     local data is lex().
     for field in POS_LOG_PDI_FIELDS { data:add(field,0). }
     local mission is lex("config",pdi_config,"site",site,"altitude",terrain_altitude,"heading",target_landing_heading,"target_mode",landing_target_mode,

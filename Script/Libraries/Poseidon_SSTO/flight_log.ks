@@ -46,7 +46,19 @@ global POS_LOG_EVENT_FILE is "".
 // Version 38 records runway-relative flare reference, arrest margin and pitch trim.
 // Return GUI observations use events only; flight CSV schema/cadence stays unchanged.
 // Version 40 adds smoothed baseline and protection handback command samples.
-global POS_LOG_SCHEMA_VERSION is 40.
+// Aerobrake data is passive live-flight evidence. It is called only from the
+// assistant loop, never from an aero predictor. Medium samples at 1 Hz and
+// high once per control tick, matching the established logger cost model.
+global POS_LOG_AEROBRAKE is lex(
+    "active",false,"entry_ut",-1,"entry_ap",0,"entry_target_pe",-1,
+    "entry_actual_pe",0,"entry_predicted_ap",-1,"min_altitude",0,"max_q",0,"max_heat_proxy",0,
+    "last_predicted_ap",0,"last_predicted_pe",0,"next_sample_ut",-1
+).
+// Version 41 adds the captured-final glideslope terrain watch, the go-around
+// count and the powered-circuit climb command and ceiling. Version 42 appends
+// the TEAM glide energy columns (airbrake fraction and deploy angle, glide
+// ranges, loss scale, S-turn, route candidate) at the end of the row.
+global POS_LOG_SCHEMA_VERSION is 42.
 global POS_LOG_RETURN_KEY is "".
 global POS_LOG_RETURN_NEXT_SAMPLE is -1.
 global POS_LOG_FLARE_CORRIDOR_ACTIVE is false.
@@ -66,10 +78,13 @@ global POS_LOG_ENTRY_TARGET_RECORDED is false.
 global POS_LOG_LAST_ENVELOPE_STATE is "".
 global POS_LOG_LAST_GPWS_STATE is "".
 global POS_LOG_LAST_GPWS_REASON is "".
+global POS_LOG_LAST_GPWS_GLIDESLOPE is "".
 global POS_LOG_LAST_LANDING_SPEED_ASSIST is false.
 global POS_LOG_LANDING_CONTACT is lex("status","","confirmed",false,"rebound_seen",false,
     "previous_vs",0,"previous_ut",-1).
 global POS_LOG_LAST_TERRAIN_CHOICE is "".
+global POS_LOG_TERRAIN_IDLE is false.
+global POS_LOG_LAST_FUEL_DUMP is "".
 global POS_LOG_LAST_PDI_STATE is "".
 global POS_LOG_LAST_PDI_SATURATED is "".
 global POS_LOG_LAST_PDI_FLIP_READY is "".
@@ -169,7 +184,8 @@ function flight_log_terminal_energy_header {
         "terminal_preflare_commit_margin,terminal_landing_preflare_active,"+
         "terminal_landing_pullup_active,terminal_landing_pullup_margin,terminal_landing_pullup_response_delay,"+
         "steering_manager_enabled,steering_manager_target_pitch,steering_manager_pitch_error,"+
-        "terminal_liquid_fuel,terminal_oxidizer,terminal_abort_ox_reserve".
+        "terminal_liquid_fuel,terminal_oxidizer,terminal_abort_ox_reserve,"+
+        "terminal_go_around_count,terminal_circuit_climb_vs,terminal_circuit_throttle_scale,terminal_circuit_ceiling".
 }
 
 // Read the target actually consumed by cooked steering, not just the DAP
@@ -178,7 +194,7 @@ function flight_log_landing_steering_columns {
     if not(defined steeringmanager) { return ",False,0,0". }
     if not steeringmanager:hassuffix("ENABLED") or not steeringmanager:hassuffix("TARGET") or
        not steeringmanager:hassuffix("PITCHERROR") { return ",False,0,0". }
-    return ","+steeringmanager:enabled+","+pitch_for(ship,steeringmanager:target)+","+steeringmanager:pitcherror.
+    return ","+steeringmanager:enabled+","+(90-vang(ship:up:vector,steeringmanager:target:forevector))+","+steeringmanager:pitcherror.
 }
 
 function flight_log_terminal_energy_columns {
@@ -188,7 +204,7 @@ function flight_log_terminal_energy_columns {
     }
     if not(defined terminal_route_debug) {
         return ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,idle,0,0,0,0,0,0,0,-1,0,0,0,none,False,0,False,False,0,0"+
-            flight_log_landing_steering_columns()+","+ship:liquidfuel+","+ship:oxidizer+","+abort_ox_reserve.
+            flight_log_landing_steering_columns()+","+ship:liquidfuel+","+ship:oxidizer+","+abort_ox_reserve+",0,0,1,0".
     }
     local turn_pitch_active is 0.
     if terminal_route_debug["turn_pitch_limit_active"] { set turn_pitch_active to 1. }
@@ -245,7 +261,9 @@ function flight_log_terminal_energy_columns {
         terminal_route_debug["preflare_commit_margin"]+","+terminal_route_debug["landing_preflare_active"]+","+
         terminal_route_debug["landing_pullup_active"]+","+terminal_route_debug["landing_pullup_margin"]+","+
         terminal_route_debug["landing_pullup_response_delay"]+flight_log_landing_steering_columns()+","+
-        ship:liquidfuel+","+ship:oxidizer+","+abort_ox_reserve.
+        ship:liquidfuel+","+ship:oxidizer+","+abort_ox_reserve+","+
+        terminal_route_debug["go_around_count"]+","+terminal_route_debug["circuit_climb_vs"]+","+
+        terminal_route_debug["circuit_throttle_scale"]+","+terminal_route_debug["circuit_ceiling"].
 }
 
 function flight_log_entry_predictive_header {
@@ -355,7 +373,7 @@ function flight_log_vacuum_ascent_header {
 
 function flight_log_write_headers {
     if POS_LOG_HEADERS_WRITTEN { return. }
-    log "schema,session,ut,mission_time,sample,program,body,step,substep,dap_mode,steering_mode,vessel_status,rapier_mode,rapiers_active,nervs_active,wheel_brakes,rcs_actual,sas_actual,latitude,longitude,altitude,radar_altitude,airspeed,surface_speed,vertical_speed,surface_velocity_x,surface_velocity_y,surface_velocity_z,acceleration_x,acceleration_y,acceleration_z,pitch,heading,roll,facing_x,facing_y,facing_z,mass,thrust,dynamic_pressure,mach,throttle_command,throttle_actual,aoa_actual,aoa_target,bank_target,smooth_aoa,smooth_bank,base_pitch,aerostr_target_pitch,aerostr_target_roll,aerostr_turn_pitch,aerostr_turn_heading,envelope_state,envelope_regime,envelope_max_aoa,envelope_max_bank,envelope_min_throttle,envelope_rcs_assist,gpws_state,gpws_worst_clearance,gpws_required_clearance,gpws_clearance_margin,gpws_clear_timer,gpws_next_scan_ut,gpws_pullup_active,terminal_phase,terminal_profile_region,terminal_profile_altitude,terminal_profile_gradient,terminal_profile_error,terminal_profile_feedforward_vs,terminal_side,terminal_hold_laps,terminal_target_distance,terminal_remaining_distance,terminal_target_altitude,terminal_along_track,terminal_cross_track,terminal_energy_margin,terminal_target_energy,terminal_runway_heading_error,terminal_target_vs,landing_target_vs,landing_flare_fraction,terminal_pitch_bias,terminal_target_aoa,terminal_throttle,terminal_airbrake,terminal_gear,terminal_landing_stable,terminal_go_around_reason,terminal_pid_output,target_latitude,target_longitude,target_altitude,entry_reference_latitude,entry_reference_longitude,entry_reference_altitude,entry_reference_speed,entry_energy_reference,entry_energy_actual,entry_energy_error,entry_heading_error,entry_bank_command,entry_time_to_interface,entry_turn_side,entry_lift_to_drag,entry_segment_start_time,entry_segment_end_time,entry_segment_fraction,entry_segment_cross_track,runway_start_latitude,runway_start_longitude,runway_end_latitude,runway_end_longitude,runway_heading,runway_altitude,dap_dt,aerostr_target_direction,aerostr_turn_roll,aerostr_distance_pitch,aerostr_pitch,aerostr_roll,aerostr_heading,aoa_pitch_command,aoa_yaw_command,aoa_roll_command,css_pitch_output,css_yaw_output,css_roll_output,css_last_roll,css_last_aoa,envelope_last_aoa,envelope_last_speed,envelope_last_pitch_error,envelope_pitchdown_timer,envelope_authority_timer,envelope_upset_timer,envelope_stable_timer,envelope_restore_steering,vacuum_phase,vacuum_target_latitude,vacuum_target_longitude,vacuum_target_altitude,vacuum_target_distance,vacuum_surface_clearance,vacuum_surface_speed,vacuum_target_vertical_speed,vacuum_throttle,vacuum_stopping_distance,vacuum_available_acceleration,vacuum_tail_contact,vacuum_gear_pitch_target" + flight_log_vacuum_ascent_header() + flight_log_pdi_header() + flight_log_rendezvous_header() + flight_log_entry_predictive_header() + flight_log_terminal_energy_header() + flight_log_flare_header() + flight_log_entry_recovery_header() + flight_log_terrain_header() + flight_log_dap_smoothing_header() to POS_LOG_FLIGHT_FILE.
+    log "schema,session,ut,mission_time,sample,program,body,step,substep,dap_mode,steering_mode,vessel_status,rapier_mode,rapiers_active,nervs_active,wheel_brakes,rcs_actual,sas_actual,latitude,longitude,altitude,radar_altitude,airspeed,surface_speed,vertical_speed,surface_velocity_x,surface_velocity_y,surface_velocity_z,acceleration_x,acceleration_y,acceleration_z,pitch,heading,roll,facing_x,facing_y,facing_z,mass,thrust,dynamic_pressure,mach,throttle_command,throttle_actual,aoa_actual,aoa_target,bank_target,smooth_aoa,smooth_bank,base_pitch,aerostr_target_pitch,aerostr_target_roll,aerostr_turn_pitch,aerostr_turn_heading,envelope_state,envelope_regime,envelope_max_aoa,envelope_max_bank,envelope_min_throttle,envelope_rcs_assist,gpws_state,gpws_worst_clearance,gpws_required_clearance,gpws_clearance_margin,gpws_clear_timer,gpws_next_scan_ut,gpws_pullup_active,terminal_phase,terminal_profile_region,terminal_profile_altitude,terminal_profile_gradient,terminal_profile_error,terminal_profile_feedforward_vs,terminal_side,terminal_hold_laps,terminal_target_distance,terminal_remaining_distance,terminal_target_altitude,terminal_along_track,terminal_cross_track,terminal_energy_margin,terminal_target_energy,terminal_runway_heading_error,terminal_target_vs,landing_target_vs,landing_flare_fraction,terminal_pitch_bias,terminal_target_aoa,terminal_throttle,terminal_airbrake,terminal_gear,terminal_landing_stable,terminal_go_around_reason,terminal_pid_output,target_latitude,target_longitude,target_altitude,entry_reference_latitude,entry_reference_longitude,entry_reference_altitude,entry_reference_speed,entry_energy_reference,entry_energy_actual,entry_energy_error,entry_heading_error,entry_bank_command,entry_time_to_interface,entry_turn_side,entry_lift_to_drag,entry_segment_start_time,entry_segment_end_time,entry_segment_fraction,entry_segment_cross_track,runway_start_latitude,runway_start_longitude,runway_end_latitude,runway_end_longitude,runway_heading,runway_altitude,dap_dt,aerostr_target_direction,aerostr_turn_roll,aerostr_distance_pitch,aerostr_pitch,aerostr_roll,aerostr_heading,aoa_pitch_command,aoa_yaw_command,aoa_roll_command,css_pitch_output,css_yaw_output,css_roll_output,css_last_roll,css_last_aoa,envelope_last_aoa,envelope_last_speed,envelope_last_pitch_error,envelope_pitchdown_timer,envelope_authority_timer,envelope_upset_timer,envelope_stable_timer,envelope_restore_steering,vacuum_phase,vacuum_target_latitude,vacuum_target_longitude,vacuum_target_altitude,vacuum_target_distance,vacuum_surface_clearance,vacuum_surface_speed,vacuum_target_vertical_speed,vacuum_throttle,vacuum_stopping_distance,vacuum_available_acceleration,vacuum_tail_contact,vacuum_gear_pitch_target" + flight_log_vacuum_ascent_header() + flight_log_pdi_header() + flight_log_rendezvous_header() + flight_log_entry_predictive_header() + flight_log_terminal_energy_header() + flight_log_flare_header() + flight_log_entry_recovery_header() + flight_log_terrain_header() + flight_log_dap_smoothing_header() + flight_log_glide_energy_header() to POS_LOG_FLIGHT_FILE.
     log "schema,session,ut,mission_time,program,event,detail" to POS_LOG_EVENT_FILE.
     set POS_LOG_HEADERS_WRITTEN to true.
 }
@@ -496,6 +514,23 @@ function flight_log_event {
     log POS_LOG_SCHEMA_VERSION + "," + POS_LOG_SESSION + "," + time:seconds + "," + missiontime + "," + POS_LOG_PROGRAM + "," + event_name + "," + csv_detail to POS_LOG_EVENT_FILE.
 }
 
+// What the FTE-1 valves did with a dump command, as opposed to the guidance
+// decision in terminal_fuel_dump and contingency_fuel_dump. The command repeats
+// every control tick, so log only a changed command, valve count or failure.
+// Events only, at every level above none; the flight CSV schema is unchanged.
+function flight_log_fuel_dump {
+    parameter enabled, applied_count, valve_count, dump_failure.
+    if POS_LOG_LEVEL < 1 { return. }
+    local dump_state is "enabled="+enabled+"|applied="+applied_count+"|valves="+valve_count.
+    if dump_failure <> "" { set dump_state to "reason="+dump_failure+"|"+dump_state. }
+    if dump_state = POS_LOG_LAST_FUEL_DUMP { return. }
+    set POS_LOG_LAST_FUEL_DUMP to dump_state.
+    local event_name is "fuel_dump_set".
+    if dump_failure <> "" { set event_name to "fuel_dump_unavailable". }
+    flight_log_event(event_name,dump_state+"|lf="+round(ship:liquidfuel,1)+
+        "|ox="+round(ship:oxidizer,1)+"|mass="+round(ship:mass,2)).
+}
+
 // Once per selected entry/target, never in a predictor or GUI refresh loop.
 function flight_log_entry_charts {
     parameter pages.
@@ -506,6 +541,36 @@ function flight_log_entry_charts {
             "|energy_max="+page["energy_max"]+"|range_min="+page["range_min"]+
             "|range_max="+page["range_max"]+"|fits="+page["fits"]).
     }
+}
+
+// TEAM glide energy management. Passive: read from terminal_route_debug at
+// the existing sample cadence; the planner never reads the logger.
+function flight_log_glide_energy_header {
+    return ",terminal_glide_active,terminal_glide_class,terminal_brake_fraction,terminal_brake_request,"+
+        "terminal_brake_angle,terminal_brake_angle_applied,terminal_brake_variable,terminal_brake_authority,"+
+        "terminal_glide_loss_scale,terminal_glide_range_clean,terminal_glide_range_nominal,terminal_glide_range_full,"+
+        "terminal_glide_route_distance,terminal_glide_target_energy,terminal_glide_nominal_error,"+
+        "terminal_glide_excess_energy,terminal_glide_natural_altitude,terminal_glide_vs_command,"+
+        "terminal_glide_vertical_reference,terminal_glide_measured_loss,terminal_glide_predicted_loss,"+
+        "terminal_s_turn_active,terminal_s_turn_offset,terminal_route_extension,terminal_route_candidate,"+
+        "terminal_shortest_glide_margin".
+}
+
+function flight_log_glide_energy_columns {
+    if not(defined terminal_route_debug) or not terminal_route_debug:haskey("glide_active") {
+        return ",False,inactive,0,0,0,-1,False,0,1,0,0,0,0,0,0,0,0,0,none,0,0,False,0,0,none,0".
+    }
+    local applied_angle is -1.
+    if defined terminal_airbrake_actuator { set applied_angle to terminal_airbrake_actuator["angle"]. }
+    local d is terminal_route_debug.
+    return ","+d["glide_active"]+","+d["glide_class"]+","+d["brake_fraction"]+","+d["brake_request"]+","+
+        d["brake_angle"]+","+applied_angle+","+d["brake_variable"]+","+d["brake_authority"]+","+
+        d["glide_loss_scale"]+","+d["glide_range_clean"]+","+d["glide_range_nominal"]+","+d["glide_range_full"]+","+
+        d["glide_route_distance"]+","+d["glide_target_energy"]+","+d["glide_nominal_error"]+","+
+        d["glide_excess_energy"]+","+d["glide_natural_altitude"]+","+d["glide_vs_command"]+","+
+        d["glide_vertical_reference"]+","+d["glide_measured_loss"]+","+d["glide_predicted_loss"]+","+
+        d["s_turn_active"]+","+d["s_turn_offset"]+","+d["route_extension"]+","+d["route_candidate"]+","+
+        d["shortest_glide_margin"].
 }
 
 function flight_log_dap_smoothing_header {
@@ -572,10 +637,13 @@ function flight_log_begin {
     set POS_LOG_LAST_ENVELOPE_STATE to "".
     set POS_LOG_LAST_GPWS_STATE to "".
     set POS_LOG_LAST_GPWS_REASON to "".
+    set POS_LOG_LAST_GPWS_GLIDESLOPE to "".
     set POS_LOG_LAST_LANDING_SPEED_ASSIST to false.
     set POS_LOG_LANDING_CONTACT to lex("status","","confirmed",false,"rebound_seen",false,
         "previous_vs",0,"previous_ut",-1).
     set POS_LOG_LAST_TERRAIN_CHOICE to "".
+    set POS_LOG_TERRAIN_IDLE to false.
+    set POS_LOG_LAST_FUEL_DUMP to "".
     set POS_LOG_LAST_PDI_STATE to "".
     set POS_LOG_LAST_PDI_SATURATED to "".
     set POS_LOG_LAST_PDI_FLIP_READY to "".
@@ -781,6 +849,12 @@ function flight_log_entry_display_path {
 // Capture values produced by the live entry controller.  For medium this runs
 // only on the tick that will write the next one-second sample; high captures
 // each real control tick.  It is never called by the entry trajectory solver.
+// Whether the next flight_log_tick writes a flight sample. Callers use it to
+// skip work that only a sample reads.
+function flight_log_sample_due {
+    return POS_LOG_LEVEL > 2 or (POS_LOG_LEVEL = 2 and time:seconds >= POS_LOG_NEXT_SAMPLE_TIME).
+}
+
 function flight_log_capture_entry_guidance {
     parameter reference_state, energy_reference, energy_actual, energy_error, heading_error, bank_command, time_to_interface, turn_side, lift_to_drag, segment_start_time, segment_end_time, segment_fraction, segment_cross_track.
     if POS_LOG_LEVEL < 2 { return. }
@@ -844,6 +918,64 @@ function flight_log_capture_vacuum_ascent {
     set POS_LOG_VACUUM_ASCENT["predicted_periapsis"] to predicted_periapsis.
     set POS_LOG_VACUUM_ASCENT["node_dv"] to node_dv.
     set POS_LOG_VACUUM_ASCENT["node_eta"] to node_eta.
+}
+
+// Thin-atmosphere (Duna) ascent engine-out evidence. Called only from the
+// live ascent loop, never from the reach predictor. Detection, decisions,
+// insertion coast/burn switches, throttle cuts and guard trips are state
+// transitions and log at low and above. Each reach check is a sample: medium
+// and high log every check (one per reach_check_interval), low does not.
+// The attitude-throttle sample is 1 Hz at high only.
+function flight_log_vacuum_ascent_engine_out {
+    parameter event_name, detail.
+    if POS_LOG_LEVEL < 1 { return. }
+    flight_log_event(event_name,detail).
+}
+
+function flight_log_vacuum_ascent_reach_detail {
+    parameter mission, evaluation.
+    local target_check is evaluation["target"].
+    local lower_check is evaluation["lower"].
+    local engines is evaluation["engines"].
+    local segment_text is "".
+    for burn_segment in evaluation["segments"] {
+        set segment_text to segment_text+round(burn_segment["thrust"],1)+"kN/"+round(burn_segment["duration"],0)+"s ".
+    }
+    return "decision="+evaluation["decision"]+"|target_altitude="+round(mission["target_altitude"],0)+
+        "|target_reachable="+target_check["reachable"]+"|target_reason="+target_check["reason"]+
+        "|target_time="+round(target_check["time"],0)+"|target_periapsis="+round(target_check["periapsis"],0)+
+        "|target_apoapsis="+round(target_check["apoapsis"],0)+"|target_dv_left="+round(target_check["dv_left"],1)+
+        "|lower_altitude="+round(evaluation["lower_target"],0)+"|lower_reachable="+lower_check["reachable"]+
+        "|lower_reason="+lower_check["reason"]+"|lower_periapsis="+round(lower_check["periapsis"],0)+
+        "|lower_dv_left="+round(lower_check["dv_left"],1)+"|segments="+segment_text:trim+
+        "|nerv_thrust="+round(engines["nerv_thrust"],1)+"|rapier_thrust="+round(engines["rapier_thrust"],1)+
+        "|throttle_cap="+round(mission["throttle_cap"],3)+"|reach_throttle="+round(mission["reach_throttle"],3)+
+        "|altitude="+round(ship:altitude,1)+
+        "|vertical_speed="+round(ship:verticalspeed,2)+"|apoapsis="+round(ship:apoapsis,1)+
+        "|periapsis="+round(ship:periapsis,1)+"|mass="+round(ship:mass,3)+"|compute_s="+round(evaluation["compute_s"],2).
+}
+
+function flight_log_vacuum_ascent_reach_check {
+    parameter mission, evaluation.
+    if POS_LOG_LEVEL < 2 { return. }
+    flight_log_event("vacuum_ascent_reach_check",flight_log_vacuum_ascent_reach_detail(mission,evaluation)).
+}
+
+function flight_log_vacuum_ascent_reach_decision {
+    parameter mission, evaluation, decision, action.
+    if POS_LOG_LEVEL < 1 { return. }
+    flight_log_event("vacuum_ascent_reach_decision","action="+action+"|previous="+mission["reach_decision"]+"|"+
+        flight_log_vacuum_ascent_reach_detail(mission,evaluation)).
+}
+
+function flight_log_vacuum_ascent_attitude_throttle {
+    parameter mission, attitude_error, throttle_command.
+    if POS_LOG_LEVEL < 3 or time:seconds < mission["next_throttle_sample"] { return. }
+    set mission["next_throttle_sample"] to time:seconds+1.
+    flight_log_event("vacuum_ascent_attitude_throttle_sample","attitude_error="+round(attitude_error,2)+
+        "|throttle_cap="+round(mission["throttle_cap"],3)+"|throttle_ceiling="+round(mission["throttle_ceiling"],3)+
+        "|throttle="+round(throttle_command,3)+
+        "|burning="+mission["insertion_burning"]+"|thrust="+round(ship:thrust,1)+"|heading_command="+round(mission["launch_heading"],2)).
 }
 
 function flight_log_write_sample {
@@ -1009,7 +1141,7 @@ function flight_log_write_sample {
     set POS_LOG_TERMINAL_HIGH_ENERGY_PITCH_COMMAND to terminal_high_energy_pitch_command.
     set POS_LOG_TERMINAL_HIGH_ENERGY_PID_OUTPUT to terminal_high_energy_pid_output.
     set POS_LOG_TERMINAL_HIGH_ENERGY_TIME_TO_AIM to terminal_high_energy_time_to_aim.
-    log POS_LOG_SCHEMA_VERSION + "," + POS_LOG_SESSION + "," + time:seconds + "," + missiontime + "," + POS_LOG_SAMPLE_INDEX + "," + program_name + "," + ship:body:name + "," + current_step + "," + current_substep + "," + dap["dap_mode"] + "," + dap["str_mode"] + "," + ship:status + "," + rapier_mode + "," + rapiers + "," + nervs + "," + brakes + "," + RCS + "," + SAS + "," + ship:geoposition:lat + "," + ship:geoposition:lng + "," + ship:altitude + "," + alt:radar + "," + ship:airspeed + "," + surface_velocity:mag + "," + ship:verticalspeed + "," + surface_velocity:x + "," + surface_velocity:y + "," + surface_velocity:z + "," + acceleration:x + "," + acceleration:y + "," + acceleration:z + "," + pitch_for() + "," + compass_for() + "," + roll_for() + "," + facing_vec:x + "," + facing_vec:y + "," + facing_vec:z + "," + ship:mass + "," + ship:thrust + "," + ship:q + "," + ADDONS:FAR:mach + "," + dapthrottle + "," + throttle + "," + calc_aoa() + "," + dap["aoa"]["target_aoa"] + "," + dap["aoa"]["target_bank"] + "," + dap["aoa"]["smooth_target_aoa"] + "," + dap["aoa"]["smooth_target_bank"] + "," + dap["aoa"]["base_pitch"] + "," + dap["aerostr"]["targetPitch"] + "," + dap["aerostr"]["targetRoll"] + "," + dap["aerostr"]["turn_pitch"] + "," + dap["aerostr"]["turn_heading"] + "," + envelope["state"] + "," + envelope["regime"] + "," + envelope["max_aoa"] + "," + envelope["max_bank"] + "," + envelope["min_throttle"] + "," + envelope["rcs_assist"] + "," + envelope["terrain_state"] + "," + envelope["terrain_worst_clearance"] + "," + envelope["terrain_required_clearance"] + "," + gpws_clearance_margin + "," + envelope["terrain_clear_timer"] + "," + envelope["terrain_next_scan"] + "," + gpws_pullup_active + "," + terminal_phase + "," + terminal_profile_region + "," + terminal_profile_altitude + "," + terminal_profile_gradient + "," + terminal_profile_error + "," + terminal_profile_feedforward_vs + "," + terminal_side + "," + terminal_hold_laps + "," + terminal_target_distance + "," + terminal_remaining_distance + "," + terminal_target_altitude + "," + terminal_along_track + "," + terminal_cross_track + "," + terminal_energy_margin + "," + terminal_target_energy + "," + terminal_runway_heading_error + "," + terminal_target_vs + "," + landing_target_vs + "," + landing_flare_fraction + "," + terminal_pitch_bias + "," + terminal_target_aoa + "," + terminal_throttle + "," + terminal_airbrake + "," + terminal_gear + "," + terminal_landing_stable + "," + terminal_go_around_reason + "," + terminal_pid_output + "," + POS_LOG_TARGET["lat"] + "," + POS_LOG_TARGET["lng"] + "," + POS_LOG_TARGET["altitude"] + "," + POS_LOG_ENTRY["reference_lat"] + "," + POS_LOG_ENTRY["reference_lng"] + "," + POS_LOG_ENTRY["reference_altitude"] + "," + POS_LOG_ENTRY["reference_speed"] + "," + POS_LOG_ENTRY["energy_reference"] + "," + POS_LOG_ENTRY["energy_actual"] + "," + POS_LOG_ENTRY["energy_error"] + "," + POS_LOG_ENTRY["heading_error"] + "," + POS_LOG_ENTRY["bank_command"] + "," + POS_LOG_ENTRY["time_to_interface"] + "," + POS_LOG_ENTRY["turn_side"] + "," + POS_LOG_ENTRY["lift_to_drag"] + "," + POS_LOG_ENTRY["segment_start_time"] + "," + POS_LOG_ENTRY["segment_end_time"] + "," + POS_LOG_ENTRY["segment_fraction"] + "," + POS_LOG_ENTRY["segment_cross_track"] + "," + POS_LOG_RUNWAY["start_lat"] + "," + POS_LOG_RUNWAY["start_lng"] + "," + POS_LOG_RUNWAY["end_lat"] + "," + POS_LOG_RUNWAY["end_lng"] + "," + POS_LOG_RUNWAY["heading"] + "," + POS_LOG_RUNWAY["altitude"] + "," + dap["dt"] + "," + dap["aerostr"]["targetDirection"] + "," + dap["aerostr"]["turn_roll"] + "," + dap["aerostr"]["distance_pitch"] + "," + dap["aerostr"]["aerostr_pitch"] + "," + dap["aerostr"]["aerostr_roll"] + "," + dap["aerostr"]["aerostr_heading"] + "," + dap["aoa"]["aoa_pitch"] + "," + dap["aoa"]["aoa_yaw"] + "," + dap["aoa"]["aoa_roll"] + "," + dap["css"]["pitch_out"] + "," + dap["css"]["yaw_out"] + "," + dap["css"]["roll_out"] + "," + dap["css"]["last_roll"] + "," + dap["css"]["last_aoa"] + "," + envelope["last_aoa"] + "," + envelope["last_speed"] + "," + envelope["last_pitch_error"] + "," + envelope["pitchdown_timer"] + "," + envelope["authority_timer"] + "," + envelope["upset_timer"] + "," + envelope["stable_timer"] + "," + envelope["restore_steering"] + "," + vacuum_phase + "," + vacuum_target_latitude + "," + vacuum_target_longitude + "," + vacuum_target_altitude + "," + vacuum_target_distance + "," + vacuum_surface_clearance + "," + vacuum_surface_speed + "," + vacuum_target_vertical_speed + "," + vacuum_throttle + "," + vacuum_stopping_distance + "," + vacuum_available_acceleration + "," + vacuum_tail_contact + "," + vacuum_gear_pitch_target + "," + vacuum_ascent_phase + "," + vacuum_ascent_target_altitude + "," + vacuum_ascent_target_inclination + "," + vacuum_ascent_launch_heading + "," + vacuum_ascent_surface_clearance + "," + vacuum_ascent_vertical_speed + "," + vacuum_ascent_horizontal_speed + "," + vacuum_ascent_target_pitch + "," + vacuum_ascent_attitude_error + "," + vacuum_ascent_nerv_twr + "," + vacuum_ascent_rapier_kick_active + "," + vacuum_ascent_predicted_apoapsis + "," + vacuum_ascent_predicted_periapsis + "," + vacuum_ascent_node_dv + "," + vacuum_ascent_node_eta + flight_log_pdi_columns() + flight_log_rendezvous_columns() + flight_log_entry_predictive_columns() + flight_log_terminal_energy_columns() + flight_log_flare_columns() + flight_log_entry_recovery_columns() + flight_log_terrain_columns() + flight_log_dap_smoothing_columns() to POS_LOG_FLIGHT_FILE.
+    log POS_LOG_SCHEMA_VERSION + "," + POS_LOG_SESSION + "," + time:seconds + "," + missiontime + "," + POS_LOG_SAMPLE_INDEX + "," + program_name + "," + ship:body:name + "," + current_step + "," + current_substep + "," + dap["dap_mode"] + "," + dap["str_mode"] + "," + ship:status + "," + rapier_mode + "," + rapiers + "," + nervs + "," + brakes + "," + RCS + "," + SAS + "," + ship:geoposition:lat + "," + ship:geoposition:lng + "," + ship:altitude + "," + alt:radar + "," + ship:airspeed + "," + surface_velocity:mag + "," + ship:verticalspeed + "," + surface_velocity:x + "," + surface_velocity:y + "," + surface_velocity:z + "," + acceleration:x + "," + acceleration:y + "," + acceleration:z + "," + pitch_for() + "," + compass_for() + "," + roll_for() + "," + facing_vec:x + "," + facing_vec:y + "," + facing_vec:z + "," + ship:mass + "," + ship:thrust + "," + ship:q + "," + ADDONS:FAR:mach + "," + dapthrottle + "," + throttle + "," + calc_aoa() + "," + dap["aoa"]["target_aoa"] + "," + dap["aoa"]["target_bank"] + "," + dap["aoa"]["smooth_target_aoa"] + "," + dap["aoa"]["smooth_target_bank"] + "," + dap["aoa"]["base_pitch"] + "," + dap["aerostr"]["targetPitch"] + "," + dap["aerostr"]["targetRoll"] + "," + dap["aerostr"]["turn_pitch"] + "," + dap["aerostr"]["turn_heading"] + "," + envelope["state"] + "," + envelope["regime"] + "," + envelope["max_aoa"] + "," + envelope["max_bank"] + "," + envelope["min_throttle"] + "," + envelope["rcs_assist"] + "," + envelope["terrain_state"] + "," + envelope["terrain_worst_clearance"] + "," + envelope["terrain_required_clearance"] + "," + gpws_clearance_margin + "," + envelope["terrain_clear_timer"] + "," + envelope["terrain_next_scan"] + "," + gpws_pullup_active + "," + terminal_phase + "," + terminal_profile_region + "," + terminal_profile_altitude + "," + terminal_profile_gradient + "," + terminal_profile_error + "," + terminal_profile_feedforward_vs + "," + terminal_side + "," + terminal_hold_laps + "," + terminal_target_distance + "," + terminal_remaining_distance + "," + terminal_target_altitude + "," + terminal_along_track + "," + terminal_cross_track + "," + terminal_energy_margin + "," + terminal_target_energy + "," + terminal_runway_heading_error + "," + terminal_target_vs + "," + landing_target_vs + "," + landing_flare_fraction + "," + terminal_pitch_bias + "," + terminal_target_aoa + "," + terminal_throttle + "," + terminal_airbrake + "," + terminal_gear + "," + terminal_landing_stable + "," + terminal_go_around_reason + "," + terminal_pid_output + "," + POS_LOG_TARGET["lat"] + "," + POS_LOG_TARGET["lng"] + "," + POS_LOG_TARGET["altitude"] + "," + POS_LOG_ENTRY["reference_lat"] + "," + POS_LOG_ENTRY["reference_lng"] + "," + POS_LOG_ENTRY["reference_altitude"] + "," + POS_LOG_ENTRY["reference_speed"] + "," + POS_LOG_ENTRY["energy_reference"] + "," + POS_LOG_ENTRY["energy_actual"] + "," + POS_LOG_ENTRY["energy_error"] + "," + POS_LOG_ENTRY["heading_error"] + "," + POS_LOG_ENTRY["bank_command"] + "," + POS_LOG_ENTRY["time_to_interface"] + "," + POS_LOG_ENTRY["turn_side"] + "," + POS_LOG_ENTRY["lift_to_drag"] + "," + POS_LOG_ENTRY["segment_start_time"] + "," + POS_LOG_ENTRY["segment_end_time"] + "," + POS_LOG_ENTRY["segment_fraction"] + "," + POS_LOG_ENTRY["segment_cross_track"] + "," + POS_LOG_RUNWAY["start_lat"] + "," + POS_LOG_RUNWAY["start_lng"] + "," + POS_LOG_RUNWAY["end_lat"] + "," + POS_LOG_RUNWAY["end_lng"] + "," + POS_LOG_RUNWAY["heading"] + "," + POS_LOG_RUNWAY["altitude"] + "," + dap["dt"] + "," + dap["aerostr"]["targetDirection"] + "," + dap["aerostr"]["turn_roll"] + "," + dap["aerostr"]["distance_pitch"] + "," + dap["aerostr"]["aerostr_pitch"] + "," + dap["aerostr"]["aerostr_roll"] + "," + dap["aerostr"]["aerostr_heading"] + "," + dap["aoa"]["aoa_pitch"] + "," + dap["aoa"]["aoa_yaw"] + "," + dap["aoa"]["aoa_roll"] + "," + dap["css"]["pitch_out"] + "," + dap["css"]["yaw_out"] + "," + dap["css"]["roll_out"] + "," + dap["css"]["last_roll"] + "," + dap["css"]["last_aoa"] + "," + envelope["last_aoa"] + "," + envelope["last_speed"] + "," + envelope["last_pitch_error"] + "," + envelope["pitchdown_timer"] + "," + envelope["authority_timer"] + "," + envelope["upset_timer"] + "," + envelope["stable_timer"] + "," + envelope["restore_steering"] + "," + vacuum_phase + "," + vacuum_target_latitude + "," + vacuum_target_longitude + "," + vacuum_target_altitude + "," + vacuum_target_distance + "," + vacuum_surface_clearance + "," + vacuum_surface_speed + "," + vacuum_target_vertical_speed + "," + vacuum_throttle + "," + vacuum_stopping_distance + "," + vacuum_available_acceleration + "," + vacuum_tail_contact + "," + vacuum_gear_pitch_target + "," + vacuum_ascent_phase + "," + vacuum_ascent_target_altitude + "," + vacuum_ascent_target_inclination + "," + vacuum_ascent_launch_heading + "," + vacuum_ascent_surface_clearance + "," + vacuum_ascent_vertical_speed + "," + vacuum_ascent_horizontal_speed + "," + vacuum_ascent_target_pitch + "," + vacuum_ascent_attitude_error + "," + vacuum_ascent_nerv_twr + "," + vacuum_ascent_rapier_kick_active + "," + vacuum_ascent_predicted_apoapsis + "," + vacuum_ascent_predicted_periapsis + "," + vacuum_ascent_node_dv + "," + vacuum_ascent_node_eta + flight_log_pdi_columns() + flight_log_rendezvous_columns() + flight_log_entry_predictive_columns() + flight_log_terminal_energy_columns() + flight_log_flare_columns() + flight_log_entry_recovery_columns() + flight_log_terrain_columns() + flight_log_dap_smoothing_columns() + flight_log_glide_energy_columns() to POS_LOG_FLIGHT_FILE.
     set POS_LOG_SAMPLE_INDEX to POS_LOG_SAMPLE_INDEX + 1.
 }
 
@@ -1019,6 +1151,24 @@ function flight_log_write_sample {
 // flight_log_write_sample after a sample is actually due.
 // Only GPWS transitions on live final pay for fresh alignment diagnostics.
 // This observer never changes capture or recovery decisions.
+// Captured-final terrain watch: off (not captured), pending (no scan yet),
+// clear (protection stays off) or blocked (protection re-armed on final).
+function flight_log_gpws_glideslope_event {
+    local detail is "value="+dap["envelope"]["terrain_glideslope_state"]+
+        "|reason="+dap["envelope"]["terrain_inhibit_reason"]+
+        "|required="+AVES["Envelope"]["Terrain"]["final_captured_terrain_clearance"].
+    if dap["envelope"]:haskey("terrain_navigation") {
+        local scan is dap["envelope"]["terrain_navigation"].
+        set detail to detail+"|glideslope_clearance="+round(scan["glideslope_clearance"],1)+
+            "|threat_distance="+round(scan["glideslope_distance"],1)+
+            "|threat_lat="+scan["glideslope_threat_lat"]+"|threat_lng="+scan["glideslope_threat_lng"]+
+            "|threat_height="+round(scan["glideslope_threat_height"],1)+
+            "|scan_age="+round(time:seconds-scan["central_ut"],2).
+    }
+    flight_log_event("gpws_final_glideslope",detail+"|altitude="+round(ship:altitude,1)+
+        "|vertical_speed="+round(ship:verticalspeed,2)+flight_log_gpws_final_detail()).
+}
+
 function flight_log_gpws_final_detail {
     if not (defined terminal_route) { return "". }
     if terminal_route["phase"] <> "final" { return "". }
@@ -1027,7 +1177,8 @@ function flight_log_gpws_final_detail {
         "|cross_track="+round(final_geometry["cross_track"],1)+
         "|cross_track_limit="+round(envelope_terrain_final_cross_track_limit(final_geometry["distance"],
             AVES["Envelope"]["Terrain"],AVES["TerminalRoute"]),1)+
-        "|heading_error="+round(final_geometry["heading_error"],2).
+        "|heading_error="+round(final_geometry["heading_error"],2)+
+        "|speed_limit="+round(AVES["Envelope"]["Terrain"]["final_inhibit_max_speed"]*terminal_mass_speed_scale(ship:mass,AVES["TerminalRoute"]),1).
 }
 
 // The main CSV already records actual attitude, thrust, fuel and velocity.
@@ -1102,21 +1253,27 @@ function flight_log_tick {
         set POS_LOG_LAST_STEERING_MODE to dap["str_mode"].
         flight_log_event("steering_mode","value=" + dap["str_mode"]).
     }
-    if POS_LOG_LAST_ENVELOPE_STATE <> dap["envelope"]["state"] {
-        set POS_LOG_LAST_ENVELOPE_STATE to dap["envelope"]["state"].
+    local envelope is dap["envelope"].
+    if POS_LOG_LAST_ENVELOPE_STATE <> envelope["state"] {
+        set POS_LOG_LAST_ENVELOPE_STATE to envelope["state"].
         flight_log_event("envelope_state","value="+POS_LOG_LAST_ENVELOPE_STATE+
-            "|regime="+dap["envelope"]["regime"]+"|aoa="+round(calc_aoa(),2)+
+            "|regime="+envelope["regime"]+"|aoa="+round(calc_aoa(),2)+
             "|bank="+round(roll_for(),2)+"|pitch="+round(pitch_for(),2)+
             "|altitude="+round(ship:altitude,1)).
     }
-    if POS_LOG_LAST_GPWS_STATE <> dap["envelope"]["terrain_state"] or POS_LOG_LAST_GPWS_REASON <> dap["envelope"]["terrain_inhibit_reason"] {
-        set POS_LOG_LAST_GPWS_STATE to dap["envelope"]["terrain_state"].
-        set POS_LOG_LAST_GPWS_REASON to dap["envelope"]["terrain_inhibit_reason"].
-        flight_log_event("gpws_state","value=" + dap["envelope"]["terrain_state"] + "|reason=" + dap["envelope"]["terrain_inhibit_reason"] + "|clearance=" + round(dap["envelope"]["terrain_worst_clearance"],1) + "|required=" + round(dap["envelope"]["terrain_required_clearance"],1)+
+    if POS_LOG_LAST_GPWS_STATE <> envelope["terrain_state"] or POS_LOG_LAST_GPWS_REASON <> envelope["terrain_inhibit_reason"] {
+        set POS_LOG_LAST_GPWS_STATE to envelope["terrain_state"].
+        set POS_LOG_LAST_GPWS_REASON to envelope["terrain_inhibit_reason"].
+        flight_log_event("gpws_state","value=" + envelope["terrain_state"] + "|reason=" + envelope["terrain_inhibit_reason"] + "|clearance=" + round(envelope["terrain_worst_clearance"],1) + "|required=" + round(envelope["terrain_required_clearance"],1)+
             "|vertical_speed="+round(ship:verticalspeed,2)+"|airspeed="+round(ship:airspeed,2)+
             "|final_sink_limit="+envelope_terrain_final_sink_limit(AVES["Envelope"]["Terrain"],AVES["TerminalRoute"])+flight_log_gpws_final_detail()).
     }
-    if dap["envelope"]:haskey("terrain_navigation") { flight_log_terrain_observe(). }
+    if envelope:haskey("terrain_glideslope_state") and
+       POS_LOG_LAST_GPWS_GLIDESLOPE <> envelope["terrain_glideslope_state"] {
+        set POS_LOG_LAST_GPWS_GLIDESLOPE to envelope["terrain_glideslope_state"].
+        flight_log_gpws_glideslope_event().
+    }
+    if envelope:haskey("terrain_navigation") { flight_log_terrain_observe(). }
     if POS_LOG_LEVEL < 2 { return. }
     if POS_LOG_LEVEL = 2 and time:seconds < POS_LOG_NEXT_SAMPLE_TIME { return. }
     if POS_LOG_LEVEL = 2 { set POS_LOG_NEXT_SAMPLE_TIME to time:seconds + 1. }
@@ -1686,7 +1843,7 @@ function flight_log_recovery_sample {
 
 
 function flight_log_terrain_header {
-    return ",gpws_escape_mode,gpws_long_margin,gpws_time_to_conflict,gpws_long_range,gpws_scan_age,gpws_escape_heading,gpws_escape_offset,gpws_escape_margin,gpws_escape_valid,gpws_threat_latitude,gpws_threat_longitude,gpws_threat_height,departure_route_valid,departure_route_index,departure_route_count,departure_route_margin,alignment_pitch_floor,alignment_bank,alignment_aoa,alignment_pitch_limit,gpws_trigger_reason,gpws_recovery_reason,gpws_recovery_margin,gpws_safe_delay,gpws_recovery_acceleration,gpws_recovery_threat_latitude,gpws_recovery_threat_longitude,gpws_recovery_threat_height".
+    return ",gpws_escape_mode,gpws_long_margin,gpws_time_to_conflict,gpws_long_range,gpws_scan_age,gpws_escape_heading,gpws_escape_offset,gpws_escape_margin,gpws_escape_valid,gpws_threat_latitude,gpws_threat_longitude,gpws_threat_height,departure_route_valid,departure_route_index,departure_route_count,departure_route_margin,alignment_pitch_floor,alignment_bank,alignment_aoa,alignment_pitch_limit,gpws_trigger_reason,gpws_recovery_reason,gpws_recovery_margin,gpws_safe_delay,gpws_recovery_acceleration,gpws_recovery_threat_latitude,gpws_recovery_threat_longitude,gpws_recovery_threat_height,gpws_glideslope_state,gpws_glideslope_clearance,gpws_glideslope_distance".
 }
 
 function flight_log_terrain_columns {
@@ -1717,12 +1874,21 @@ function flight_log_terrain_columns {
             scan["recovery_acceleration"]+","+scan["recovery_threat_lat"]+","+
             scan["recovery_threat_lng"]+","+scan["recovery_threat_height"].
     } else { set columns to columns+",not_scanned,unavailable,-999999,-1,0,0,0,0". }
+    if dap["envelope"]:haskey("terrain_glideslope_state") and dap["envelope"]:haskey("terrain_navigation") {
+        local scan is dap["envelope"]["terrain_navigation"].
+        set columns to columns+","+dap["envelope"]["terrain_glideslope_state"]+","+
+            scan["glideslope_clearance"]+","+scan["glideslope_distance"].
+    } else { set columns to columns+",off,999999,0". }
     return columns.
 }
 
 function flight_log_terrain_observe {
     if POS_LOG_LEVEL < 1 { return. }
     local scan is dap["envelope"]["terrain_navigation"].
+    // A scan that never ran keeps its initial choice.
+    local never_started is scan["started_ut"] = -999999 and scan["mode"] = "idle".
+    if never_started and POS_LOG_TERRAIN_IDLE { return. }
+    set POS_LOG_TERRAIN_IDLE to never_started.
     local choice_key is scan["mode"]+"|"+scan["escape_offset"]+"|"+scan["escape_valid"]+
         "|"+scan["trigger_reason"]+"|"+scan["recovery_reason"].
     if choice_key = POS_LOG_LAST_TERRAIN_CHOICE { return. }
@@ -1809,7 +1975,9 @@ function flight_log_return_display {
     local state_key is display_mode+"|"+snapshot["guidance_state"].
     if display_mode = "ROLLOUT" {
         set state_key to state_key+"|"+snapshot["stop_valid"]+"|"+snapshot["stop_reason"]+
-            "|overrun="+(snapshot["stop_valid"] and snapshot["stop_margin"] < 0).
+            "|overrun="+(snapshot["stop_valid"] and snapshot["stop_margin"] < 0)+
+            "|shown="+snapshot["stop_shown_source"]+
+            "|shown_overrun="+(snapshot["stop_shown_source"] <> "none" and snapshot["stop_shown_margin"] < 0).
     }
     if display_mode = "FINAL" and snapshot:haskey("angular_valid") {
         set state_key to state_key+"|angular_valid="+snapshot["angular_valid"].
@@ -1823,7 +1991,8 @@ function flight_log_return_display {
         flight_log_event("return_display_state","mode="+display_mode+
             "|state="+snapshot["guidance_state"]+"|stop_valid="+snapshot["stop_valid"]+
             "|stop_reason="+snapshot["stop_reason"]+"|cross_track="+snapshot["cross_track"]+
-            "|glideslope_error="+snapshot["glideslope_error"]+"|stop_margin="+snapshot["stop_margin"]+angular_detail).
+            "|glideslope_error="+snapshot["glideslope_error"]+"|stop_margin="+snapshot["stop_margin"]+
+            "|shown_source="+snapshot["stop_shown_source"]+"|shown_margin="+snapshot["stop_shown_margin"]+angular_detail).
         set POS_LOG_RETURN_KEY to state_key.
     }
     if POS_LOG_LEVEL < 2 or display_mode <> "ROLLOUT" or time:seconds < POS_LOG_RETURN_NEXT_SAMPLE { return. }
@@ -1835,5 +2004,133 @@ function flight_log_return_display {
         "|wheel_brakes="+brakes+"|vessel_status="+ship:status+
         "|deceleration="+snapshot["stop_deceleration"]+
         "|distance="+snapshot["stop_distance"]+"|margin="+snapshot["stop_margin"]+
-        "|runway_remaining="+snapshot["runway_remaining"]+"|cross_track="+snapshot["cross_track"]).
+        "|runway_remaining="+snapshot["runway_remaining"]+"|cross_track="+snapshot["cross_track"]+
+        "|model_valid="+snapshot["stop_model_valid"]+"|model_distance="+snapshot["stop_model_distance"]+
+        "|shown_source="+snapshot["stop_shown_source"]+"|shown_distance="+snapshot["stop_shown_distance"]+
+        "|shown_margin="+snapshot["stop_shown_margin"]+"|mass="+ship:mass).
+}
+
+// A prediction job lexicon holds apoapsis/periapsis only once it has been
+// started; a "waiting" placeholder has only a status. kOS stops the script on
+// a missing key, so the observer reads through this.
+function flight_log_lex_number {
+    parameter source, key_name, fallback.
+    if source:istype("Lexicon") and source:haskey(key_name) { return source[key_name]. }
+    return fallback.
+}
+
+// Auto guidance keeps its own predicted apoapsis; a manual pass has only the
+// preview job. A running job holds apoapsis 0, which reads as unavailable.
+function flight_log_aerobrake_predicted_ap {
+    parameter guidance_state, prediction_job.
+    local guided_ap is flight_log_lex_number(guidance_state,"predicted_ap",-1).
+    if guided_ap > 0 { return guided_ap. }
+    if flight_log_lex_number(prediction_job,"status","") = "complete" {
+        return flight_log_lex_number(prediction_job,"apoapsis",-1).
+    }
+    return -1.
+}
+
+function flight_log_aerobrake_begin {
+    parameter mode, pass_number, target_pe, target_ap, pass_target_ap,
+        predicted_ap, predicted_pe, commanded_bank, commanded_aoa.
+    if POS_LOG_LEVEL = 0 { return. }
+    if predicted_ap <= 0 { set predicted_ap to -1. }
+    if predicted_pe <= 0 { set predicted_pe to -1. }
+    local current_ap is ship:apoapsis.
+    if ship:orbit:eccentricity >= 1 { set current_ap to -1. }
+    set POS_LOG_AEROBRAKE["active"] to true.
+    set POS_LOG_AEROBRAKE["entry_ut"] to time:seconds.
+    set POS_LOG_AEROBRAKE["entry_ap"] to current_ap.
+    set POS_LOG_AEROBRAKE["entry_target_pe"] to target_pe.
+    set POS_LOG_AEROBRAKE["entry_actual_pe"] to ship:periapsis.
+    set POS_LOG_AEROBRAKE["min_altitude"] to ship:altitude.
+    set POS_LOG_AEROBRAKE["max_q"] to flight_log_aerobrake_q_kpa().
+    set POS_LOG_AEROBRAKE["max_heat_proxy"] to flight_log_aerobrake_heat_flux().
+    set POS_LOG_AEROBRAKE["entry_predicted_ap"] to predicted_ap.
+    set POS_LOG_AEROBRAKE["last_predicted_ap"] to predicted_ap.
+    set POS_LOG_AEROBRAKE["last_predicted_pe"] to predicted_pe.
+    set POS_LOG_AEROBRAKE["next_sample_ut"] to -1.
+    flight_log_event("aerobrake_pass_entry","mode="+mode+"|pass="+pass_number+
+        "|ut="+round(time:seconds,2)+"|ap_before="+round(current_ap,1)+
+        "|entry_pe_target="+round(target_pe,1)+"|entry_pe_actual="+round(ship:periapsis,1)+
+        "|target_ap="+round(target_ap,1)+"|pass_target_ap="+round(pass_target_ap,1)+
+        "|predicted_exit_ap="+round(predicted_ap,1)+"|predicted_exit_pe="+round(predicted_pe,1)+
+        "|bank_command="+round(commanded_bank,1)+"|aoa_command="+round(commanded_aoa,1)).
+}
+
+// kOS SHIP:Q and SHIP:DYNAMICPRESSURE are both in atmospheres (flight 658:
+// 0.00293 at 54.6 km and 2,396 m/s, i.e. 0.297 kPa). Log kPa from SHIP:Q.
+function flight_log_aerobrake_q_kpa {
+    return ship:q*101.325.
+}
+
+// Convective heating scales with rho*v^3; 0.5*rho*v^3 = q*v in W/m^2.
+function flight_log_aerobrake_heat_flux {
+    return flight_log_aerobrake_q_kpa()*1000*ship:airspeed.
+}
+
+function flight_log_aerobrake_sample {
+    parameter mode, phase, pass_number, pass_target_ap, predicted_ap, predicted_pe,
+        prediction_status, commanded_bank, commanded_aoa.
+    if POS_LOG_LEVEL = 0 or not POS_LOG_AEROBRAKE["active"] { return. }
+    // Extremes and the latest finished prediction are tracked every tick, so
+    // the pass summary is exact at low and medium too; only output is paced.
+    local q_kpa is flight_log_aerobrake_q_kpa().
+    local heat_flux is q_kpa*1000*ship:airspeed.
+    set POS_LOG_AEROBRAKE["min_altitude"] to min(POS_LOG_AEROBRAKE["min_altitude"],ship:altitude).
+    set POS_LOG_AEROBRAKE["max_q"] to max(POS_LOG_AEROBRAKE["max_q"],q_kpa).
+    set POS_LOG_AEROBRAKE["max_heat_proxy"] to max(POS_LOG_AEROBRAKE["max_heat_proxy"],heat_flux).
+    if prediction_status = "complete" {
+        set POS_LOG_AEROBRAKE["last_predicted_ap"] to predicted_ap.
+        set POS_LOG_AEROBRAKE["last_predicted_pe"] to predicted_pe.
+    }
+    if POS_LOG_LEVEL < 2 { return. }
+    if POS_LOG_LEVEL = 2 and time:seconds < POS_LOG_AEROBRAKE["next_sample_ut"] { return. }
+    if POS_LOG_LEVEL = 2 { set POS_LOG_AEROBRAKE["next_sample_ut"] to time:seconds+1. }
+    local current_ap is ship:apoapsis.
+    if ship:orbit:eccentricity >= 1 { set current_ap to -1. }
+    flight_log_event("aerobrake_sample","mode="+mode+"|phase="+phase+"|pass="+pass_number+
+        "|ut="+round(time:seconds,2)+"|altitude="+round(ship:altitude,1)+
+        "|airspeed="+round(ship:airspeed,1)+
+        "|ap_actual="+round(current_ap,1)+"|pe_actual="+round(ship:periapsis,1)+
+        "|pass_target_ap="+round(pass_target_ap,1)+"|predicted_status="+prediction_status+
+        "|predicted_exit_ap="+round(POS_LOG_AEROBRAKE["last_predicted_ap"],1)+
+        "|predicted_exit_pe="+round(POS_LOG_AEROBRAKE["last_predicted_pe"],1)+
+        "|bank_command="+round(commanded_bank,1)+"|bank_actual="+round(roll_for(),1)+
+        "|aoa_command="+round(commanded_aoa,1)+"|aoa_actual="+round(calc_aoa(),1)+
+        "|q_kpa="+round(q_kpa,4)+"|heat_flux_w_m2="+round(heat_flux,1)).
+}
+
+function flight_log_aerobrake_exit {
+    parameter mode, pass_number, target_ap, pass_target_ap, predicted_ap, predicted_pe.
+    if POS_LOG_LEVEL = 0 or not POS_LOG_AEROBRAKE["active"] { return. }
+    local predicted_final_ap is POS_LOG_AEROBRAKE["last_predicted_ap"].
+    local predicted_final_pe is POS_LOG_AEROBRAKE["last_predicted_pe"].
+    local current_ap is ship:apoapsis.
+    if ship:orbit:eccentricity >= 1 { set current_ap to -1. }
+    if predicted_ap > 0 { set predicted_final_ap to predicted_ap. }
+    if predicted_pe > 0 { set predicted_final_pe to predicted_pe. }
+    local predicted_ap_error is "unavailable".
+    if predicted_final_ap >= 0 and current_ap >= 0 {
+        set predicted_ap_error to round(predicted_final_ap-current_ap,1)+"".
+    } else if predicted_final_ap < 0 and current_ap < 0 {
+        set predicted_ap_error to "unbound".
+    }
+    flight_log_event("aerobrake_pass_summary","mode="+mode+"|pass="+pass_number+
+        "|entry_ut="+round(POS_LOG_AEROBRAKE["entry_ut"],2)+"|exit_ut="+round(time:seconds,2)+
+        "|duration_s="+round(time:seconds-POS_LOG_AEROBRAKE["entry_ut"],2)+
+        "|entry_ap="+round(POS_LOG_AEROBRAKE["entry_ap"],1)+
+        "|exit_ap="+round(current_ap,1)+"|exit_pe="+round(ship:periapsis,1)+
+        "|target_ap="+round(target_ap,1)+"|pass_target_ap="+round(pass_target_ap,1)+
+        "|entry_predicted_ap="+round(POS_LOG_AEROBRAKE["entry_predicted_ap"],1)+
+        "|predicted_exit_ap="+round(predicted_final_ap,1)+
+        "|predicted_exit_pe="+round(predicted_final_pe,1)+
+        "|predicted_ap_error="+predicted_ap_error+
+        "|entry_pe_target="+round(POS_LOG_AEROBRAKE["entry_target_pe"],1)+
+        "|entry_pe_actual="+round(POS_LOG_AEROBRAKE["entry_actual_pe"],1)+
+        "|min_altitude="+round(POS_LOG_AEROBRAKE["min_altitude"],1)+
+        "|max_q_kpa="+round(POS_LOG_AEROBRAKE["max_q"],4)+
+        "|max_heat_flux_w_m2="+round(POS_LOG_AEROBRAKE["max_heat_proxy"],1)).
+    set POS_LOG_AEROBRAKE["active"] to false.
 }

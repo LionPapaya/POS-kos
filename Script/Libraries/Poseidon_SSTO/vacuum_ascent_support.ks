@@ -8,16 +8,17 @@ RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_style.ks").
 function vacuum_ascent_target_input {
     parameter ascent_config.
     local result is lex("valid",false,"altitude",0,"inclination",0,"heading",0).
-    local dialog is GUI(440,250).
-    pos_gui_window_style(dialog,440).
-    dialog:addlabel("Poseidon vacuum ascent target orbit").
-    dialog:addlabel("Circular orbit altitude (m)").
-    local altitude_field is dialog:addtextfield(ascent_config["default_orbit_altitude"]:tostring).
-    dialog:addlabel("Inclination (degrees, 0..180)").
-    local inclination_field is dialog:addtextfield(ascent_config["default_inclination"]:tostring).
-    local message is dialog:addlabel("Inclination doglegs are best effort; apoapsis node executes automatically.").
+    local dialog is pos_gui_new(460).
+    pos_gui_title(dialog,"Vacuum ascent target orbit").
+    local altitude_row is pos_gui_row(dialog,"Circular orbit altitude (m)",260).
+    local altitude_field is altitude_row["row"]:addtextfield(ascent_config["default_orbit_altitude"]:tostring).
+    local inclination_row is pos_gui_row(dialog,"Inclination (degrees, 0..180)",260).
+    local inclination_field is inclination_row["row"]:addtextfield(ascent_config["default_inclination"]:tostring).
+    pos_gui_note(dialog,"Inclination doglegs are best effort; apoapsis node executes automatically.").
+    local message is pos_gui_message(dialog).
     local done is false.
-    local launch is dialog:addbutton("Launch").
+    local buttons is pos_gui_buttons(dialog,"Launch","Cancel").
+    local launch is buttons["primary"].
     set launch:onclick to {
         local requested_orbit_altitude is altitude_field:text:tonumber(-1).
         local requested_inclination is inclination_field:text:tonumber(-1).
@@ -32,13 +33,12 @@ function vacuum_ascent_target_input {
             set done to true.
         }else if computed_launch_heading < 0 {
             set message:text to "Enter an inclination from 0 to 180 degrees.".
-        }else{ set message:text to "Enter an orbit above the minimum altitude and inside this body's SOI.". }
+        }else{ set message:text to "Enter an orbit above the minimum altitude ("+ascent_config["minimum_orbit_altitude"]+" m) and inside this body's SOI.". }
     }.
-    local cancel is dialog:addbutton("Cancel").
-    set cancel:onclick to { set done to true. }.
+    set buttons["secondary"]:onclick to { set done to true. }.
     dialog:show().
-    until done { wait 0.1. }
-    dialog:hide().
+    wait until done.
+    dialog:dispose().
     return result.
 }
 
@@ -102,6 +102,221 @@ function vacuum_ascent_thrust_lost {
     if ship:periapsis > ship:body:atm:height { set stop_reason to "thrust_lost_in_orbit". }
     vacuum_ascent_stop(mission,false,stop_reason).
     return true.
+}
+
+function vacuum_ascent_resource_units {
+    parameter resource_name.
+    for resource_entry in ship:resources {
+        if resource_entry:name = resource_name { return resource_entry:amount. }
+    }
+    return 0.
+}
+
+// Lit engines only (ignition on, no flameout): vacuum thrust with the
+// limiter applied, and full-throttle mass flow in t/s.
+function vacuum_ascent_engine_state {
+    local result is lex("nerv_thrust",0,"nerv_flow",0,"nerv_count",0,"rapier_thrust",0,"rapier_flow",0,"rapier_count",0).
+    for engine_part in ship:partstitledpattern("LV-N") {
+        if engine_part:ignition and not engine_part:flameout {
+            set result["nerv_thrust"] to result["nerv_thrust"]+engine_part:availablethrustat(0).
+            set result["nerv_flow"] to result["nerv_flow"]+engine_part:maxmassflow*engine_part:thrustlimit/100.
+            set result["nerv_count"] to result["nerv_count"]+1.
+        }
+    }
+    for engine_part in ship:partstitledpattern("R.A.P.I.E.R") {
+        if engine_part:ignition and not engine_part:flameout and engine_part:mode = "ClosedCycle" {
+            set result["rapier_thrust"] to result["rapier_thrust"]+engine_part:availablethrustat(0).
+            set result["rapier_flow"] to result["rapier_flow"]+engine_part:maxmassflow*engine_part:thrustlimit/100.
+            set result["rapier_count"] to result["rapier_count"]+1.
+        }
+    }
+    return result.
+}
+
+// Burn segments for the reach check: the sustained closed-cycle RAPIERs with
+// the NERVs until the oxidizer is gone, then the NERVs until the liquid fuel
+// is gone. Thrust and flow are scaled by the throttle the attitude guard
+// delivered on average since the last check (its current cap before that).
+function vacuum_ascent_burn_segments {
+    parameter mission, engines.
+    local thin_config is mission["thin_config"].
+    local throttle_cap is mission["throttle_cap"].
+    if mission["cap_seconds"] >= 5 { set throttle_cap to mission["cap_integral"]/mission["cap_seconds"]. }
+    set throttle_cap to max(0.01,throttle_cap).
+    set mission["reach_throttle"] to throttle_cap.
+    local fuel_mass is vacuum_ascent_resource_units("LiquidFuel")*0.005.
+    local oxidizer_mass is vacuum_ascent_resource_units("Oxidizer")*0.005.
+    local burn_segments is list().
+    if mission["rapier_sustain"] and engines["rapier_flow"] > 0 and oxidizer_mass > 0 {
+        local fuel_flow is engines["rapier_flow"]*(1-thin_config["rapier_oxidizer_share"])+engines["nerv_flow"].
+        local rapier_seconds is oxidizer_mass/(engines["rapier_flow"]*thin_config["rapier_oxidizer_share"]).
+        if fuel_flow > 0 { set rapier_seconds to min(rapier_seconds,fuel_mass/fuel_flow). }
+        burn_segments:add(lex("thrust",(engines["nerv_thrust"]+engines["rapier_thrust"])*throttle_cap,
+            "flow",(engines["nerv_flow"]+engines["rapier_flow"])*throttle_cap,"duration",rapier_seconds/throttle_cap)).
+        set fuel_mass to max(0,fuel_mass-fuel_flow*rapier_seconds).
+    }
+    if engines["nerv_flow"] > 0 and fuel_mass > 0 {
+        burn_segments:add(lex("thrust",engines["nerv_thrust"]*throttle_cap,"flow",engines["nerv_flow"]*throttle_cap,
+            "duration",fuel_mass/(engines["nerv_flow"]*throttle_cap))).
+    }
+    return burn_segments.
+}
+
+// Run the reach check for the current target and, when that fails, for the
+// lowest safe orbit. Returns the decision and both predictions.
+function vacuum_ascent_reach_evaluate {
+    parameter mission, engines.
+    local clock_start is time:seconds.
+    local thin_config is mission["thin_config"].
+    local minimum_orbit is mission["config"]["minimum_orbit_altitude"].
+    local surface_up is ship:up:vector.
+    local orbital_velocity is ship:velocity:orbit.
+    local start_state is lex("radius",ship:body:radius+ship:altitude,"radial_speed",vdot(orbital_velocity,surface_up),
+        "horizontal_speed",vxcl(surface_up,orbital_velocity):mag,"mass",ship:mass,"burning",mission["insertion_burning"]).
+    local body_data is lex("mu",ship:body:mu,"radius",ship:body:radius,
+        "surface_radius",ship:body:radius+mission["site_altitude"]).
+    local burn_segments is vacuum_ascent_burn_segments(mission,engines).
+    local target_goal is lex("target_altitude",mission["target_altitude"],"minimum_orbit_altitude",minimum_orbit,
+        "success_periapsis",mission["target_altitude"]-thin_config["insertion_periapsis_tolerance"]).
+    local target_check is vacuum_ascent_reach_predict(start_state,body_data,burn_segments,target_goal,thin_config).
+    local lower_target is minimum_orbit+thin_config["insertion_periapsis_tolerance"].
+    local lower_check is target_check.
+    if not target_check["reachable"] and lower_target < mission["target_altitude"] {
+        set lower_check to vacuum_ascent_reach_predict(start_state,body_data,burn_segments,
+            lex("target_altitude",lower_target,"minimum_orbit_altitude",minimum_orbit,"success_periapsis",minimum_orbit),thin_config).
+    }
+    return lex("decision",vacuum_ascent_engine_out_decision(target_check,lower_check),"target",target_check,"lower",lower_check,
+        "lower_target",lower_target,"segments",burn_segments,"engines",engines,"compute_s",time:seconds-clock_start).
+}
+
+// After a NERV loss the rest of the ascent flies the insertion law the reach
+// check predicted: burn on/off by the apoapsis, altitude hold toward the
+// target, pitch up to engine_out_max_pitch.
+function vacuum_ascent_enter_engine_out_insertion {
+    parameter mission.
+    local limits is mission["thin_config"]:copy.
+    set limits["insertion_max_pitch"] to mission["thin_config"]["engine_out_max_pitch"].
+    set mission["insertion_limits"] to limits.
+    set mission["engine_out_law"] to true.
+    if mission["phase"] <> "vacuum_ascent_atmosphere_insertion" {
+        set mission["insertion_burning"] to false.
+        vacuum_ascent_phase(mission,"vacuum_ascent_atmosphere_insertion","engine out: reduced-thrust insertion law").
+    }
+}
+
+// Engine-out watch for the thin-atmosphere ascent, every loop tick. Detects a
+// lost NERV or sustained RAPIER, runs the reach check at once and then every
+// reach_check_interval. A NERV loss acts on the decision; a RAPIER-only loss
+// keeps the nominal law (both NERVs remain) and only records the checks.
+// Returns true when it ended the ascent.
+function vacuum_ascent_engine_out_update {
+    parameter mission.
+    local watched is list("vacuum_ascent_rapier_kick","vacuum_ascent_gear_retract","vacuum_ascent_nerv_climb",
+        "vacuum_ascent_pitch_and_accelerate","vacuum_ascent_atmosphere_insertion").
+    if not watched:contains(mission["phase"]) { return false. }
+    local thin_config is mission["thin_config"].
+    local engines is vacuum_ascent_engine_state().
+    local lost_kind is "".
+    if not mission["nerv_lost"] {
+        set mission["nerv_reference"] to max(mission["nerv_reference"],engines["nerv_thrust"]).
+        if vacuum_ascent_thrust_dropped(engines["nerv_thrust"],mission["nerv_reference"],thin_config["engine_loss_fraction"]) {
+            set mission["nerv_lost"] to true.
+            set lost_kind to "nerv".
+        }
+    }
+    if not mission["rapier_lost"] and (mission["rapier_sustain"] or mission["phase"] = "vacuum_ascent_rapier_kick") and
+       vacuum_ascent_resource_units("Oxidizer") > 5 {
+        set mission["rapier_reference"] to max(mission["rapier_reference"],engines["rapier_thrust"]).
+        if vacuum_ascent_thrust_dropped(engines["rapier_thrust"],mission["rapier_reference"],thin_config["engine_loss_fraction"]) {
+            set mission["rapier_lost"] to true.
+            if lost_kind = "" { set lost_kind to "rapier". }
+        }
+    }
+    if lost_kind <> "" {
+        set mission["engine_out"] to true.
+        flight_log_vacuum_ascent_engine_out("vacuum_ascent_engine_out","kind="+lost_kind+"|phase="+mission["phase"]+
+            "|nerv_thrust="+round(engines["nerv_thrust"],1)+"|nerv_reference="+round(mission["nerv_reference"],1)+
+            "|nerv_count="+engines["nerv_count"]+"|rapier_thrust="+round(engines["rapier_thrust"],1)+
+            "|rapier_reference="+round(mission["rapier_reference"],1)+"|rapier_count="+engines["rapier_count"]+
+            "|altitude="+round(ship:altitude,1)+"|vertical_speed="+round(ship:verticalspeed,2)+
+            "|apoapsis="+round(ship:apoapsis,1)+"|periapsis="+round(ship:periapsis,1)+
+            "|liquid_fuel="+round(vacuum_ascent_resource_units("LiquidFuel"),1)+
+            "|oxidizer="+round(vacuum_ascent_resource_units("Oxidizer"),1)+"|mass="+round(ship:mass,3)).
+        // Still on the ground: the safe outcome is to stay there.
+        if mission["phase"] = "vacuum_ascent_rapier_kick" {
+            vacuum_ascent_engine_out_stop(mission,lex(),engines,"engine_out_before_liftoff").
+            return true.
+        }
+        set mission["next_reach_check"] to 0.
+    }
+    if not mission["engine_out"] or time:seconds < mission["next_reach_check"] { return false. }
+    set mission["next_reach_check"] to time:seconds+thin_config["reach_check_interval"].
+    local evaluation is vacuum_ascent_reach_evaluate(mission,engines).
+    set mission["cap_integral"] to 0.
+    set mission["cap_seconds"] to 0.
+    flight_log_vacuum_ascent_reach_check(mission,evaluation).
+    local decision is evaluation["decision"].
+    if not mission["nerv_lost"] {
+        if decision <> mission["reach_decision"] {
+            flight_log_vacuum_ascent_reach_decision(mission,evaluation,decision,"monitor").
+            set mission["reach_decision"] to decision.
+        }
+        return false.
+    }
+    if decision = "stop" {
+        set mission["reach_stop_count"] to mission["reach_stop_count"]+1.
+        // The first verdict after the NERV loss acts at once; after a
+        // continue, a stop has to repeat before the burn is given up.
+        if not mission["engine_out_law"] or mission["reach_stop_count"] >= thin_config["reach_stop_confirmations"] {
+            flight_log_vacuum_ascent_reach_decision(mission,evaluation,decision,"stop_burning").
+            vacuum_ascent_engine_out_stop(mission,evaluation,engines,"engine_out_orbit_unreachable").
+            return true.
+        }
+        return false.
+    }
+    set mission["reach_stop_count"] to 0.
+    local reach_check is evaluation["target"].
+    if decision = "continue_lower" {
+        set reach_check to evaluation["lower"].
+        set mission["target_altitude"] to evaluation["lower_target"].
+    }
+    // Give the slower insertion the time the check needs.
+    set mission["ascent_deadline"] to max(mission["ascent_deadline"],time:seconds+1.25*reach_check["time"]+120).
+    if decision <> mission["reach_decision"] or not mission["engine_out_law"] {
+        flight_log_vacuum_ascent_reach_decision(mission,evaluation,decision,"engine_out_insertion").
+        set mission["reach_decision"] to decision.
+    }
+    if not mission["engine_out_law"] { vacuum_ascent_enter_engine_out_insertion(mission). }
+    return false.
+}
+
+// No orbit is reachable: stop burning, keep the propellant, hold attitude
+// with SAS and tell the pilot why. There is no landing to fly instead: on
+// Duna the oxidizer for a RAPIER arrest is spent within about 15 s of
+// liftoff, and one NERV cannot hold the craft even dry (TWR under 1).
+function vacuum_ascent_engine_out_stop {
+    parameter mission, evaluation, engines, stop_reason.
+    set dapthrottle to 0.
+    local local_weight is ship:mass*ship:body:mu/(ship:body:radius+ship:altitude)^2.
+    local nerv_twr is engines["nerv_thrust"]/max(0.001,local_weight).
+    local oxidizer_left is vacuum_ascent_resource_units("Oxidizer").
+    local summary is "".
+    if evaluation:haskey("lower") {
+        set summary to " Best case: "+evaluation["lower"]["reason"]+", periapsis "+round(evaluation["lower"]["periapsis"]/1000,1)+" km.".
+    }
+    vacuum_ascent_stop(mission,false,stop_reason).
+    sas on.
+    if stop_reason = "engine_out_before_liftoff" {
+        print "ENGINE OUT before liftoff: launch aborted on the ground, engines off.".
+    } else {
+        print "ENGINE OUT: no orbit is reachable with the thrust left."+summary.
+        print "Engines off, propellant kept, SAS on. Controls are yours.".
+        if nerv_twr < 1 and oxidizer_left < mission["thin_config"]["minimum_liftoff_oxidizer"] {
+            print "NERV TWR "+round(nerv_twr,2)+", oxidizer "+round(oxidizer_left,0)+" units: no powered landing is possible.".
+        } else {
+            print "NERV TWR "+round(nerv_twr,2)+", oxidizer "+round(oxidizer_left,0)+" units: POS has no landing for this state.".
+        }
+    }
 }
 
 function vacuum_ascent_phase {
@@ -200,6 +415,17 @@ function vacuum_ascent_plan_circularization {
     return result.
 }
 
+// Cut the burn, say why, and leave the node for the pilot to finish.
+function vacuum_ascent_node_abort {
+    parameter mission, maneuver, reason.
+    set dapthrottle to 0.
+    flight_log_event("vacuum_ascent_node_abort","reason="+reason+"|phase="+mission["phase"]+
+        "|remaining_dv="+round(maneuver:deltav:mag,3)+
+        "|attitude_error="+round(vang(maneuver:deltav,ship:facing:vector),2)+
+        "|available_thrust="+round(ship:availablethrust,2)+"|eta="+round(maneuver:eta,1)).
+    return false.
+}
+
 function vacuum_ascent_execute_node {
     parameter mission, maneuver.
     local ascent_config is mission["config"].
@@ -230,14 +456,15 @@ function vacuum_ascent_execute_node {
         coast_warp+"|eta="+maneuver:eta).
     local alignment_deadline is min(maneuver:time-duration/2,time:seconds+ascent_config["node_alignment_timeout"]).
     until vang(maneuver:deltav,ship:facing:vector) <= ascent_config["node_alignment_error"] {
-        if mission["cancel"] or time:seconds >= alignment_deadline { return false. }
+        if mission["cancel"] { return vacuum_ascent_node_abort(mission,maneuver,"pilot_cancelled"). }
+        if time:seconds >= alignment_deadline { return vacuum_ascent_node_abort(mission,maneuver,"alignment_timeout"). }
         set dap["vector"]["targetVector"] to maneuver:deltav.
         set dapthrottle to 0.
         vacuum_ascent_tick(mission,0,vang(maneuver:deltav,ship:facing:vector),false,node_dv,maneuver:eta).
         wait 0.
     }
     until maneuver:eta <= duration/2 {
-        if mission["cancel"] { return false. }
+        if mission["cancel"] { return vacuum_ascent_node_abort(mission,maneuver,"pilot_cancelled"). }
         set dap["vector"]["targetVector"] to maneuver:deltav.
         set dapthrottle to 0.
         vacuum_ascent_tick(mission,0,vang(maneuver:deltav,ship:facing:vector),false,node_dv,maneuver:eta).
@@ -248,8 +475,17 @@ function vacuum_ascent_execute_node {
     // periapsis 350-500 m low and outside the orbit tolerance.
     local completion_dv is vacuum_ascent_node_completion_dv(ship:body:radius+ship:apoapsis,ship:body:mu,
         ascent_config["orbit_tolerance"],ascent_config["node_completion_dv"]).
+    // Without thrust the remaining delta-v never falls, so the loop needs its
+    // own exits. Three times the planned burn covers a lost NERV. NOT FLOWN.
+    local burn_deadline is time:seconds+3*duration+30.
+    local thrust_seen_ut is time:seconds.
     until maneuver:deltav:mag <= completion_dv or vdot(initial_dv,maneuver:deltav) <= 0 {
-        if mission["cancel"] { return false. }
+        if mission["cancel"] { return vacuum_ascent_node_abort(mission,maneuver,"pilot_cancelled"). }
+        if ship:availablethrust > 0.5 { set thrust_seen_ut to time:seconds. }
+        if time:seconds-thrust_seen_ut >= ascent_config["node_thrust_loss_time"] {
+            return vacuum_ascent_node_abort(mission,maneuver,"thrust_lost").
+        }
+        if time:seconds >= burn_deadline { return vacuum_ascent_node_abort(mission,maneuver,"burn_timeout"). }
         local current_acceleration is max(0.001,ship:availablethrust/max(0.001,ship:mass)).
         set dap["vector"]["targetVector"] to maneuver:deltav.
         set dapthrottle to min(1,maneuver:deltav:mag/current_acceleration).

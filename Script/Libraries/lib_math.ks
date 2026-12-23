@@ -258,21 +258,8 @@ function find_closest_entry {
 //converts a position vector to Geocoordinates
 function vec2pos {
 	parameter posvec.
-	//sphere coordinates relative to xyz-coordinates
-	local lat is 90 - vang(v(0,1,0), posvec).
-	//circle coordinates relative to xz-coordinates
-	local equatvec is v(posvec:x, 0, posvec:z).
-	local phi is vang(v(1,0,0), equatvec).
-	if equatvec:z < 0 {
-		set phi to 360 - phi.
-	}
-	//angle between x-axis and geocoordinates
-	local zero_reference is latlng(0,0):position - ship:body:position.
-	local alpha is vang(v(1,0,0), zero_reference).
-	if zero_reference:z >= 0 {
-		set alpha to 360 - alpha.
-	}
-	return latlng(lat, phi + alpha).
+	// posvec is measured from the body centre; geopositionof expects the ship.
+	return ship:body:geopositionof(posvec + ship:body:position).
 }
 FUNCTION rodrigues {
 	DECLARE PARAMETER inVector.	//	Expects a vector
@@ -309,12 +296,8 @@ function lerp {
 }
 function changeRate {
     parameter start, end, dt, changerate_.
-    local change is changerate_ * dt.
-    if start < end {
-        return min(start + change, end).
-    } else {
-        return max(start - change, end).
-    }
+    if start < end { return min(start + changerate_ * dt, end). }
+    return max(start - changerate_ * dt, end).
 }
 function avg {
   parameter a is list().
@@ -447,27 +430,30 @@ function find_entry_reference_segment {
   // key list keeps this live-controller lookup linear in trajectory length.
   local control_times is control_inputs:keys.
   if control_times:length >= 2 {
-    for segment_index in range(0,control_times:length-1) {
-      local start_time is control_times[segment_index].
-      local end_time is control_times[segment_index+1].
-      if start_time >= min_simtime and end_time > start_time {
-        local segment_start is control_inputs[start_time]["simstate"]["latlong"]:position.
-        local segment_end is control_inputs[end_time]["simstate"]["latlong"]:position.
-        local segment_vector is segment_end-segment_start.
-        local segment_length_squared is vdot(segment_vector,segment_vector).
-        local segment_fraction is 0.
-        if segment_length_squared > 0.00001 {
-          set segment_fraction to vdot(live_vector-segment_start,segment_vector)/segment_length_squared.
-          set segment_fraction to max(0,min(1,segment_fraction)).
+    // Each segment starts where the previous one ended, so every point is
+    // looked up once. start_vector is a vector once start_time is set.
+    local start_time is -1.
+    local start_vector is live_vector.
+    for end_time in control_times {
+      if end_time >= min_simtime {
+        local end_vector is control_inputs[end_time]["simstate"]["latlong"]:position-live_vector.
+        if start_time >= 0 {
+          local segment_vector is end_vector-start_vector.
+          local segment_length_squared is segment_vector:sqrmagnitude.
+          local segment_fraction is 0.
+          if segment_length_squared > 0.00001 {
+            set segment_fraction to max(0,min(1,-vdot(start_vector,segment_vector)/segment_length_squared)).
+          }
+          local segment_score is (start_vector+segment_vector*segment_fraction):mag.
+          if segment_score < best_score {
+            set best_score to segment_score.
+            set best_start_time to start_time.
+            set best_end_time to end_time.
+            set best_fraction to segment_fraction.
+          }
         }
-        local projected_vector is segment_start+segment_vector*segment_fraction.
-        local segment_score is (live_vector-projected_vector):mag.
-        if segment_score < best_score {
-          set best_score to segment_score.
-          set best_start_time to start_time.
-          set best_end_time to end_time.
-          set best_fraction to segment_fraction.
-        }
+        set start_time to end_time.
+        set start_vector to end_vector.
       }
     }
   }

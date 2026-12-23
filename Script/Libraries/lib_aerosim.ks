@@ -31,7 +31,7 @@ FUNCTION clone_simstate {
 function gravitacc {
     parameter pos.
     parameter sim_context_mu is BODY:mu.
-    return -sim_context_mu * pos:normalized / pos:sqrmagnitude.
+    return pos * (-sim_context_mu / pos:mag^3).
 }
 
 function update_simstate {
@@ -73,8 +73,33 @@ function update_simstate_total_accel {
 
     // Keep the same constant-acceleration Euler equations as update_simstate.
     local old_velocity to simstate["velocity"].
-    local new_velocity to old_velocity + total_accel * timestep.
-    local new_position to simstate["position"] + old_velocity * timestep + 0.5 * total_accel * timestep^2.
+    local velocity_change is total_accel * timestep.
+    local new_velocity to old_velocity + velocity_change.
+    local new_position to simstate["position"] + (old_velocity + velocity_change * 0.5) * timestep.
+
+    return lexicon(
+        "simtime", simstate["simtime"] + timestep,
+        "position", new_position,
+        "velocity", new_velocity,
+        "surfvel", new_velocity - vcrs(sim_context_angularvel, new_position),
+        "altitude", new_position:mag - sim_context_radius,
+        "latlong", vec2pos(new_position)
+    ).
+}
+
+// One aerodynamic plus gravitational integration step for the entry
+// simulators. Same result as sim_aeroaccel_load + gravitacc handed to
+// update_simstate_total_accel, without the calls between them.
+function sim_aero_step {
+    parameter simstate, aoa, signed_bank_angle, timestep.
+    parameter sim_context_mu, sim_context_radius, sim_context_angularvel.
+
+    local old_position is simstate["position"].
+    local old_velocity is simstate["velocity"].
+    local velocity_change is (sim_aeroaccel_load(old_position,simstate["surfvel"],list(aoa,signed_bank_angle),sim_context_radius)
+        - old_position*(sim_context_mu/old_position:mag^3)) * timestep.
+    local new_velocity is old_velocity + velocity_change.
+    local new_position is old_position + (old_velocity + velocity_change*0.5) * timestep.
 
     return lexicon(
         "simtime", simstate["simtime"] + timestep,
@@ -118,23 +143,15 @@ function simulate_trajectory {
         set signed_bank_angle to -bank_angle.
     }
 
-    until temp_simstate["altitude"] < alt_ or temp_simstate["altitude"] > max_alt {
-        if aoa_temp = "EGAOA"{
-            set aoa to AVES["EGAOA"](temp_simstate["altitude"]).
-        }else{
-            set aoa to aoa_temp.
-        }
-        // Calculate the air acceleration
-        local air_acceleration is v(0, 0, 0).
-        set air_acceleration to sim_aeroaccel_load(temp_simstate["position"],temp_simstate["surfvel"] ,list(aoa,signed_bank_angle),sim_context_radius).
-
-        // Calculate the gravitational acceleration
-        local gravity_acceleration is gravitacc(temp_simstate["position"],sim_context_mu).
-
-        // Entry simulation has exactly aerodynamic plus gravitational acceleration.
-        set temp_simstate to update_simstate_total_accel(temp_simstate, air_acceleration + gravity_acceleration, timestep, sim_context_angularvel, sim_context_radius).
+    local scheduled_aoa is aoa_temp = "EGAOA".
+    local aoa is aoa_temp.
+    local simulated_altitude is temp_simstate["altitude"].
+    until simulated_altitude < alt_ or simulated_altitude > max_alt {
+        if scheduled_aoa { set aoa to AVES["EGAOA"](simulated_altitude). }
+        set temp_simstate to sim_aero_step(temp_simstate,aoa,signed_bank_angle,timestep,sim_context_mu,sim_context_radius,sim_context_angularvel).
+        set simulated_altitude to temp_simstate["altitude"].
     }
-    if temp_simstate["altitude"] > max_alt {
+    if simulated_altitude > max_alt {
         return 0.
     }
     return temp_simstate.
@@ -166,26 +183,13 @@ function simulate_trajectory_time {
     // Compare a local duration, not a difference of large absolute times.
     // A sub-ULP remainder can otherwise prevent absolute simtime advancing.
     local integrated_duration is 0.
+    local scheduled_aoa is aoa_temp = "EGAOA".
+    local aoa is aoa_temp.
     until integrated_duration >= t-0.000001 {
-        if aoa_temp = "EGAOA"{
-            set aoa to AVES["EGAOA"](temp_simstate["altitude"]).
-        }else{
-            set aoa to aoa_temp.
-        }
-        local remaining_time is t-integrated_duration.
-        local integration_step is min(timestep,remaining_time).
-        // Calculate the air acceleration
-        local air_acceleration is v(0, 0, 0).
-        set air_acceleration to sim_aeroaccel_load(temp_simstate["position"],temp_simstate["surfvel"] ,list(aoa,signed_bank_angle),sim_context_radius).
-
-        // Calculate the gravitational acceleration
-        local gravity_acceleration is gravitacc(temp_simstate["position"],sim_context_mu).
-
-        // Entry simulation has exactly aerodynamic plus gravitational acceleration.
-        set temp_simstate to update_simstate_total_accel(temp_simstate, air_acceleration + gravity_acceleration, integration_step, sim_context_angularvel, sim_context_radius).
+        if scheduled_aoa { set aoa to AVES["EGAOA"](temp_simstate["altitude"]). }
+        local integration_step is min(timestep,t-integrated_duration).
+        set temp_simstate to sim_aero_step(temp_simstate,aoa,signed_bank_angle,integration_step,sim_context_mu,sim_context_radius,sim_context_angularvel).
         set integrated_duration to integrated_duration+integration_step.
-        //log temp_simstate to "simstate.log".
-       
     }
 
     return temp_simstate.
@@ -297,8 +301,10 @@ function simulate_trajectory_hed_pos{
 }
 // Entry-trajectory-only acceleration sampler.  It preserves the aeroforce_ld
 // load-vector transformation but avoids producing lift/drag values that the
-// entry simulators never consume.
-declare function sim_aeroaccel_load {
+// entry simulators never consume.  The pitch and roll rotations are written
+// out with sines and cosines, because this runs several times per
+// integration step of every candidate.
+function sim_aeroaccel_load {
     parameter pos.
     parameter surfvel.
     parameter attitude.
@@ -306,71 +312,39 @@ declare function sim_aeroaccel_load {
 
     local aoa is attitude[0].
     local roll is attitude[1].
-
-
-    local altt is pos:mag-sim_context_radius.
+    local cos_aoa is cos(aoa).
+    local sin_aoa is sin(aoa).
 
     // Do not freeze the craft frame for a full entry solve.  The solver can
     // yield across physics ticks while the real vehicle is steering into entry,
     // so its FAR query and force conversion must use the live frame just as
     // aeroforce_ld did before the entry-simulation optimization.
-    local vesselfore is SHIP:FACING:FOREVECTOR:NORMALIZED.
-    local vesseltop is SHIP:FACING:TOPVECTOR:NORMALIZED.
-    local vesselright is VCRS(vesseltop,vesselfore):NORMALIZED.
+    local vesselfore is SHIP:FACING:FOREVECTOR.
+    local vesseltop is SHIP:FACING:TOPVECTOR.
 
-    // Match Rodrigues normalization and zero-axis behavior while reusing rotations.
-    local axis_one is vesselright:NORMALIZED.
-    local rot_one is V(0,0,0).
-    if axis_one:SQRMAGNITUDE <> 0 {
-        set rot_one to ANGLEAXIS(aoa,axis_one)*vesselfore.
-    } else {
-        set rot_one to vesselfore*COS(aoa).
-    }
-    local airspeedaoa is surfvel:MAG*rot_one:NORMALIZED.
-    local totalforce is ADDONS:FAR:AEROFORCEAT(altt,airspeedaoa).
-
-    // Convert the aerodynamic force into the frame defined by the vessel orientation vectors.
-    local localforce is V(VDOT(vesselright,totalforce),VDOT(vesseltop,totalforce),VDOT(vesselfore,totalforce)).
+    // FAR is asked for the wind along the nose lowered by the angle of attack.
+    local totalforce is ADDONS:FAR:AEROFORCEAT(pos:mag-sim_context_radius,
+        (vesselfore*cos_aoa - vesseltop*sin_aoa)*surfvel:MAG).
+    local top_force is VDOT(vesseltop,totalforce).
+    local fore_force is VDOT(vesselfore,totalforce).
 
     // Build a frame of reference centered about the surface velocity and local up direction.
     local velforward is surfvel:NORMALIZED.
-    local velup is pos:NORMALIZED.
-    local velright is VCRS(velup,velforward).
+    local velright is VCRS(pos:NORMALIZED,velforward).
     if velright:MAG < 0.001 {
         set velright to VCRS(vesseltop,velforward).
-        if velright:MAG < 0.001 {
-            set velright to VCRS(vesselfore,velforward):NORMALIZED.
-        }
-        else {
-            set velright to velright:NORMALIZED.
-        }
+        if velright:MAG < 0.001 { set velright to VCRS(vesselfore,velforward). }
     }
-    else {
-        set velright to velright:NORMALIZED.
-    }
-    set velup to VCRS(velforward,velright):NORMALIZED.
+    set velright to velright:NORMALIZED.
+    local velup is VCRS(velforward,velright).
 
-    // Build the predicted vessel orientation vectors using the existing AoA and roll convention.
-    local axis_two is velforward:NORMALIZED.
-    local pred_vesseltop is V(0,0,0).
-    if axis_two:SQRMAGNITUDE <> 0 {
-        set pred_vesseltop to ANGLEAXIS(-roll,axis_two)*velup.
-    } else {
-        set pred_vesseltop to velup*COS(-roll).
-    }
-    local pred_vesselright is VCRS(pred_vesseltop,velforward):NORMALIZED.
-    local axis_three is pred_vesselright:NORMALIZED.
-    local pred_vesselfore is V(0,0,0).
-    if axis_three:SQRMAGNITUDE <> 0 {
-        local rot_three is ANGLEAXIS(-aoa,axis_three).
-        set pred_vesselfore to rot_three*velforward.
-        set pred_vesseltop to rot_three*pred_vesseltop.
-    } else {
-        set pred_vesselfore to velforward*COS(-aoa).
-        set pred_vesseltop to pred_vesseltop*COS(-aoa).
-    }
-
-    return (pred_vesselright*localforce:X + pred_vesseltop*localforce:Y + pred_vesselfore*localforce:Z) / SHIP:MASS.
+    // Side, normal and axial force on the predicted attitude: velocity frame
+    // rolled by the bank angle, then pitched up by the angle of attack.
+    local cos_roll is cos(roll).
+    local sin_roll is sin(roll).
+    return ((velright*cos_roll - velup*sin_roll)*VDOT(VCRS(vesseltop,vesselfore),totalforce)
+        + (velup*cos_roll + velright*sin_roll)*(top_force*cos_aoa + fore_force*sin_aoa)
+        + velforward*(fore_force*cos_aoa - top_force*sin_aoa)) / SHIP:MASS.
 }
 
 //wrapper that converts everything to acceleration
@@ -389,7 +363,7 @@ function aeroaccel_ld {
 
 }
 
-declare function aeroforce_ld {
+function aeroforce_ld {
 	parameter pos.
 	parameter surfvel.
 	parameter attitude.
@@ -467,8 +441,15 @@ function cur_aeroaccel_ld {
 
 }
 
+// Live lift to drag ratio, 0 where there is no air to measure it in.
+function cur_lift_to_drag {
+	if ship:altitude >= body:atm:height + 10 or ADDONS:FAR:AEROFORCE = V(0,0,0) { return 0. }
+	local live_force is cur_aeroforce_ld().
+	return live_force["lift"]/live_force["drag"].
+}
+
 //samples aeroforce for the vessel right now 
-declare function cur_aeroforce_ld {
+function cur_aeroforce_ld {
 
 	LOCAL out IS LEXICON(
 						"load",v(0,0,0),

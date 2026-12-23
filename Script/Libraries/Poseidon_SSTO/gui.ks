@@ -58,8 +58,12 @@ global reentry_traj5_vsit_calibration is lex(
     "pred_y_offset", 0
 ).
 
+// The text display redraws at most five times a second; guidance loops call
+// this on every pass. draw_now is for a caller that will not come back.
 function update_readouts{
+    parameter draw_now is false.
     if defined ascent_display_state { ascent_recovery_handoff_tick(). }
+    if not draw_now and defined pos_hud_last_run and abs(time:seconds-pos_hud_last_run) < 0.2 { return. }
     runpath("0:/Poseidon_SSTO/Poseidon_SSTO_HUD.ks").
 
 }
@@ -68,6 +72,11 @@ function update_readouts{
 // during terminal (TEAM) guidance.  The source values differ by steering
 // mode, so the panel always shows the final pitch/heading/roll command that
 // the active DAP mode has produced.
+// Telemetry panels sit beside the 680 px return display (x 620..1300 on a
+// 1080p screen) so none of them covers another.
+// Inactive: the flight loops' calls to this and update_terminal_route_gui are
+// commented out, so neither panel is drawn or costs opcodes in flight.
+// Uncomment the calls in Poseidon_SSTO_Reentry.ks (and Orbit_Main) to restore.
 function update_team_dap_gui {
     if not(defined step) {
         if defined team_dap_gui { team_dap_gui:hide(). }
@@ -83,26 +92,26 @@ function update_team_dap_gui {
     set team_dap_next_display to time:seconds+0.5.
 
     if not(defined team_dap_gui){
-        global team_dap_gui to gui(260).
-        pos_gui_window_style(team_dap_gui,260).
-        set team_dap_gui:style:width to 260.
-        set team_dap_gui:style:hstretch to true.
+        global team_dap_gui to pos_gui_new(300,40).
+        set team_dap_gui:x to 300.
         team_dap_gui:show().
-
-        local title_box is team_dap_gui:addhbox().
-        local title is title_box:addlabel("<size=16><b>TEAM DAP OUTPUTS</b></size>").
-        set title:style:align to "center".
-
-        local data_box is team_dap_gui:addvbox().
-        global team_dap_mode_label is data_box:addlabel().
-        global team_dap_pitch_label is data_box:addlabel().
-        global team_dap_heading_label is data_box:addlabel().
-        global team_dap_roll_label is data_box:addlabel().
-        global team_dap_aoa_label is data_box:addlabel().
-        global team_dap_bank_label is data_box:addlabel().
-        global team_dap_bias_label is data_box:addlabel().
-        global team_dap_throttle_label is data_box:addlabel().
-        global team_dap_envelope_label is data_box:addlabel().
+        pos_gui_title(team_dap_gui,"TEAM DAP outputs",16).
+        global team_dap_mode_label is team_dap_gui:addlabel().
+        global team_dap_pitch_label is team_dap_gui:addlabel().
+        global team_dap_heading_label is team_dap_gui:addlabel().
+        global team_dap_roll_label is team_dap_gui:addlabel().
+        global team_dap_aoa_label is team_dap_gui:addlabel().
+        global team_dap_bank_label is team_dap_gui:addlabel().
+        global team_dap_bias_label is team_dap_gui:addlabel().
+        global team_dap_throttle_label is team_dap_gui:addlabel().
+        global team_dap_envelope_label is team_dap_gui:addlabel().
+        global team_dap_terrain_label is team_dap_gui:addlabel().
+        // One line per value: wrapping would change the window height.
+        for data_label in list(team_dap_mode_label,team_dap_pitch_label,team_dap_heading_label,
+            team_dap_roll_label,team_dap_aoa_label,team_dap_bank_label,team_dap_bias_label,
+            team_dap_throttle_label,team_dap_envelope_label,team_dap_terrain_label) {
+            set data_label:style:wordwrap to false.
+        }
     } else {
         team_dap_gui:show().
     }
@@ -126,9 +135,9 @@ function update_team_dap_gui {
     }
 
     set team_dap_mode_label:text to ("Mode: " + dap["dap_mode"] + " / " + dap["str_mode"]).
-    set team_dap_pitch_label:text to ("CMD Pitch: " + round(output_pitch, 1) + " deg").
-    set team_dap_heading_label:text to ("CMD Heading: " + round(output_heading, 1) + " deg").
-    set team_dap_roll_label:text to ("CMD Roll: " + round(output_roll, 1) + " deg").
+    set team_dap_pitch_label:text to ("CMD pitch: " + round(output_pitch, 1) + " deg").
+    set team_dap_heading_label:text to ("CMD heading: " + round(output_heading, 1) + " deg").
+    set team_dap_roll_label:text to ("CMD roll: " + round(output_roll, 1) + " deg").
     if dap["dap_mode"] = "auto" and dap["str_mode"] = "aoa" {
         set team_dap_aoa_label:text to ("AoA: " + round(dap["aoa"]["target_aoa"], 1) + " / " + round(dap["aoa"]["smooth_target_aoa"], 1) + " deg").
         set team_dap_bank_label:text to ("Bank: " + round(dap["aoa"]["target_bank"], 1) + " / " + round(dap["aoa"]["smooth_target_bank"], 1) + " deg").
@@ -138,12 +147,18 @@ function update_team_dap_gui {
         set team_dap_bank_label:text to "Bank: n/a".
         set team_dap_bias_label:text to "Pitch bias: n/a".
     }
-    set team_dap_throttle_label:text to ("CMD Throttle: " + round(dapthrottle, 2)).
-    set team_dap_envelope_label:text to ("Envelope: " + dap["envelope"]["state"] + " | Terrain: " + dap["envelope"]["terrain_state"] + " / " + round(dap["envelope"]["terrain_worst_clearance"]) + " m").
+    set team_dap_throttle_label:text to ("CMD throttle: " + round(dapthrottle, 2)).
+    set team_dap_envelope_label:text to ("Envelope: " + dap["envelope"]["state"]).
+    // 999999 means no terrain scan yet; a distance is only meaningful below it.
+    local clearance_text is "--".
+    if dap["envelope"]["terrain_worst_clearance"] < 99999 { set clearance_text to round(dap["envelope"]["terrain_worst_clearance"]) + " m". }
+    set team_dap_terrain_label:text to ("Terrain: " + dap["envelope"]["terrain_state"] + " / " + clearance_text).
 }
 
 // Live state for the terminal-route planner.  The panel remains hidden until
 // terminal_route_init/update/fly has populated terminal_route_debug.
+// Inactive, see update_team_dap_gui. The main page (SETUP, runway, OK) now
+// changes the runway during TEAM.
 function update_terminal_route_gui {
     if not(defined terminal_route_debug) or not(defined terminal_route) {
         if defined terminal_route_gui { terminal_route_gui:hide(). }
@@ -153,30 +168,33 @@ function update_terminal_route_gui {
     if time:seconds < terminal_route_next_display { return. }
     set terminal_route_next_display to time:seconds+0.5.
     if not (defined terminal_route_gui){
-        global terminal_route_gui to gui(340).
-        pos_gui_window_style(terminal_route_gui,340).
-        set terminal_route_gui:style:width to 340.
-        set terminal_route_gui:style:hstretch to true.
+        global terminal_route_gui to pos_gui_new(380,40).
+        set terminal_route_gui:x to 1320.
         terminal_route_gui:show().
-        local title_box is terminal_route_gui:addhbox().
-        local title is title_box:addlabel("<size=16><b>TERMINAL ROUTE TELEMETRY</b></size>").
-        set title:style:align to "center".
-        local data_box is terminal_route_gui:addvbox().
-        global terminal_route_phase_label is data_box:addlabel().
-        global terminal_route_distance_label is data_box:addlabel().
-        global terminal_route_altitude_label is data_box:addlabel().
-        global terminal_route_vs_label is data_box:addlabel().
-        global terminal_route_energy_label is data_box:addlabel().
-        global terminal_route_command_label is data_box:addlabel().
-        global terminal_route_controls_label is data_box:addlabel().
-        global terminal_route_pid_lable is data_box:addlabel().
-        local runway_change_box is data_box:addhbox().
+        pos_gui_title(terminal_route_gui,"Terminal route telemetry",16).
+        global terminal_route_phase_label is terminal_route_gui:addlabel().
+        global terminal_route_distance_label is terminal_route_gui:addlabel().
+        global terminal_route_altitude_label is terminal_route_gui:addlabel().
+        global terminal_route_vs_label is terminal_route_gui:addlabel().
+        global terminal_route_energy_label is terminal_route_gui:addlabel().
+        global terminal_route_command_label is terminal_route_gui:addlabel().
+        global terminal_route_controls_label is terminal_route_gui:addlabel().
+        global terminal_route_pid_lable is terminal_route_gui:addlabel().
+        for data_label in list(terminal_route_phase_label,terminal_route_distance_label,
+            terminal_route_altitude_label,terminal_route_vs_label,terminal_route_energy_label,
+            terminal_route_command_label,terminal_route_controls_label,terminal_route_pid_lable) {
+            set data_label:style:wordwrap to false.
+        }
+        pos_gui_rule(terminal_route_gui).
+        local runway_change_box is terminal_route_gui:addhlayout().
         global terminal_route_runway_popup is runway_change_box:addpopupmenu().
+        set terminal_route_runway_popup:style:width to 80.
         for runway in terminal_route_available_runways(Location) {
             terminal_route_runway_popup:addoption(runway).
         }
-        global terminal_route_runway_change_button is runway_change_box:addbutton("CHANGE RUNWAY").
-        global terminal_route_runway_change_label is data_box:addlabel().
+        global terminal_route_runway_change_button is runway_change_box:addbutton("Change runway").
+        global terminal_route_runway_change_label is terminal_route_gui:addlabel().
+        set terminal_route_runway_change_label:style:wordwrap to false.
         set terminal_route_runway_change_button:onclick to {
             if terminal_route_runway_change_allowed(terminal_route) {
                 set terminal_route_runway_change_request to terminal_route_runway_popup:value.
@@ -188,18 +206,28 @@ function update_terminal_route_gui {
         terminal_route_gui:show().
     }
 
-    set terminal_route_phase_label:text to ("Target: " + terminal_route_debug["target_location"] + " runway " + terminal_route_debug["target_runway"] + " | " + terminal_route_debug["phase"] + " | " + terminal_route_debug["side"] + " | laps " + terminal_route_debug["hold_laps"]).
+    // Booleans read as words, not True / False.
+    local brake_text is "off".
+    if terminal_route_debug["airbrake"] {
+        set brake_text to "on".
+        if terminal_route_debug["glide_active"] {
+            set brake_text to round(100*terminal_route_debug["brake_fraction"]) + "% " +
+                round(terminal_route_debug["brake_angle"]) + " deg".
+        }
+    }
+    local gear_text is "up". if terminal_route_debug["gear"] { set gear_text to "down". }
+    set terminal_route_phase_label:text to (terminal_route_debug["target_location"] + " runway " + terminal_route_debug["target_runway"] + " | " + terminal_route_debug["phase"] + " | " + terminal_route_debug["side"] + " | laps " + terminal_route_debug["hold_laps"]).
     set terminal_route_distance_label:text to ("Target / remaining: " + round(terminal_route_debug["target_distance"]) + " / " + round(terminal_route_debug["remaining_distance"]) + " m").
     set terminal_route_altitude_label:text to ("Altitude now / target: " + round(ship:altitude) + " / " + round(terminal_route_debug["target_altitude"]) + " m").
     set terminal_route_vs_label:text to ("Vertical speed now / target: " + round(ship:verticalspeed,1) + " / " + round(terminal_route_debug["desired_vertical_speed"],1) + " m/s").
     set terminal_route_energy_label:text to ("Energy margin / target: " + round(terminal_route_debug["energy_margin"]) + " / " + round(terminal_route_debug["target_energy"]) + " m").
     set terminal_route_command_label:text to ("AoA / bank / bias: " + round(terminal_route_debug["target_aoa"],1) + " / " + round(dap["aoa"]["target_bank"],1) + " / " + round(terminal_route_debug["pitch_bias"],1) + " deg").
-    set terminal_route_controls_label:text to ("Throttle: " + round(terminal_route_debug["throttle"],2) + " | brake: " + terminal_route_debug["airbrake"] + " | gear: " + terminal_route_debug["gear"]).
+    set terminal_route_controls_label:text to ("Throttle " + round(terminal_route_debug["throttle"],2) + " | airbrake " + brake_text + " | gear " + gear_text).
     set terminal_route_pid_lable:text to ("PID log: " + terminal_route_debug["Pid_log"]).
     if terminal_route_runway_change_allowed(terminal_route) {
-        set terminal_route_runway_change_label:text to ("Runway: " + runway_nr + " selected — change available").
+        set terminal_route_runway_change_label:text to ("Runway " + runway_nr + " selected | change available").
     }else{
-        set terminal_route_runway_change_label:text to ("Runway: " + runway_nr + " selected — CHANGE LOCKED").
+        set terminal_route_runway_change_label:text to ("Runway " + runway_nr + " selected | change locked").
     }
 }
 // Fast startup selection requires no impact prediction or trajectory solve.
@@ -407,10 +435,14 @@ function create_reentry_display {
     set abort_flag to false.
     set end to false.
     
-    global reentry_gui to gui(680).
-
-    pos_gui_window_style(reentry_gui,680).
-    set reentry_gui:style:width to 680.
+    // Top-anchored like the ascent display: the setup rows plus the chart are
+    // 940 px tall, which runs off a 1080p screen from the default mid-screen top.
+    global reentry_gui to pos_gui_new(680,40).
+    global return_setup_rows is list().
+    global return_setup_expanded is true.
+    function return_setup_apply {
+        for setup_widget in return_setup_rows { set setup_widget:visible to return_setup_expanded. }
+    }
 
     reentry_gui:show().
     // GUI Setup
@@ -441,6 +473,7 @@ function create_reentry_display {
             for w in reentry_gui:WIDGETS {
                 w:SHOW().
             }
+            return_setup_apply().
         }
     }
     set minb:onclick to minimizecheck@.
@@ -462,9 +495,11 @@ function create_reentry_display {
     SET toggels_box:STYLE:WIDTH TO 640.
 
     GLOBAL dap_mode_box IS toggels_box:ADDHLAYOUT().
-    SET dap_mode_box:STYLE:WIDTH TO 105.
+    SET dap_mode_box:STYLE:WIDTH TO 125.
     GLOBAL dap_mode_text IS dap_mode_box:ADDLABEL("<b>DAP</b>"). 
     set dap_mode_text:style:margin:v to -3.
+    set dap_mode_text:style:width to 40.
+    set dap_mode_text:style:wordwrap to false.
     ascent_display_label_style(dap_mode_text,12).
     GLOBAL dap_mode_menu IS dap_mode_box:addpopupmenu().
     set dap_mode_menu:style:margin:v to -3.
@@ -488,9 +523,11 @@ function create_reentry_display {
     }
 
 GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
-    SET Reentry_mode_box:STYLE:WIDTH TO 105.
+    SET Reentry_mode_box:STYLE:WIDTH TO 125.
     GLOBAL Reentry_mode_text IS Reentry_mode_box:ADDLABEL("<b>Mode</b>"). 
     set Reentry_mode_text:style:margin:v to -3.
+    set Reentry_mode_text:style:width to 40.
+    set Reentry_mode_text:style:wordwrap to false.
     ascent_display_label_style(Reentry_mode_text,12).
     GLOBAL Reentry_mode_menu IS Reentry_mode_box:addpopupmenu().
     set Reentry_mode_menu:style:margin:v to -3.
@@ -501,11 +538,20 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
     Reentry_mode_menu:addoption("Man").
     Reentry_mode_menu:addoption("Ex").
     set Reentry_mode_menu:index to 0.
+    local return_setup_button is toggels_box:addbutton("SETUP").
+    set return_setup_button:style:width to 90.
+    set return_setup_button:onclick to {
+        set return_setup_expanded to not return_setup_expanded.
+        return_setup_apply().
+        if return_setup_expanded { return_setup_show_selection(). }
+    }.
     local deorbit_help is reentry_gui:addlabel("AUTO: plan + execute | Ex: execute next node | Man: pilot deorbit").
+    return_setup_rows:add(deorbit_help).
     set deorbit_help:style:wordwrap to true.
     set deorbit_help:style:width to 640.
     if hasnode {
-        reentry_gui:addlabel("Next node: " + round(nextnode:deltav:mag,1) + " m/s; UT " + round(nextnode:time,1)).
+        local next_node_label is reentry_gui:addlabel("Next node: " + round(nextnode:deltav:mag,1) + " m/s; UT " + round(nextnode:time,1)).
+        return_setup_rows:add(next_node_label).
     }
 
     toggels_box:addspacing(8).
@@ -515,6 +561,7 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
 
     // Target setup occupies its own row in the 680px ascent-sized window.
     local return_target_setup is reentry_gui:addhlayout().
+    return_setup_rows:add(return_target_setup).
     set return_target_setup:style:width to 640.
     // Location Selection Popup Menu
     local location_box is return_target_setup:addhlayout().
@@ -569,7 +616,14 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
         for runway in available_runways {
             runway_popup:addoption(runway).
         }
-        if available_runways:length > 0 { set runway_popup:index to 0. }
+        if available_runways:length > 0 {
+            set runway_popup:index to 0.
+            // Once flying, open on the runway in use, not the first in the list.
+            if confirm_in and selected_location = Location {
+                local current_index is available_runways:indexof(runway_nr).
+                if current_index > 0 { set runway_popup:index to current_index. }
+            }
+        }
         if not body_is_kerbin() and defined landing_catalog and landing_catalog:haskey(selected_location) {
             local record is landing_catalog[selected_location].
             set lat_field:text to "" + round(record["lat"], 4).
@@ -580,6 +634,7 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
 
     if not body_is_kerbin() {
         local coordinate_row is reentry_gui:addhlayout().
+        return_setup_rows:add(coordinate_row).
         set coordinate_row:style:width to 640.
         local lat_label is coordinate_row:addlabel("Lat").
         ascent_display_label_style(lat_label, 12).
@@ -605,11 +660,34 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
     local ok_button is ok_box:addbutton("OK").
     ok_box:show().
 
+    // The automatic target search can change the site after confirmation.
+    function return_setup_show_selection {
+        if not confirm_in or not location_to_runways:haskey(Location) { return. }
+        set location_popup:index to location_to_runways:keys:indexof(Location).
+        update_runway_options().
+    }
+
+    // OK during TEAM: hand the selected runway to the guidance loop, which
+    // applies its own commit lock and rebuilds the route.
+    function return_request_runway_change {
+        if step <> "TEAM" or not (defined terminal_route) { return. }
+        if location_popup:value <> Location {
+            set Lastest_status to "Runway change: only runways at " + Location + " during TEAM".
+            return.
+        }
+        set terminal_route_runway_change_request to runway_popup:value.
+        flight_log_event("terminal_runway_change_request","from="+runway_nr+"|to="+runway_popup:value+"|source=main_page").
+    }
+
     // Function to confirm and capture the inputs
     function confirm_inputs {
         // Confirmation commits this run's site and mode. Start a new POS3 run
         // to select another site; DAP manual/ABORT remain available in flight.
-        if confirm_in { return. }
+        // During TEAM another runway at the same site can still be chosen.
+        if confirm_in {
+            return_request_runway_change().
+            return.
+        }
         if not location_to_runways:haskey(location_popup:value) or runway_popup:value = "" { return. }
         set Location to location_popup:value.
         set runway_nr to runway_popup:value.
@@ -801,6 +879,8 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
             }
         }
     }
+    set return_setup_expanded to false.
+    return_setup_apply().
     
 }
 
@@ -984,41 +1064,15 @@ function reentry_lsit_terminal_path {
 }
 
 function create_main_gui{
-    global poseidon_gui_main to gui(440).
-    pos_gui_window_style(poseidon_gui_main,440).
-    set poseidon_gui_main:style:width to 440.
+    global poseidon_gui_main to pos_gui_new(440).
     set poseidon_gui_main:skin:popupmenuitem:wordwrap to false.
-
+    pos_gui_title(poseidon_gui_main,"POSEIDON OPERATING SYSTEM").
     poseidon_gui_main:show().
-    // GUI Setup
-    local Title_BOX is poseidon_gui_main:addhbox().
-    set poseidon_gui_main:style:hstretch to true.
-    set gui_titel to "POSEIDON OPERATING SYSTEM".
-    set titel to Title_BOX:addlabel(gui_titel).
-    set titel:style:align to ("LEFT").
-    set titel:text to "<size=16><b>"+gui_titel+"</b></size>".
 
-
-    GLOBAL Main_toggels_box IS poseidon_gui_main:ADDHLAYOUT().
-    SET Main_toggels_box:STYLE:WIDTH TO 400.
-
-    GLOBAL main_dap_mode_box IS Main_toggels_box:ADDHLAYOUT().
-    SET main_dap_mode_box:STYLE:WIDTH TO 140.
-    GLOBAL main_dap_mode_text IS main_dap_mode_box:ADDLABEL("<b>DAP</b>"). 
-    set main_dap_mode_text:style:width to 44.
-    set main_dap_mode_text:style:wordwrap to false.
-    set main_dap_mode_text:style:margin:v to -3.
-    GLOBAL main_dap_mode_menu IS main_dap_mode_box:addpopupmenu().
-    set main_dap_mode_menu:style:margin:v to -3.
-    SET main_dap_mode_menu:STYLE:WIDTH TO 80.
-    SET main_dap_mode_menu:STYLE:HEIGHT TO 25.
-    SET main_dap_mode_menu:STYLE:ALIGN TO "center".
-    main_dap_mode_menu:addoption("AUTO").
-    main_dap_mode_menu:addoption("CSS").
-    main_dap_mode_menu:addoption("OFF").
-    Main_toggels_box:addspacing(8).
+    local dap_row is pos_gui_row(poseidon_gui_main,"DAP",70).
+    GLOBAL main_dap_mode_menu IS pos_gui_popup(dap_row["row"],list("AUTO","CSS","OFF"),110).
     set main_dap_mode_menu:onchange to main_update_dap@.
-    
+
     function main_update_dap {
         parameter decoy is 1.
         if main_step = "manual_log" {
@@ -1038,684 +1092,165 @@ function create_main_gui{
         }
     }
 
-    // Give program names their own row without widening the whole menu.
-    local Programm_box is poseidon_gui_main:addhlayout().
-    local Programm_label is Programm_box:addlabel("<b>Program</b>").
-    SET Programm_label:STYLE:width TO 70.
-    set Programm_label:style:wordwrap to false.
-    local Programm_popup is Programm_box:addpopupmenu().
-    SET Programm_popup:STYLE:HEIGHT TO 25.
-    SET Programm_popup:STYLE:width TO 310.
-    set Programm_popup:style:wordwrap to false.
-    Programm_popup:addoption("Select program").
-    Programm_popup:addoption("Manual Flight Logging").
-    Programm_popup:addoption("Launch").
-    Programm_popup:addoption("Aerobraking").
-    Programm_popup:addoption("Landing").
-    Programm_popup:addoption("Vacuum Landing (Suborbital)").
-    Programm_popup:addoption("Vacuum Landing (Convenient)").
-    Programm_popup:addoption("Vacuum Ascent").
-    Programm_popup:addoption("Orbital Maneuvering").
-    Programm_popup:addoption("Docking").
-    Programm_popup:addoption("Undock and Depart").
-    Programm_popup:addoption("Delta-v Budget").
-    set Programm_popup:onchange to changeProgramm@.
-
-    function changeProgramm{
-        parameter decoy is 1.
-        if Programm_popup:value = "Select program" { set main_step to "ask_Step". }
-        if Programm_popup:value = "Manual Flight Logging" { set main_step to "manual_log". }
-        if Programm_popup:value = "Launch"{
-            set main_step to "POS1".
-        }
-        if Programm_popup:value = "Aerobraking"{
-            set main_step to "Aerobrake".
-        }
-        if Programm_popup:value = "Landing"{
-            set main_step to "POS3".
-        }
-        if Programm_popup:value = "Vacuum Landing (Suborbital)"{
-            set main_step to "POS4".
-        }
-        if Programm_popup:value = "Vacuum Landing (Convenient)"{
-            set main_step to "POS5".
-        }
-        if Programm_popup:value = "Vacuum Ascent"{
-            set main_step to "POS6".
-        }
-        if Programm_popup:value = "Orbital Maneuvering"{
-            set main_step to "OM1".
-        }
-        if Programm_popup:value = "Docking"{
-            set main_step to "POS2".
-        }
-        if Programm_popup:value = "Undock and Depart"{
-            set main_step to "Undock".
-        }
-        if Programm_popup:value = "Delta-v Budget"{
-            set main_step to "Budget".
-        }
-    }
-    global manual_log_status is poseidon_gui_main:addlabel("Manual flight: select Manual Flight Logging").
+    // Program names get their own row, wide enough for the longest entry.
+    local program_row is pos_gui_row(poseidon_gui_main,"Program",70).
+    local program_names is pos_program_names().
+    local program_steps is lex("Select program","ask_Step","Manual Flight Logging","manual_log","Launch","POS1",
+        "Aerobraking","Aerobrake","Landing","POS3","Vacuum Landing (Suborbital)","POS4",
+        "Vacuum Landing (Convenient)","POS5","Vacuum Ascent","POS6","Rocket Ascent","POS6","Orbital Maneuvering","OM1",
+        "Docking","POS2","Undock and Depart","Undock","Delta-v Budget","Budget").
+    local Programm_popup is pos_gui_popup(program_row["row"],program_names,350).
+    global pos_program_menu_state is lex("popup",Programm_popup,"body",ship:body:name).
+    set Programm_popup:onchange to {
+        parameter selected_program.
+        set main_step to program_steps[selected_program].
+    }.
+    global manual_log_status is pos_gui_note(poseidon_gui_main,"Manual flight: select Manual Flight Logging").
     global manual_log_stop is poseidon_gui_main:addbutton("Stop manual recording").
     set manual_log_stop:visible to false.
     set manual_log_stop:onclick to {
         set main_step to "ask_Step".
         set Programm_popup:index to 0.
     }.
-
 }
-function get_inputs_rsvp {
-    // Initialize GUI and variables
-    local rsvp_gui is GUI(400, 300).
-    pos_gui_window_style(rsvp_gui,400).
-    set rsvp_gui:style:width to 400.
-    set rsvp_gui:style:height to 300.
 
+// The POS6 entry is a vacuum ascent on an airless body and a rocket ascent
+// where there is air (Duna), so name it for what it does there.
+function pos_ascent_program_name {
+    if ship:body:atm:exists { return "Rocket Ascent". }
+    return "Vacuum Ascent".
+}
+
+function pos_program_names {
+    return list("Select program","Manual Flight Logging","Launch","Aerobraking","Landing",
+        "Vacuum Landing (Suborbital)","Vacuum Landing (Convenient)",pos_ascent_program_name(),
+        "Orbital Maneuvering","Docking","Undock and Depart","Delta-v Budget").
+}
+
+// Rebuild the program menu only after a change of body.
+function pos_program_menu_sync {
+    if not(defined pos_program_menu_state) { return. }
+    if pos_program_menu_state["body"] = ship:body:name { return. }
+    set pos_program_menu_state["body"] to ship:body:name.
+    local program_menu is pos_program_menu_state["popup"].
+    program_menu:clear().
+    for program_name in pos_program_names() { program_menu:addoption(program_name). }
+    set program_menu:index to 0.
+}
+
+function get_inputs_rsvp {
+    local rsvp_gui is pos_gui_new(440,240).
     local confirm_in is false.
     local cancel_in is false.
+    pos_gui_title(rsvp_gui,"Orbital maneuvering: RSVP").
+    // Every row uses the same caption and popup widths so the menus line up.
+    local target_type_row is pos_gui_row(rsvp_gui,"Target type",140).
+    local target_type_menu is pos_gui_popup(target_type_row["row"],list("Body","Vessel"),260).
+    local target_row is pos_gui_row(rsvp_gui,"Target",140).
+    local target_menu is target_row["row"]:addpopupmenu().
+    set target_menu:style:width to 260.
+    set target_menu:style:wordwrap to false.
+    local nodes_row is pos_gui_row(rsvp_gui,"Nodes",140).
+    local nodes_menu is pos_gui_popup(nodes_row["row"],list("both","first"),260).
+    local orbit_type_row is pos_gui_row(rsvp_gui,"Final orbit",140).
+    local orbit_type_menu is pos_gui_popup(orbit_type_row["row"],list("circular","elliptical","none"),260).
+    local orientation_row is pos_gui_row(rsvp_gui,"Orbit direction",140).
+    local orientation_menu is pos_gui_popup(orientation_row["row"],list("prograde","retrograde"),260).
+    local rsvp_message is pos_gui_message(rsvp_gui).
+    local rsvp_buttons is pos_gui_buttons(rsvp_gui,"OK","Cancel").
+    local ok_button is rsvp_buttons["primary"].
 
-    rsvp_gui:show().
-    
-    // Title
-    local title_box is rsvp_gui:addhbox().
-    set title_box:style:hstretch to true.
-    set title_box:style:margin:v to 10.
-    local title_label is title_box:addlabel("<size=18><b>Orbital Maneuvering Inputs</b></size>").
-    title_box:show().
-
-    // Input Fields
-    local input_box is rsvp_gui:addvbox().
-    set input_box:style:margin:v to 10.
-    set input_box:style:margin:h to 10.
-
-    // Target Field
-    local target_box is input_box:addhlayout().
-    local target_label is target_box:addlabel("Target:").
-    local target_menu is target_box:addpopupmenu().
-    
-    set target_menu:onchange to {
-        parameter new_value.
-        set OM_Target to new_value.
-    }.
-    target_box:show().
-
-    // Target Type Selector
-    local target_type_box is input_box:addhlayout().
-    local target_type_label is target_type_box:addlabel("Target Type:").
-    local target_type_menu is target_type_box:addpopupmenu().
-    target_type_menu:addoption("Body").
-    target_type_menu:addoption("Vessel").
-    
-    set target_type_menu:onchange to {
-        parameter new_value.
-        set OM_Target_type to new_value.
-        update_target_options(target_type_menu:value).
-    }.
-    target_type_box:show().
-
-    // Nodes Selector
-    local nodes_box is input_box:addhlayout().
-    local nodes_label is nodes_box:addlabel("Nodes:").
-    local nodes_menu is nodes_box:addpopupmenu().
-    nodes_menu:addoption("both").
-    nodes_menu:addoption("first").
-    set nodes_menu:onchange to {
-        parameter new_value.
-        set OM_Nodes to new_value.
-    }.
-    nodes_box:show().
-
-    // Orbit Type Selector
-    local orbit_type_box is input_box:addhlayout().
-    local orbit_type_label is orbit_type_box:addlabel("Orbit Type:").
-    local orbit_type_menu is orbit_type_box:addpopupmenu().
-    orbit_type_menu:addoption("circular").
-    orbit_type_menu:addoption("elliptical").
-    orbit_type_menu:addoption("none").
-    set orbit_type_menu:onchange to {
-        parameter new_value.
-        set OM_Orbit_Type to new_value.
-    }.
-    orbit_type_box:show().
-
-    // Orbit Orientation Selector
-    local orbit_orientation_box is input_box:addhlayout().
-    local orbit_orientation_label is orbit_orientation_box:addlabel("Orbit Orientation:").
-    local orbit_orientation_menu is orbit_orientation_box:addpopupmenu().
-    orbit_orientation_menu:addoption("prograde").
-    orbit_orientation_menu:addoption("retrograde").
-
-    set orbit_orientation_menu:onchange to {
-        parameter new_value.
-        set OM_Orbit_Orientation to new_value.
-    }.
-    orbit_orientation_box:show().
-
-    input_box:show().
-
-    // OK Button to Finalize Inputs
-    local ok_button_box is rsvp_gui:addhbox().
-    set ok_button_box:style:margin:v to 15.
-    local ok_button is ok_button_box:addbutton("OK").
-    set ok_button:onclick to {
-        set confirm_in to true.
-        rsvp_gui:hide().
-    }.
-
-    local cancel_button is ok_button_box:addbutton("Cancel").
-    set cancel_button:onclick to {
-        set cancel_in to true.
-        rsvp_gui:hide().
-    }.
-    ok_button_box:show().
-
-    // Function to dynamically update target options
+    // Refill the target list when the target type changes.
     function update_target_options {
         parameter target_type.
-
-        target_menu:clear(). // Clear the existing options
-        
+        target_menu:clear().
         if target_type = "Body" {
-            // Add all celestial bodies
-            for bleh in buildlist("bodies") {
-                target_menu:addoption(bleh:name).
-            }
-        } else if target_type = "Vessel" {
-            // Add all active vessels
-            List Targets in all_vessels.
-            for listed_vessel in all_vessels{
-                target_menu:addoption(listed_vessel:name).
-            }
+            for body_entry in buildlist("bodies") { target_menu:addoption(body_entry:name). }
+        } else {
+            list targets in all_vessels.
+            for listed_vessel in all_vessels { target_menu:addoption(listed_vessel:name). }
+        }
+        if target_menu:options:length > 0 {
+            set target_menu:index to 0.
+            set rsvp_message:text to "".
+            set ok_button:enabled to true.
+        } else {
+            set rsvp_message:text to "No "+target_type:tolower+" is available as a target.".
+            set ok_button:enabled to false.
         }
     }
-
-    // Initialize the Target options for the default Target Type
-    update_target_options(target_type_menu:value ).
-
-    // Wait for confirmation
-    until confirm_in or cancel_in {
-        wait 0.01.
-    }
-
+    update_target_options("Body").
+    set target_type_menu:onchange to { parameter new_value. update_target_options(new_value). }.
+    set ok_button:onclick to { set confirm_in to true. }.
+    set rsvp_buttons["secondary"]:onclick to { set cancel_in to true. }.
+    rsvp_gui:show().
+    wait until confirm_in or cancel_in.
     if cancel_in {
-        clearscreen.
+        rsvp_gui:dispose().
         return false.
     }
-
-    // Return the finalized inputs
     set OM_Target to target_menu:value.
     set OM_Target_type to remove_spaces(target_type_menu:value).
     set OM_Nodes to remove_spaces(nodes_menu:value).
     set OM_Orbit_Type to remove_spaces(orbit_type_menu:value).
-    set OM_Orbit_Orientation to remove_spaces( orbit_orientation_menu:value).
-
-    clearscreen.
+    set OM_Orbit_Orientation to remove_spaces(orientation_menu:value).
+    rsvp_gui:dispose().
     return true.
 }
 
-
-function check_om_nodes{
-
-
-
-
-CLEARSCREEN.
-SET TERMINAL:WIDTH TO 45.
-SET TERMINAL:HEIGHT TO 23.
-PRINT "+-------------------------------------------+".
-PRINT "|Execute>                                   |".
-PRINT "+-------------------------------------------+".
-PRINT "|                                           |".
-PRINT "|                                           |".
-PRINT "|                                           |".
-PRINT "|                                           |".
-PRINT "|                                           |".
-PRINT "|                                           |".
-PRINT "+-------------------------------------------+".
-PRINT "|Type the name of the field you want to     |".
-PRINT "|change, then type the value you want       |".
-PRINT "|the field to hold and press enter.         |".
-PRINT "|Type 'go' to end script.                   |".
-PRINT "|                                           |".
-PRINT "|EXAMPLE: typing 'Target' will change       |".
-PRINT "|the prompt from ':>' to ':Target:>'        |".
-PRINT "|and the thing that you type will go to     |".
-PRINT "|the 'Target' field after enter is pressed. |".
-PRINT "+-------------------------------------------+".
-
-LOCAL fields IS LEXICON(
-    "Execute",LEXICON("maxLength",7,"col",12,"row",1,"str","True","isNum",FALSE,"inFunction",terminal_input_string@)
-
-).
-LOCAL exitWords IS LIST(
-	"ok",
-	"start",
-	"affirmative",
-	"go",
-	"enter"
-).
-LOCAL prompt IS ":> ".
-LOCAL terminalData IS LIST(prompt).
-LOCAL terminalRowStart IS 5.
-LOCAL termPos IS 0.
-LOCAL inField IS "".
-LOCAL inFunction IS terminal_input_string@.
-LOCAL fieldStr IS "".
-LOCAL maxIn IS 45.
-FOR key IN fields:KEYS {
-	LOCAL field IS fields[key].
-	PRINT (field["str"]) AT(field["col"],field["row"]).
-}
-LOCAL quit IS FALSE.
-RCS OFF.
-UNTIL quit OR RCS {
-	SET termPos TO 0.
-	FOR line in terminalData {
-		SET termPos TO termPos + 1.
-		PRINT "|" + line:PADRIGHT(43) + "|" AT(0,terminalRowStart + termPos).
-	}
-	LOCAL indentation IS terminalData[terminalData:LENGTH - 1]:LENGTH + 1.
-	LOCAL inString IS inFunction(indentation,terminalRowStart + termPos,MIN(44 - indentation,maxIn),fieldStr).
-	SET terminalData[terminalData:LENGTH - 1] TO terminalData[terminalData:LENGTH - 1] + inString.
-	
-	IF inField <> "" {
-		LOCAL field IS fields[inField].
-		SET field["str"] TO inString.
-		PRINT (field["str"]):PADRIGHT(maxIn - 1) AT(field["col"],field["row"]).
-		terminalData:ADD(prompt).
-		SET inField TO "".
-		SET maxIn TO 45.
-		SET inFunction TO terminal_input_string@.
-		SET fieldStr TO "".
-	} ELSE IF fields:HASKEY(inString) {
-		SET inField TO inString.
-		LOCAL field IS fields[inField].
-		SET maxIn TO field["maxLength"].
-		SET inFunction TO field["inFunction"].
-		SET fieldStr TO field["str"].
-		terminalData:ADD(":" + inString + prompt).
-	} ELSE IF exitWords:CONTAINS(inString) {
-		SET quit TO TRUE.
-	} ELSE {
-		terminalData:ADD(" Not a valid field or command!").
-		terminalData:ADD(prompt).
-	}
-	UNTIL terminalData:LENGTH <= 6 {
-		terminalData:REMOVE(0).
-	} 
-}
-set OM_Execute to fields["Execute"]["str"].
-
-clearscreen.
-
-}
+// Returns the chosen command label, or "Cancel".
 function get_om_mode {
-    // Keep the selector compact while giving every command label room to fit.
-    local OM_gui is GUI(500, 190).
-    pos_gui_window_style(OM_gui,500).
-    set OM_gui:style:width to 500.
-    set OM_gui:style:height to 190.
-
+    local mode_gui is pos_gui_new(460,260).
     local confirm_in is false.
-
-    OM_gui:show().
-    
-    // Title
-    local title_box is OM_gui:addhbox().
-    set title_box:style:hstretch to true.
-    set title_box:style:margin:v to 6.
-    local title_label is title_box:addlabel("<size=18><b>Orbital Maneuvering Mode selector</b></size>").
-    title_box:show().
-
-    // Input Fields
-    local input_box is OM_gui:addvbox().
-    set input_box:style:margin:v to 4.
-    set input_box:style:margin:h to 10.
-    set input_box:style:hstretch to true.
-
-    // Keep the label and the full-width menu on a single readable row.
-    local OM_MODE_box is input_box:addhlayout().
-    set OM_MODE_box:style:hstretch to true.
-    local OM_MODE_label is OM_MODE_box :addlabel("OM MODE:").
-    set OM_MODE_label:style:width to 90.
-    set OM_MODE_label:style:wordwrap to false.
-    set OM_gui:skin:popupmenuitem:wordwrap to false.
-    local OM_MODE_menu is OM_MODE_box :addpopupmenu().
-    set OM_MODE_menu:style:width to 350.
-    set OM_MODE_menu:style:hstretch to true.
-    set OM_MODE_menu:style:wordwrap to false.
-    set OM_gui:skin:popupmenuitem:wordwrap to false.
-    OM_MODE_menu:addoption("RSVP").
-    OM_MODE_menu:addoption("Rendezvous").
-    OM_MODE_menu:addoption("Execute node").
-    for command in pos_om_catalog() { OM_MODE_menu:addoption(command["label"]). }
-
-    set OM_MODE_menu:onchange to {
-        parameter new_value.
-        set OM_Mode to new_value.
-    }.
-    OM_MODE_box :show().
-
-    input_box:show().
-
-    // OK Button to Finalize Inputs
-    local ok_button_box is OM_gui:addhbox().
-    set ok_button_box:style:margin:v to 6.
-    local ok_button is ok_button_box:addbutton("OK").
-    set ok_button:onclick to {
-        set confirm_in to true.
-        OM_gui:hide().
-    }.
-    ok_button_box:show().
-
-
-
-
-    // Wait for confirmation
-    until confirm_in {
-        wait 0.01.
-    }
-    clearscreen.
-    // Return the finalized inputs
-    return OM_MODE_menu:value.
+    local cancelled is false.
+    pos_gui_title(mode_gui,"Orbital maneuvering").
+    pos_gui_note(mode_gui,"Choose a maneuver. The next window asks for its inputs.").
+    local mode_row is pos_gui_row(mode_gui,"Maneuver",80).
+    local mode_names is list("RSVP","Rendezvous","Execute node").
+    for command in pos_om_catalog() { mode_names:add(command["label"]). }
+    set mode_gui:skin:popupmenuitem:wordwrap to false.
+    local mode_menu is pos_gui_popup(mode_row["row"],mode_names,340).
+    local mode_buttons is pos_gui_buttons(mode_gui,"OK","Cancel").
+    set mode_buttons["primary"]:onclick to { set confirm_in to true. }.
+    set mode_buttons["secondary"]:onclick to { set cancelled to true. }.
+    mode_gui:show().
+    wait until confirm_in or cancelled.
+    local chosen_mode is mode_menu:value.
+    if cancelled { set chosen_mode to "Cancel". }
+    mode_gui:dispose().
+    return chosen_mode.
 }
 
 function get_rendezvous_target {
-    local rendezvous_gui is GUI(420,220).
-    pos_gui_window_style(rendezvous_gui,420).
+    local rendezvous_gui is pos_gui_new(440,220).
     local confirmed is false.
     local was_cancelled is false.
-    rendezvous_gui:show().
-    local row is rendezvous_gui:addhbox().
-    row:addlabel("<size=18><b>Same-body rendezvous target</b></size>").
-    local target_row is rendezvous_gui:addhlayout().
-    target_row:addlabel("Vessel:").
-    local target_menu is target_row:addpopupmenu().
-    target_menu:addoption("None").
+    pos_gui_title(rendezvous_gui,"Same-body rendezvous").
+    local target_row is pos_gui_row(rendezvous_gui,"Vessel",80).
+    local target_names is list("None").
     list targets in all_vessels.
     for rendezvous_candidate in all_vessels {
         if rendezvous_candidate <> ship and rendezvous_candidate:body = ship:body {
-            target_menu:addoption(rendezvous_candidate:name).
+            target_names:add(rendezvous_candidate:name).
         }
     }
-    local button_row is rendezvous_gui:addhbox().
-    local ok_button is button_row:addbutton("Plan and execute").
-    // Keep the primary action visibly unavailable until a real vessel is selected.
-    if target_menu:value = "None" { set ok_button:text to "Select a vessel first". }
+    local target_menu is pos_gui_popup(target_row["row"],target_names,340).
+    if target_names:length = 1 { pos_gui_note(rendezvous_gui,"No other vessel is orbiting "+ship:body:name+"."). }
+    local rendezvous_buttons is pos_gui_buttons(rendezvous_gui,"Select a vessel first","Cancel").
+    local ok_button is rendezvous_buttons["primary"].
+    // The primary action stays unavailable until a real vessel is selected.
+    set ok_button:enabled to false.
     set target_menu:onchange to {
         parameter selected_vessel_name.
-        if target_menu:value = "None" { set ok_button:text to "Select a vessel first". }
-        else { set ok_button:text to "Plan and execute". }
+        set ok_button:enabled to selected_vessel_name <> "None".
+        set ok_button:text to choose "Plan and execute" if selected_vessel_name <> "None" else "Select a vessel first".
     }.
-    set ok_button:onclick to {
-        if target_menu:value <> "None" { set confirmed to true. rendezvous_gui:hide(). }
-    }.
-    local cancel_button is button_row:addbutton("Cancel").
-    set cancel_button:onclick to { set was_cancelled to true. set confirmed to true. rendezvous_gui:hide(). }.
-    until confirmed { wait 0.01. }
+    set ok_button:onclick to { set confirmed to true. }.
+    set rendezvous_buttons["secondary"]:onclick to { set was_cancelled to true. set confirmed to true. }.
+    rendezvous_gui:show().
+    wait until confirmed.
+    local chosen_vessel is target_menu:value.
+    rendezvous_gui:dispose().
     if was_cancelled { return "CANCELLED". }
-    return target_menu:value.
-}
-function get_inputs_Periapsis {
-    // Initialize GUI and variables
-    local Periapsis_gui is GUI(360, 190).
-    pos_gui_window_style(Periapsis_gui,360).
-
-    local confirm_in is false.
-    local cancel_in is false.
-
-    Periapsis_gui:show().
-    
-    // Title
-    local title_box is Periapsis_gui:addhbox().
-    set title_box:style:hstretch to true.
-    set title_box:style:margin:v to 4.
-    local title_label is title_box:addlabel("<size=18><b>Orbital Maneuvering Periapsis</b></size>").
-    title_box:show().
-
-    // Input Fields
-    local input_box is Periapsis_gui:addvbox().
-    set input_box:style:margin:v to 4.
-    set input_box:style:margin:h to 8.
-
-    // Target Type Selector
-    local Periapsis_box is input_box:addhlayout().
-    local Periapsis_label is Periapsis_box :addlabel("location:").
-    local Periapsis_menu is Periapsis_box :addpopupmenu().
-    Periapsis_menu:addoption("Apoapsis").
-    Periapsis_menu:addoption("Periapsis").
-
-    // Target Type Selector
-    local Periapsis_alt_box is input_box:addhlayout().
-    local Periapsis_alt_label is Periapsis_alt_box:addlabel("Periapsis alt:").
-    local Periapsis_alt_menu is Periapsis_alt_box:addtextfield().
- 
-    Periapsis_alt_box:addlabel("Meters").
-    local validation_message is input_box:addlabel("").
-    set Periapsis_alt_menu:onchange to { set validation_message:text to "". }.
-
-    Periapsis_box :show().
-
-    input_box:show().
-
-    // OK Button to Finalize Inputs
-    local ok_button_box is Periapsis_gui:addhbox().
-    set ok_button_box:style:margin:v to 4.
-    local ok_button is ok_button_box:addbutton("OK").
-    set ok_button:onclick to {
-        local value is Periapsis_alt_menu:text:tonumber(-1).
-        if value > 0 {
-            set confirm_in to true.
-            Periapsis_gui:hide().
-        } else { set validation_message:text to "Enter a valid altitude greater than 0 meters.". }
-
-    }.
-    local cancel_button is ok_button_box:addbutton("Cancel").
-    set cancel_button:onclick to { set cancel_in to true. Periapsis_gui:hide(). }.
-    ok_button_box:show().
-
-
-
-
-    // Wait for confirmation
-    until confirm_in or cancel_in { wait 0.1. }
-    if cancel_in { clearscreen. return "CANCELLED". }
-    clearscreen.
-    // Return the finalized inputs
-    return list(Periapsis_menu:value,Periapsis_alt_menu:text).
-}
-function get_inputs_circliurisation {
-    // Initialize GUI and variables
-    local circliurisation_gui is GUI(360, 170).
-    pos_gui_window_style(circliurisation_gui,360).
-
-    local confirm_in is false.
-    local cancel_in is false.
-
-    circliurisation_gui:show().
-    
-    // Title
-    local title_box is circliurisation_gui:addhbox().
-    set title_box:style:hstretch to true.
-    set title_box:style:margin:v to 4.
-    local title_label is title_box:addlabel("<size=18><b>Orbital Maneuvering Circularization</b></size>").
-    title_box:show().
-
-    // Input Fields
-    local input_box is circliurisation_gui:addvbox().
-    set input_box:style:margin:v to 4.
-    set input_box:style:margin:h to 8.
-
-    // Target Type Selector
-    local circliurisation_box is input_box:addhlayout().
-    local circliurisation_label is circliurisation_box :addlabel("location:").
-    local circliurisation_menu is circliurisation_box :addpopupmenu().
-    circliurisation_menu:addoption("Periapsis").
-    circliurisation_menu:addoption("Apoapsis").
-
-
-
-
-    circliurisation_box :show().
-
-    input_box:show().
-
-    // OK Button to Finalize Inputs
-    local ok_button_box is circliurisation_gui:addhbox().
-    set ok_button_box:style:margin:v to 4.
-    local ok_button is ok_button_box:addbutton("OK").
-    set ok_button:onclick to {
-        set confirm_in to true.
-        circliurisation_gui:hide().
-    }.
-    local cancel_button is ok_button_box:addbutton("Cancel").
-    set cancel_button:onclick to { set cancel_in to true. circliurisation_gui:hide(). }.
-    ok_button_box:show().
-
-
-
-
-    // Wait for confirmation
-    until confirm_in or cancel_in { wait 0.1. }
-    if cancel_in { clearscreen. return "CANCELLED". }
-    clearscreen.
-    // Return the finalized inputs
-    return circliurisation_menu:value.
-}
-function get_inputs_Apoapsis {
-    // Initialize GUI and variables
-    local Apoapsis_gui is GUI(360, 190).
-    pos_gui_window_style(Apoapsis_gui,360).
-
-    local confirm_in is false.
-    local cancel_in is false.
-
-    Apoapsis_gui:show().
-    
-    // Title
-    local title_box is Apoapsis_gui:addhbox().
-    set title_box:style:hstretch to true.
-    set title_box:style:margin:v to 4.
-    local title_label is title_box:addlabel("<size=18><b>Orbital Maneuvering Apoapsis</b></size>").
-    title_box:show().
-
-    // Input Fields
-    local input_box is Apoapsis_gui:addvbox().
-    set input_box:style:margin:v to 4.
-    set input_box:style:margin:h to 8.
-
-    // Target Type Selector
-    local Apoapsis_box is input_box:addhlayout().
-    local Apoapsis_label is Apoapsis_box :addlabel("location:").
-    local Apoapsis_menu is Apoapsis_box :addpopupmenu().
-    Apoapsis_menu:addoption("Periapsis").
-    Apoapsis_menu:addoption("Apoapsis").
-
-
-    // Target Type Selector
-    local Apoapsis_alt_box is input_box:addhlayout().
-    local Apoapsis_alt_label is Apoapsis_alt_box:addlabel("Apoapsis alt:").
-    local Apoapsis_alt_menu is Apoapsis_alt_box:addtextfield().
- 
-    Apoapsis_alt_box:addlabel("Meters").
-    local validation_message is input_box:addlabel("").
-    set Apoapsis_alt_menu:onchange to { set validation_message:text to "". }.
-
-    Apoapsis_box :show().
-
-    input_box:show().
-
-    // OK Button to Finalize Inputs
-    local ok_button_box is Apoapsis_gui:addhbox().
-    set ok_button_box:style:margin:v to 4.
-    local ok_button is ok_button_box:addbutton("OK").
-    set ok_button:onclick to {
-        local value is Apoapsis_alt_menu:text:tonumber(-1).
-        if value > 0 {
-            set confirm_in to true.
-            Apoapsis_gui:hide().
-        } else { set validation_message:text to "Enter a valid altitude greater than 0 meters.". }
-    }.
-    local cancel_button is ok_button_box:addbutton("Cancel").
-    set cancel_button:onclick to { set cancel_in to true. Apoapsis_gui:hide(). }.
-    ok_button_box:show().
-
-
-
-
-    // Wait for confirmation
-    until confirm_in or cancel_in { wait 0.1. }
-    if cancel_in { clearscreen. return "CANCELLED". }
-    clearscreen.
-    // Return the finalized inputs
-    return list(Apoapsis_menu:value,Apoapsis_alt_menu:text).
-}
-function get_inputs_Inclination {
-    // Initialize GUI and variables
-    local Inclination_gui is GUI(360, 190).
-    pos_gui_window_style(Inclination_gui,360).
-
-    local confirm_in is false.
-    local cancel_in is false.
-
-    Inclination_gui:show().
-    
-    // Title
-    local title_box is Inclination_gui:addhbox().
-    set title_box:style:hstretch to true.
-    set title_box:style:margin:v to 4.
-    local title_label is title_box:addlabel("<size=18><b>Orbital Maneuvering Inclination</b></size>").
-    title_box:show().
-
-    // Input Fields
-    local input_box is Inclination_gui:addvbox().
-    set input_box:style:margin:v to 4.
-    set input_box:style:margin:h to 8.
-
-    // Target Type Selector
-    local Inclination_box is input_box:addhlayout().
-    local Inclination_label is Inclination_box :addlabel("location:").
-    local Inclination_menu is Inclination_box :addpopupmenu().
-    Inclination_menu:addoption("Descending").
-    Inclination_menu:addoption("Ascending").
-
-
-    // Target Type Selector
-    local Inclination_alt_box is input_box:addhlayout().
-    local Inclination_alt_label is Inclination_alt_box:addlabel("Inclination Deg:").
-    local Inclination_alt_menu is Inclination_alt_box:addtextfield().
- 
-    Inclination_alt_box:addlabel("Degrees").
-    local validation_message is input_box:addlabel("").
-    set Inclination_alt_menu:onchange to { set validation_message:text to "". }.
-
-    Inclination_box :show().
-
-    input_box:show().
-
-    // OK Button to Finalize Inputs
-    local ok_button_box is Inclination_gui:addhbox().
-    set ok_button_box:style:margin:v to 4.
-    local ok_button is ok_button_box:addbutton("OK").
-    set ok_button:onclick to {
-        local value is Inclination_alt_menu:text:tonumber(-1).
-        if value >= 0 and value <= 180 {
-            set confirm_in to true.
-            Inclination_gui:hide().
-        } else { set validation_message:text to "Enter an inclination from 0 to 180 degrees.". }
-    }.
-    local cancel_button is ok_button_box:addbutton("Cancel").
-    set cancel_button:onclick to { set cancel_in to true. Inclination_gui:hide(). }.
-    ok_button_box:show().
-
-
-
-
-    // Wait for confirmation
-    until confirm_in or cancel_in { wait 0.1. }
-    if cancel_in { clearscreen. return "CANCELLED". }
-    clearscreen.
-    // Return the finalized inputs
-    return list(Inclination_menu:value,Inclination_alt_menu:text).
+    return chosen_vessel.
 }

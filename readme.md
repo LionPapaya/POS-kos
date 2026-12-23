@@ -36,6 +36,8 @@ The return program plans and executes a deorbit maneuver and guides the Poseidon
 
 On Kerbin the runway database is unchanged. The program can use a selected runway or pick a reachable one. Entry guidance controls angle of attack and bank to manage energy and range. It transitions into terminal-area energy management (TEAM), builds a route to the runway, aligns the approach, and manages airbrakes, landing gear, flare, and rollout.
 
+TEAM on Kerbin is a glide. It sizes the route to the energy available, sets the airbrake deploy angle continuously, adds S-turns when there is too much energy, and starts the engines only when even the shortest route cannot be glided, or to hold a minimum speed. Baikerbanur 20 has a mountain above its glideslope, so use Baikerbanur 02.
+
 On other atmospheric bodies the return GUI offers surveyed strips and accepts a latitude, longitude, and approach heading. POS measures slope, roughness, and water before committing to the deorbit. Where the air and terrain can support a runway approach, as on Laythe, it uses the same wheeled TEAM, flare, and rollout path.
 
 From Laythe orbit, run `RUNPATH("0:/POS_Laythe_Survey.ks").` to search the whole moon on an 8 km grid with 15° heading spacing. The optional arguments are grid spacing in km and heading spacing in degrees. The script leaves flight controls alone, writes a CSV to `0:/POS_surveys/`, and saves up to six dry strips as **Survey1** through **Survey6**. POS3 loads those saved sites without surveying them again and still checks lift and orbital reach before committing to a landing.
@@ -104,7 +106,7 @@ The scripts are intended for Kerbal Space Program 1.12.5 with kOS, Giulio Dondi'
 runpath("0:/POS.ks").
 ```
 
-The launcher chooses its initial program from the vessel's situation: stopped on a Kerbin runway it opens Launch, in flight inside an atmosphere it opens Landing, and otherwise (in space, or landed anywhere else, such as after a Laythe or Duna landing) it shows the program selector. Its program selector provides access to Launch, Landing, Aerobraking (manual pass, aerocapture and multi-pass campaign), Orbital Maneuvering, Docking, Undock and Depart, Delta-v Budget, vacuum landing, vacuum ascent, and manual flight recording. The control selector offers automatic guidance, control-stick steering (CSS), and OFF.
+The launcher chooses its initial program from the vessel's situation: stopped on a Kerbin runway it opens Launch, in flight inside an atmosphere it opens Landing, and otherwise (in space, or landed anywhere else, such as after a Laythe or Duna landing) it shows the program selector. Its program selector provides access to Launch, Landing, Aerobraking (manual pass, aerocapture and multi-pass campaign), Orbital Maneuvering, Docking, Undock and Depart, Delta-v Budget, vacuum landing, vacuum ascent (listed as Rocket Ascent on a body with an atmosphere, where only Duna is supported), and manual flight recording. The control selector offers automatic guidance, control-stick steering (CSS), and OFF.
 
 The scripts use the `0:/` archive path. Keep the libraries and images at the corresponding paths when copying the files.
 
