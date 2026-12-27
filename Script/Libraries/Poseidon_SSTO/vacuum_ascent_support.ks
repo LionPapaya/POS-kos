@@ -1,4 +1,5 @@
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_style.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/node_executor.ks").
 // Live vacuum ascent support routines. The main flight loop lives in the program entry script.
 
 // Supporting routines for the vacuum ascent entry script. Landing ends with
@@ -7,29 +8,59 @@ RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_style.ks").
 
 function vacuum_ascent_target_input {
     parameter ascent_config.
-    local result is lex("valid",false,"altitude",0,"inclination",0,"heading",0).
+    local result is lex("valid",false,"altitude",0,"inclination",0,"heading",0,"node",-1,"use_target",false).
     local dialog is pos_gui_new(460).
     pos_gui_title(dialog,"Vacuum ascent target orbit").
     local altitude_row is pos_gui_row(dialog,"Circular orbit altitude (m)",260).
     local altitude_field is altitude_row["row"]:addtextfield(ascent_config["default_orbit_altitude"]:tostring).
     local inclination_row is pos_gui_row(dialog,"Inclination (degrees, 0..180)",260).
     local inclination_field is inclination_row["row"]:addtextfield(ascent_config["default_inclination"]:tostring).
-    pos_gui_note(dialog,"Inclination doglegs are best effort; apoapsis node executes automatically.").
+    // The orbital plane is flown in a closed loop, so it can be any plane: an inclination, an
+    // inclination with a node (the launch waits for the site to pass under it) or the plane of
+    // the current target.
+    local node_row is pos_gui_row(dialog,"Ascending node (deg, blank = launch now)",260).
+    local node_field is node_row["row"]:addtextfield("").
+    local target_box is pos_gui_checkbox(dialog,"Match the plane of the current target",false).
+    if not hastarget { set target_box:enabled to false. }
+    pos_gui_note(dialog,"A node or a target plane makes the craft wait on the ground for the launch window.").
     local message is pos_gui_message(dialog).
     local done is false.
     local buttons is pos_gui_buttons(dialog,"Launch","Cancel").
     local launch is buttons["primary"].
     set launch:onclick to {
+        // Every click starts from nothing. A node typed before a rejected
+        // click must not turn a later "launch now" into a timed launch.
+        local entry is lex("valid",false,"altitude",0,"inclination",0,"heading",0,"node",-1,"use_target",false).
         local requested_orbit_altitude is altitude_field:text:tonumber(-1).
         local requested_inclination is inclination_field:text:tonumber(-1).
         local maximum_orbit_altitude is ship:body:soiradius-ship:body:radius.
         local computed_launch_heading is vacuum_ascent_launch_heading(requested_inclination,ship:geoposition:lat).
         if requested_orbit_altitude >= ascent_config["minimum_orbit_altitude"] and requested_orbit_altitude < maximum_orbit_altitude and
            requested_inclination >= 0 and requested_inclination <= 180 and computed_launch_heading >= 0 {
-            set result["altitude"] to requested_orbit_altitude.
-            set result["inclination"] to requested_inclination.
-            set result["heading"] to computed_launch_heading.
-            set result["valid"] to true.
+            set entry["altitude"] to requested_orbit_altitude.
+            set entry["inclination"] to requested_inclination.
+            set entry["heading"] to computed_launch_heading.
+            local node_text is node_field:text:trim.
+            if node_text <> "" {
+                local node_value is node_text:tonumber(-1).
+                if node_value < 0 or node_value >= 360 {
+                    set message:text to "The ascending node is 0 to 360 degrees, or blank.".
+                    return.
+                }
+                set entry["node"] to node_value.
+            }
+            if target_box:pressed {
+                if vacuum_plane_from_target():mag < 0.5 {
+                    set message:text to "The target must orbit "+ship:body:name+".".
+                    return.
+                }
+                set entry["use_target"] to true.
+            }
+            set entry["valid"] to true.
+            set result to entry.
+            flight_log_event("vacuum_ascent_target_input","altitude="+round(entry["altitude"])+"|inclination="+round(entry["inclination"],3)+
+                "|heading="+round(entry["heading"],2)+"|node="+round(entry["node"],3)+"|use_target="+entry["use_target"]+
+                "|timed="+(entry["node"] >= 0 or entry["use_target"])).
             set done to true.
         }else if computed_launch_heading < 0 {
             set message:text to "Enter an inclination from 0 to 180 degrees.".
@@ -54,7 +85,8 @@ function vacuum_ascent_config_for_body {
     local atmosphere_top is ship:body:atm:height.
     set merged["default_orbit_altitude"] to atmosphere_top+thin_config["default_orbit_above_atm"].
     set merged["minimum_orbit_altitude"] to atmosphere_top+thin_config["minimum_orbit_above_atm"].
-    for key in list("minimum_nerv_twr","prograde_blend_speed","maximum_ascent_duration") {
+    for key in list("minimum_nerv_twr","vertical_timeout","prograde_blend_speed","maximum_ascent_duration",
+        "initial_pitch","plane_gain_time","plane_max_yaw","plane_yaw_gain","plane_window_lead") {
         set merged[key] to thin_config[key].
     }
     set result["thin"] to true.
@@ -101,6 +133,31 @@ function vacuum_ascent_thrust_lost {
     local stop_reason is "thrust_lost_below_orbit".
     if ship:periapsis > ship:body:atm:height { set stop_reason to "thrust_lost_in_orbit". }
     vacuum_ascent_stop(mission,false,stop_reason).
+    return true.
+}
+
+// Airless moon: a NERV quits after the lift-off. The landing executive takes over (pdi_take_over): on to an
+// orbit on what is left, or down again. True when it did; the ascent is then over.
+function vacuum_ascent_airless_loss {
+    parameter mission.
+    if not list("vacuum_ascent_gear_retract","vacuum_ascent_nerv_climb","vacuum_ascent_pitch_and_accelerate"):contains(mission["phase"]) { return false. }
+    local nerv_thrust is vacuum_ascent_engine_state()["nerv_thrust"].
+    set mission["nerv_reference"] to max(mission["nerv_reference"],nerv_thrust).
+    if not vacuum_ascent_thrust_dropped(nerv_thrust,mission["nerv_reference"],AVES["ThinAtmosphereAscent"]["engine_loss_fraction"]) {
+        set mission["loss_since"] to -1.
+        return false.
+    }
+    if mission["loss_since"] < 0 { set mission["loss_since"] to time:seconds. }
+    if time:seconds-mission["loss_since"] < 0.5 { return false. }
+    set dapthrottle to 0.
+    rapiersoff().
+    flight_log_event("vacuum_ascent_engine_out","kind=nerv|phase="+mission["phase"]+"|nerv_thrust="+round(nerv_thrust,1)+
+        "|nerv_reference="+round(mission["nerv_reference"],1)+"|altitude="+round(ship:altitude,1)+
+        "|radar_altitude="+round(alt:radar,1)+"|vertical_speed="+round(ship:verticalspeed,2)+
+        "|apoapsis="+round(ship:apoapsis,1)+"|action=landing_executive").
+    mission["gui"]:hide().
+    set vacuum_ascent_active to false.
+    pdi_take_over(mission["nerv_reference"]).
     return true.
 }
 
@@ -394,6 +451,16 @@ function vacuum_ascent_plan_circularization {
     local desired_speed is vacuum_ascent_circular_speed(apoapsis_radius,ship:body:mu).
     local current_speed is velocityat(ship,node_ut):orbit:mag.
     set maneuver:prograde to max(0,desired_speed-current_speed).
+    if mission["plane_valid"] {
+        local plane_burn is vacuum_plane_apoapsis_burn(vacuum_plane_state(),mission["plane_normal"],ship:body:mu).
+        if plane_burn["valid"] {
+            set maneuver:prograde to max(0,plane_burn["prograde"]).
+            set maneuver:normal to plane_burn["normal"].
+        }
+        flight_log_event("vacuum_ascent_plane_burn","valid="+plane_burn["valid"]+"|prograde="+round(plane_burn["prograde"],2)+
+            "|normal="+round(plane_burn["normal"],2)+"|plane_change="+round(plane_burn["plane_change"],3)+
+            "|inclination="+round(ship:orbit:inclination,3)+"|node_inclination="+round(maneuver:orbit:inclination,3)).
+    }
     local node_adjustment_iteration is 0.
     // A fixed step per metre of error diverged around very small bodies.
     local periapsis_per_dv is vacuum_ascent_periapsis_per_dv(apoapsis_radius,ship:body:mu).
@@ -427,50 +494,34 @@ function vacuum_ascent_node_abort {
 }
 
 function vacuum_ascent_execute_node {
-    parameter mission, maneuver.
+    parameter mission, maneuver, purpose is "circularization".
     local ascent_config is mission["config"].
     local estimated_acceleration is max(0.001,ship:availablethrust/max(0.001,ship:mass)).
     local duration is maneuver:deltav:mag/estimated_acceleration+0.1.
     local initial_dv is maneuver:deltav.
     local node_dv is initial_dv:mag.
-    vacuum_ascent_phase(mission,"vacuum_ascent_coast","coasting to automatic circularization burn").
-    until maneuver:eta <= duration/2+ascent_config["node_coast_lead_time"] {
-        if mission["cancel"] {
-            local abort_warp is warp.
-            set warp to 0.
-            flight_log_event("vacuum_ascent_node_coast_exit","reason=pilot_cancelled|warp_before="+
-                abort_warp+"|eta="+maneuver:eta).
-            return false.
-        }
+    vacuum_ascent_phase(mission,"vacuum_ascent_coast","coasting to automatic "+purpose+" burn").
+    // The DAP steers in vector mode; the shared coast warps, realigns and waits.
+    local coast_guard is {
+        if mission["cancel"] { return "pilot_cancelled". }
+        return "".
+    }.
+    local coast_tick is {
+        parameter coast_phase, pointing_error.
         set dap["vector"]["targetVector"] to maneuver:deltav.
         set dapthrottle to 0.
-        vacuum_ascent_tick(mission,0,vang(maneuver:deltav,ship:facing:vector),false,node_dv,maneuver:eta).
-        if maneuver:eta > duration/2+ascent_config["node_coast_lead_time"]+10 {
-            warpto(maneuver:time-duration/2-ascent_config["node_coast_lead_time"]).
-        }
-        wait 0.1.
-    }
-    local coast_warp is warp.
-    set warp to 0.
-    flight_log_event("vacuum_ascent_node_coast_exit","reason=alignment_ready|warp_before="+
-        coast_warp+"|eta="+maneuver:eta).
-    local alignment_deadline is min(maneuver:time-duration/2,time:seconds+ascent_config["node_alignment_timeout"]).
-    until vang(maneuver:deltav,ship:facing:vector) <= ascent_config["node_alignment_error"] {
-        if mission["cancel"] { return vacuum_ascent_node_abort(mission,maneuver,"pilot_cancelled"). }
-        if time:seconds >= alignment_deadline { return vacuum_ascent_node_abort(mission,maneuver,"alignment_timeout"). }
-        set dap["vector"]["targetVector"] to maneuver:deltav.
-        set dapthrottle to 0.
-        vacuum_ascent_tick(mission,0,vang(maneuver:deltav,ship:facing:vector),false,node_dv,maneuver:eta).
-        wait 0.
-    }
-    until maneuver:eta <= duration/2 {
-        if mission["cancel"] { return vacuum_ascent_node_abort(mission,maneuver,"pilot_cancelled"). }
-        set dap["vector"]["targetVector"] to maneuver:deltav.
-        set dapthrottle to 0.
-        vacuum_ascent_tick(mission,0,vang(maneuver:deltav,ship:facing:vector),false,node_dv,maneuver:eta).
-        wait 0.
-    }
-    vacuum_ascent_phase(mission,"vacuum_ascent_circularize","executing automatic circularization node").
+        vacuum_ascent_tick(mission,0,pointing_error,false,node_dv,maneuver:eta).
+    }.
+    local coast is pos_node_coast(maneuver,duration/2,lex("steer",false,"guard",coast_guard,"tick",coast_tick,
+        "ignition_error",ascent_config["node_alignment_error"],"burn_s",duration,"title","Ascent "+purpose+" burn")).
+    local coast_reason is "alignment_ready".
+    if not coast["ok"] { set coast_reason to coast["reason"]. }
+    if coast_reason = "pilot_abort" { set coast_reason to "pilot_cancelled". }
+    if coast_reason = "not_aligned" { set coast_reason to "alignment_timeout". }
+    flight_log_event("vacuum_ascent_node_coast_exit","reason="+coast_reason+"|warp_before="+
+        coast["warp_before"]+"|eta="+maneuver:eta).
+    if not coast["ok"] { return vacuum_ascent_node_abort(mission,maneuver,coast_reason). }
+    vacuum_ascent_phase(mission,"vacuum_ascent_circularize","executing automatic "+purpose+" node").
     // Flights 85, 136 and 170 stopped 0.25 m/s short on Minmus, which left the
     // periapsis 350-500 m low and outside the orbit tolerance.
     local completion_dv is vacuum_ascent_node_completion_dv(ship:body:radius+ship:apoapsis,ship:body:mu,
@@ -497,5 +548,81 @@ function vacuum_ascent_execute_node {
         "|completion_dv="+round(completion_dv,3)+"|periapsis="+round(ship:periapsis,1)+
         "|apoapsis="+round(ship:apoapsis,1)).
     remove maneuver.
+    return true.
+}
+
+// Turn the finished orbit into the plane asked for when it is still off and the turn is cheap.
+// The orbit already counts as reached: a trim that does not work out only leaves it as it is.
+function vacuum_ascent_trim_plane {
+    parameter mission.
+    if not mission["plane_valid"] { return false. }
+    local ascent_config is mission["config"].
+    local trim is vacuum_plane_trim_burn(vacuum_plane_state(),mission["plane_normal"],ship:orbit:period,ascent_config["plane_trim_wait"]).
+    local decision is "burn".
+    if trim["angle"] <= ascent_config["plane_trim_angle"] { set decision to "in_plane". }
+    else if not trim["valid"] { set decision to "no_crossing". }
+    else if trim["dv"] > ascent_config["plane_trim_dv"] { set decision to "too_expensive". }
+    flight_log_event("vacuum_ascent_plane_trim","decision="+decision+"|angle="+round(trim["angle"],3)+"|dv="+round(trim["dv"],2)+
+        "|wait_s="+round(trim["wait"],0)+"|inclination="+round(ship:orbit:inclination,3)).
+    if decision <> "burn" { return false. }
+    local maneuver is node(time:seconds+trim["wait"],0,trim["normal"],trim["prograde"]).
+    add maneuver.
+    wait 0.
+    local done is vacuum_ascent_execute_node(mission,maneuver,"plane trim").
+    flight_log_event("vacuum_ascent_plane_trimmed","done="+done+"|angle="+
+        round(vang(vacuum_plane_ship_normal(vacuum_plane_state()),mission["plane_normal"]),3)+
+        "|inclination="+round(ship:orbit:inclination,3)+"|periapsis="+round(ship:periapsis,1)+"|apoapsis="+round(ship:apoapsis,1)).
+    return done.
+}
+
+// Thrust direction for a pitch above the horizon. With a target plane the azimuth follows the
+// closed-loop plane law; otherwise it is the fixed launch heading.
+function vacuum_ascent_aim {
+    parameter mission, pitch_value.
+    if not mission["plane_valid"] { return heading(mission["launch_heading"],pitch_value,0):vector. }
+    local ascent_config is mission["config"].
+    local state is vacuum_plane_state().
+    local horizontal is vacuum_plane_aim(state,mission["plane_normal"],
+        ascent_config["plane_gain_time"],ascent_config["plane_max_yaw"],ascent_config["plane_yaw_gain"]).
+    set mission["launch_heading"] to vacuum_plane_heading(state,horizontal).
+    if time:seconds >= mission["next_plane_log"] {
+        set mission["next_plane_log"] to time:seconds+10.
+        local current_normal is vacuum_plane_ship_normal(state).
+        flight_log_event("vacuum_ascent_plane_state","heading="+round(mission["launch_heading"],1)+
+            "|cross_speed="+round(vdot(state["velocity"],mission["plane_normal"]),1)+
+            "|offset_m="+round(state["radius"]*vdot(state["up"],mission["plane_normal"]),0)+
+            "|plane_error_deg="+round(vang(current_normal,mission["plane_normal"]),2)+
+            "|inclination="+round(ship:orbit:inclination,3)+"|altitude="+round(ship:altitude,0)).
+    }
+    local up_part is vacuum_plane_raw_direction(state,state["up"]).
+    local horizontal_raw is vacuum_plane_raw_direction(state,horizontal).
+    return (horizontal_raw*cos(pitch_value)+up_part*sin(pitch_value)):normalized.
+}
+
+// Wait on the ground, on rails, until the target plane passes under the site (less the climb
+// time). Returns false if the pilot cancelled.
+function vacuum_ascent_wait_for_window {
+    parameter mission.
+    local lead_time is mission["config"]["plane_window_lead"].
+    if lead_time < 0 {
+        // The NERVs may be off on the ground: count what they would give.
+        local ready_thrust is 0.
+        for nerv in ship:partstitledpattern("LV-N") { set ready_thrust to ready_thrust+nerv:possiblethrustat(0). }
+        set lead_time to vacuum_plane_lead(sqrt(ship:body:mu/ship:body:radius),ready_thrust/max(0.001,ship:mass)).
+    }
+    local window is vacuum_plane_window(vacuum_plane_state(),mission["plane_normal"],lead_time).
+    if not window["valid"] { return true. }
+    local launch_ut is time:seconds+window["wait"].
+    flight_log_event("vacuum_ascent_window","wait_s="+round(window["wait"],0)+"|plane_spread_deg="+round(window["spread"],2)+
+        "|lead_s="+round(lead_time,1)).
+    vacuum_ascent_phase(mission,"vacuum_ascent_window","waiting on the ground for the launch window").
+    until time:seconds >= launch_ut {
+        if mission["cancel"] { set warp to 0. return false. }
+        local remaining is launch_ut-time:seconds.
+        set mission["display"]:text to "Launch window in "+round(remaining/60,1)+" min (plane "+mission["plane_mode"]+")".
+        if remaining > 30 and warp = 0 { warpto(launch_ut-20). }
+        wait 0.5.
+    }
+    set warp to 0.
     return true.
 }

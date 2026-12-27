@@ -84,6 +84,49 @@ function reentry_deorbit_admit {
     set Lastest_status to "Landing method: " + landing_admission["method"].
     return true.
 }
+// With too little fuel for the full reserve the burn is planned again with half of it. The craft
+// glides to the runway: flights 728, 729 and 731 used 5 to 47 LF after the burn. A go-around may
+// then be impossible, but without this the craft stays in orbit for good (flight 738, 226 LF).
+function reentry_deorbit_use_reserve {
+    parameter cfg.
+    if deorbit_low_fuel or cfg["lf_reserve_units"] > 200 { return false. }
+    if deorbit_usable_dv(ship:mass,ship:liquidfuel,ship_isp(),cfg) > 200 { return false. }
+    set deorbit_low_fuel to true.
+    set deorbit_scan_active to false.
+    set Lastest_status to "Little fuel: planning again with 100 LF for the approach".
+    print Lastest_status.
+    hudtext("Little fuel: this deorbit leaves 100 LF for the approach. ABORT stays in orbit.",30,2,20,yellow,false).
+    flight_log_event("deorbit_low_fuel","lf="+round(ship:liquidfuel,1)+"|mass="+round(ship:mass,2)+"|reserve=100").
+    return true.
+}
+// Nearly empty the craft is tail heavy: with 226 LF spread evenly and half of the monopropellant used
+// its centre of mass was 0.24 m aft of the usual place, and it departed at the TEAM handoff
+// (flight 740). The last LF then belongs in the tanks ahead of the centre of mass. 300 LF move it
+// by 0.16 m at most.
+function reentry_trim_nose_heavy {
+    if entry_trim_done { return. }
+    set entry_trim_done to true.
+    local front is list().
+    local back is list().
+    local to_move is 0.
+    for tank in ship:parts { for content in tank:resources {
+        if content:name = "LiquidFuel" and content:capacity > 20 and content:enabled {
+            if vdot(tank:position,ship:facing:vector) > 1 { front:add(tank). }
+            else if content:amount > 0.1 { back:add(tank). set to_move to to_move+content:amount. }
+        }
+    } }
+    // Distance from the root part back to the centre of mass; larger is more tail heavy.
+    local detail is "lf="+round(ship:liquidfuel,1)+"|mass="+round(ship:mass,2)+
+        "|root_ahead_m="+round(vdot(ship:rootpart:position,ship:facing:vector),3)+"|aft_lf="+round(to_move,1).
+    // Tanks the engines cannot draw from are ahead: fuel moved there would be lost to the approach.
+    if fuel_feed["split"] or ship:liquidfuel > 300 or landing_method <> "wheeled" or front:length = 0 or back:length = 0 {
+        flight_log_event("entry_fuel_trim","moved=False|"+detail).
+        return.
+    }
+    global entry_trim_pump is transferall("LiquidFuel",back,front).
+    set entry_trim_pump:active to true.
+    flight_log_event("entry_fuel_trim","moved=True|"+detail).
+}
 function reentry_deorbit_update {
     set console_mode to "DATA".
     local mode is reentry_deorbit_mode().
@@ -123,6 +166,7 @@ function reentry_deorbit_update {
             return.
         }
         set step to reentry_deorbit_phase(ship:apoapsis).
+        reentry_trim_nose_heavy().
         set substep to "".
         if envelope_duna_aero_coast() { flight_log_duna_rcs_policy(). }
         return.
@@ -148,6 +192,7 @@ function reentry_deorbit_update {
         reentry_deorbit_reject("requires_stable_closed_orbit"). return.
     }
     local cfg is deorbit_config().
+    if deorbit_low_fuel { set cfg["lf_reserve_units"] to 100. }
     if defined landing_method and landing_method = "powered" {
         set cfg["lf_reserve_units"] to max(cfg["lf_reserve_units"], landing_powered_lf).
     }
@@ -166,6 +211,7 @@ function reentry_deorbit_update {
         // Leave the configured terminal reserve or 20% of existing LF.
         // Accessible fuel and finite-burn progress are rechecked by the executor.
         set cfg["available_dv"] to deorbit_usable_dv(ship:mass,ship:liquidfuel,ship_isp(),cfg).
+        if cfg["available_dv"] <= 0 and reentry_deorbit_use_reserve(cfg) { return. }
         if cfg["available_dv"] <= 0 { reentry_deorbit_reject("insufficient_fuel_after_terminal_reserve"). return. }
         set cfg["lead_time"] to max(600,calculate_burn_time(min(cfg["max_dv"],cfg["available_dv"]),ship_isp(),ship:availablethrust)+90).
         if ship:body:name = "Duna" and defined landing_method and landing_method = "powered" and
@@ -188,6 +234,11 @@ function reentry_deorbit_update {
                 // Fall back to the established arc if the steeper search is empty.
                 cfg:add("steeper_periapsis_adjustment",-16000).
             }
+        }
+        if body_is_kerbin() {
+            cfg:add("landing_direction",runway_end:position-runway_start:position).
+            cfg:add("team_start_altitude",body_entry_gates()["solver_high"]).
+            cfg:add("team_upstream",calculate_distance_from_alt(runway_altitude+AVES["TEAMAltitude"],runway_altitude)).
         }
         set deorbit_scan to deorbit_begin(runway_start,cfg).
         set deorbit_scan["node_stamp"] to reentry_deorbit_node_stamp().
@@ -223,9 +274,20 @@ function reentry_deorbit_update {
             "|feasible="+deorbit_scan["feasible_count"]+"|last_rejection="+deorbit_scan["last_rejection"]+
             "|max_feasible_range_m="+deorbit_scan["max_feasible_range_m"]+
             "|coarse_range_m="+deorbit_scan["coarse_range_m"]+"|window_extensions="+deorbit_scan["window_extensions"]+
-            "|opposed_candidates="+deorbit_scan["opposed_count"]+"|periapsis_adjustment="+deorbit_scan["periapsis_adjustment"]).
+            "|opposed_candidates="+deorbit_scan["opposed_count"]+"|team_scan="+deorbit_scan["cfg"]:haskey("team_upstream")+"|periapsis_adjustment="+deorbit_scan["periapsis_adjustment"]).
         if reentry_deorbit_nodes_changed(deorbit_scan) {
             reentry_deorbit_reject("nodes_changed_during_search"). return.
+        }
+        if not plan["valid"] and deorbit_scan["fuel_only_count"] > 0 and reentry_deorbit_use_reserve(cfg) { return. }
+        // The reserve cannot be cut any further. A pass to the runway itself may still
+        // cost less, on an eccentric orbit above all. The fuel limit stays the same.
+        if not plan["valid"] and deorbit_scan["fuel_only_count"] > 0 and deorbit_scan["cfg"]:haskey("team_upstream") {
+            local fuel_only_passes is deorbit_scan["fuel_only_count"].
+            set deorbit_scan to deorbit_runway_search(deorbit_scan).
+            flight_log_event("deorbit_runway_search","reason=fuel_only_rejection|fuel_only_passes="+fuel_only_passes+
+                "|available_dv="+round(deorbit_scan["cfg"]["available_dv"],1)+"|started="+(not deorbit_scan["done"])+
+                "|reserve_lf="+cfg["lf_reserve_units"]).
+            if not deorbit_scan["done"] { return. }
         }
         if not plan["valid"] { reentry_deorbit_reject(plan["reason"]). return. }
         if hasnode { reentry_deorbit_reject("nodes_changed_during_search"). return. }
@@ -239,11 +301,14 @@ function reentry_deorbit_update {
         if plan:haskey("runway_heading_error") {
             set runway_track_detail to "|runway_heading_error="+round(plan["runway_heading_error"],2).
         }
+        if plan:haskey("team_point") { set runway_track_detail to runway_track_detail+"|team_point="+plan["team_point"]. }
         flight_log_event("deorbit_plan_ready","node_ut="+plan["node_ut"]+"|dv="+plan["delta_v"]+
             "|entry_ut="+plan["entry_ut"]+"|entry_speed="+plan["entry_speed"]+
             "|entry_angle="+plan["entry_angle"]+"|range_m="+plan["range_m"]+
             "|preferred_range_m="+plan["preferred_range_m"]+"|crossrange_m="+plan["crossrange_m"]+
-            "|predicted_pe="+planned_node:orbit:periapsis+runway_track_detail).
+            "|predicted_pe="+planned_node:orbit:periapsis+
+            "|node_vector_error="+round(node_result["vector_error"],4)+"|node_tries="+node_result["tries"]+
+            runway_track_detail).
     } else if mode <> "Ex" {
         reentry_deorbit_reject("unknown_deorbit_mode"). return.
     }
@@ -286,6 +351,7 @@ function reentry_deorbit_update {
             deorbit_remove_owned_node(maneuver).
             dap:setup().
             set step to reentry_deorbit_phase(ship:apoapsis).
+            reentry_trim_nose_heavy().
             set substep to "partial_deorbit".
             set Lastest_status to "Partial deorbit: recovering on actual entry state".
             flight_log_event("deorbit_partial_entry","reason="+outcome["reason"]+
@@ -299,6 +365,7 @@ function reentry_deorbit_update {
     }
     dap:setup().
     set step to reentry_deorbit_phase(ship:apoapsis).
+    reentry_trim_nose_heavy().
     set substep to "".
     set Lastest_status to "Deorbit complete; coasting to entry guidance".
 }
@@ -319,33 +386,44 @@ function deorbit_remove_owned_node {
     }
 }
 
+// Why the node built for a plan cannot be used any more; "" while it can.
+function deorbit_node_lost {
+    parameter maneuver.
+    if step <> "Deorbit" or not running { return "planning_cancelled". }
+    if not deorbit_node_next(maneuver) { return "node_changed". }
+    return "".
+}
+
 function deorbit_node {
     parameter plan.
+    // Read the planned velocity before the node exists: afterwards kOS may
+    // answer with the orbit behind the node.
+    local planned_velocity is velocityat(ship,plan["node_ut"]):orbit.
+    local impulse is -planned_velocity:normalized*plan["delta_v"].
+    // KSP measures a node against the orbit of this moment, and that of an
+    // active craft moves a little between two readings (0.014 m/s in flight
+    // 748). A 1 m/s probe scaled that up with the burn and flight 746 was
+    // refused, so the probe is as large as the burn.
+    local probe is max(1,plan["delta_v"]).
     local maneuver is node(plan["node_ut"],0,0,0).
     add maneuver.
-    set maneuver:prograde to 1.
+    set maneuver:prograde to probe.
     wait 0.
-    if step <> "Deorbit" or not running {
+    local lost is deorbit_node_lost(maneuver).
+    if lost <> "" {
         deorbit_remove_owned_node(maneuver).
-        return lex("valid",false,"reason","planning_cancelled").
+        return lex("valid",false,"reason",lost).
     }
-    if not deorbit_node_next(maneuver) {
-        deorbit_remove_owned_node(maneuver).
-        return lex("valid",false,"reason","node_changed").
-    }
-    local axis_prograde is maneuver:deltav.
+    local axis_prograde is maneuver:deltav/probe.
     set maneuver:prograde to 0.
-    set maneuver:radialout to 1.
+    set maneuver:radialout to probe.
     wait 0.
-    if step <> "Deorbit" or not running {
+    set lost to deorbit_node_lost(maneuver).
+    if lost <> "" {
         deorbit_remove_owned_node(maneuver).
-        return lex("valid",false,"reason","planning_cancelled").
+        return lex("valid",false,"reason",lost).
     }
-    if not deorbit_node_next(maneuver) {
-        deorbit_remove_owned_node(maneuver).
-        return lex("valid",false,"reason","node_changed").
-    }
-    local axis_radial is maneuver:deltav.
+    local axis_radial is maneuver:deltav/probe.
     local a is vdot(axis_prograde,axis_prograde).
     local b is vdot(axis_prograde,axis_radial).
     local c is vdot(axis_radial,axis_radial).
@@ -354,25 +432,31 @@ function deorbit_node {
         deorbit_remove_owned_node(maneuver).
         return lex("valid",false,"reason","node_axes_unavailable").
     }
-    local planned_velocity is velocityat(ship,plan["node_ut"]):orbit.
-    local impulse is -planned_velocity:normalized*plan["delta_v"].
-    local want_prograde is vdot(impulse,axis_prograde).
-    local want_radial is vdot(impulse,axis_radial).
-    set maneuver:prograde to (want_prograde*c-want_radial*b)/det.
-    set maneuver:radialout to (want_radial*a-want_prograde*b)/det.
-    wait 0.
-    if step <> "Deorbit" or not running {
-        deorbit_remove_owned_node(maneuver).
-        return lex("valid",false,"reason","planning_cancelled").
+    set maneuver:radialout to 0.
+    local missing is impulse.
+    local vector_error is -1.
+    local tries is 0.
+    until tries >= 5 {
+        set tries to tries+1.
+        local want_prograde is vdot(missing,axis_prograde).
+        local want_radial is vdot(missing,axis_radial).
+        set maneuver:prograde to maneuver:prograde+(want_prograde*c-want_radial*b)/det.
+        set maneuver:radialout to maneuver:radialout+(want_radial*a-want_prograde*b)/det.
+        wait 0.
+        set lost to deorbit_node_lost(maneuver).
+        if lost <> "" {
+            deorbit_remove_owned_node(maneuver).
+            return lex("valid",false,"reason",lost).
+        }
+        set missing to impulse-maneuver:deltav.
+        set vector_error to missing:mag.
+        if vector_error <= 0.1 {
+            return lex("valid",true,"node",maneuver,"vector_error",vector_error,"tries",tries).
+        }
     }
-    if not deorbit_node_next(maneuver) {
-        deorbit_remove_owned_node(maneuver).
-        return lex("valid",false,"reason","node_changed").
-    }
-    local vector_error is (maneuver:deltav-impulse):mag.
-    if vector_error > 0.1 {
-        deorbit_remove_owned_node(maneuver).
-        return lex("valid",false,"reason","node_vector_mismatch").
-    }
-    return lex("valid",true,"node",maneuver,"vector_error",vector_error).
+    flight_log_event("deorbit_node_mismatch","vector_error="+round(vector_error,4)+"|tries="+tries+
+        "|dv="+plan["delta_v"]+"|node_eta_s="+round(plan["node_ut"]-time:seconds,1)+
+        "|axis_prograde="+round(axis_prograde:mag,5)+"|axis_radial="+round(axis_radial:mag,5)).
+    deorbit_remove_owned_node(maneuver).
+    return lex("valid",false,"reason","node_vector_mismatch").
 }

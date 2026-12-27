@@ -5,7 +5,7 @@
 function aerobrake_prediction_tracker {
     return lex("bank",0,"aoa",0,"schedule",true,"changed_at",0,
         "reference_bank",0,"reference_aoa",0,"reference_schedule",true,
-        "last_start",-1).
+        "last_start",-1,"heat_pass",-1,"heat_grade",0).
 }
 
 function aerobrake_prediction_due {
@@ -63,7 +63,8 @@ function aerobrake_prediction_begin {
         "radius",SHIP:BODY:radius,"angularvel",SHIP:BODY:angularvel,
         "soi",SHIP:BODY:soiradius,
         "apoapsis",0,"periapsis",0,"outcome","running","start",start_note,
-        "step_s",step_s,"per_tick",per_tick,"heun",heun).
+        "step_s",step_s,"per_tick",per_tick,"heun",heun,
+        "heat",heat_forecast_new(),"heat_wait",0).
     if start_note = "no_entry" {
         // Periapsis above the interface: the pass leaves the orbit unchanged.
         set job["apoapsis"] to SHIP:apoapsis.
@@ -164,7 +165,17 @@ function aerobrake_prediction_single_step {
     set state to next_state.
     set job["state"] to state.
     set job["steps"] to job["steps"]+1.
-    if state["altitude"] < job["top"] { set job["entered"] to true. }
+    if state["altitude"] < job["top"] {
+        set job["entered"] to true.
+        // The temperatures along the way, at most every 4 s of the pass: they change slowly.
+        set job["heat_wait"] to job["heat_wait"]+dt.
+        if job["heat_wait"] >= 4 {
+            local heat_aoa is job["aoa"].
+            if job["schedule"] { set heat_aoa to AVES["EGAOA"](state["altitude"]). }
+            heat_forecast_add(job["heat"],state["altitude"],state["surfvel"]:mag,heat_aoa,job["heat_wait"]).
+            set job["heat_wait"] to 0.
+        }
+    }
     if state["altitude"] <= 0 {
         set job["status"] to "impact / stopped".
         set job["outcome"] to "impact".
@@ -242,6 +253,22 @@ function aerobrake_entry_state {
 }
 
 // ---------------------------------------------------------------------------
+// The side to bank to in the next pass: 1 turns the path left, -1 right. One side in every pass turned
+// the orbit from 1.5 to 18.7 degrees in four passes (flight 737). The side that brings the orbit
+// back to WANTED_INCLINATION is found with a small turn at the next periapsis.
+function aerobrake_bank_side {
+    parameter wanted_inclination.
+    local pass_ut is time:seconds+ship:orbit:eta:periapsis.
+    local up_there is (positionat(ship,pass_ut)-ship:body:position):normalized.
+    local along is velocityat(ship,pass_ut):orbit:normalized.
+    local to_the_right is vcrs(up_there,along).
+    local miss is list().
+    for turn in list(-0.02,0.02) {
+        miss:add(abs(vang(vcrs(along+to_the_right*turn,up_there),V(0,1,0))-wanted_inclination)).
+    }
+    return choose 1 if miss[0] < miss[1] else -1.
+}
+
 // Bank predictor-corrector. More bank (lift rotated down) holds the craft
 // deeper and lowers the exit apoapsis; less bank raises it. The bracket keeps
 // the largest bank known to leave Ap too high (lo) and the smallest bank
@@ -371,6 +398,40 @@ function aerobrake_default_pass_periapsis {
     return SHIP:BODY:atm:height*45/70.
 }
 
+// The wanted pass periapsis, or the lowest one above it whose pass keeps every part below its limit.
+function aerobrake_heat_periapsis {
+    parameter wanted, apoapsis_height, purpose.
+    local safe is heat_safe_periapsis(wanted,apoapsis_height,AVES["EGAOA"](wanted),SHIP:orbit:inclination).
+    flight_log_event("aerobrake_heat_periapsis","purpose="+purpose+"|wanted="+round(wanted)+
+        "|periapsis="+round(safe["periapsis"])+"|peak="+round(safe["peak"],3)+"|part="+safe["part"]+
+        "|limit="+heat_config["pass"]+"|apoapsis="+round(apoapsis_height)).
+    if purpose = "engage" and safe["periapsis"] > wanted {
+        hudtext("Pass periapsis raised to "+round(safe["periapsis"]/1000,1)+" km: too hot below",8,2,20,yellow,false).
+    } else if safe["peak"] > heat_config["pass"] {
+        hudtext("No periapsis inside the air is cool enough for this orbit",8,2,20,red,false).
+    }
+    return safe["periapsis"].
+}
+
+// Log the forecast peak heat once per pass, and warn the pilot once if it comes near a limit.
+function aerobrake_heat_report {
+    parameter tracker, job, pass_number.
+    if job["status"] = "running" or not job:haskey("heat") or job["heat"]["peak"] <= 0 { return. }
+    local peak is job["heat"]["peak"].
+    if tracker["heat_pass"] <> pass_number { set tracker["heat_grade"] to 0. }
+    local grade is 1.
+    if peak >= heat_config["warn"] { set grade to 2. }
+    if grade <= tracker["heat_grade"] { return. }
+    set tracker["heat_pass"] to pass_number.
+    set tracker["heat_grade"] to grade.
+    flight_log_event("aerobrake_heat_forecast","pass="+pass_number+"|peak="+round(peak,3)+"|part="+job["heat"]["part"]+
+        "|height="+round(job["heat"]["height"])+"|outcome="+job["outcome"]+"|bank="+round(job["bank"],1)+
+        "|periapsis="+round(SHIP:periapsis)).
+    if grade = 2 {
+        hudtext("HEAT: this pass brings the "+job["heat"]["part"]+" to "+round(100*peak)+" % of its limit",10,2,22,red,false).
+    }
+}
+
 // Default capture apoapsis: well clear of the atmosphere on any body.
 function aerobrake_default_capture_ap {
     return SHIP:BODY:atm:height*3+50000.
@@ -461,13 +522,17 @@ function aerobrake_burn_and_resume {
     parameter target_pe, purpose.
     aerobrake_release().
     local ok is aerobrake_apsis_burn(target_pe,purpose).
+    aerobrake_resume().
+    return ok.
+}
+
+function aerobrake_resume {
     set dap["dap_mode"] to "auto".
     set dap["str_mode"] to "aoa".
     dap:set_aoa_auto().
     set dap["aoa"]["base_pitch"] to 0.
     set dap["aoa"]["base_pitch_override"] to false.
     set dapthrottle to 0.
-    return ok.
 }
 
 // Read a km text field; fallback (metres) when empty or not a number.

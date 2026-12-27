@@ -123,8 +123,10 @@ function rendezvous_phasing_plan {
             local radius_here is r1:mag.
             local speed_squared is mu*(2/radius_here-1/semi_major).
             if speed_squared > 0 and phasing_period > 0 {
-                local other_apsis is 2*semi_major-radius_here.
-                local lowest is min(radius_here,other_apsis).
+                // The burn keeps the direction of flight. Away from an apsis that direction climbs or
+                // falls, and the periapsis lies below both the burn point and the far side.
+                local angular_momentum is vcrs(r1,v1:normalized*sqrt(speed_squared)):mag.
+                local lowest is semi_major*(1-sqrt(max(0,1-angular_momentum^2/(mu*semi_major)))).
                 if lowest >= floor_radius {
                     local burn_dv is v1:normalized*(sqrt(speed_squared)-v1:mag).
                     local arrival_ut is burn_ut+revolutions*phasing_period.
@@ -138,7 +140,7 @@ function rendezvous_phasing_plan {
                         set best_cost to cost+revolutions*4.
                         set result to lex("valid",true,"reason","ok","burn_ut",burn_ut,"burn_dv",burn_dv,
                             "arrival_ut",arrival_ut,"revolutions",revolutions,"period",phasing_period,
-                            "gap",arrival_gap,"cost",cost,"lead",lead_now).
+                            "gap",arrival_gap,"cost",cost,"lead",lead_now,"lowest_radius",lowest).
                     }
                 }
             }
@@ -174,16 +176,35 @@ function rendezvous_phasing_nodes {
         "|sma_gap_m="+round(semi_major_gap,0).
     if plan["valid"] {
         set detail to detail+"|lead_deg="+round(plan["lead"],2)+"|revolutions="+plan["revolutions"]+
-            "|burn_dv="+round(plan["burn_dv"]:mag,3)+"|cost="+round(plan["cost"],3)+"|gap_m="+round(plan["gap"],1).
+            "|burn_dv="+round(plan["burn_dv"]:mag,3)+"|cost="+round(plan["cost"],3)+"|gap_m="+round(plan["gap"],1)+
+            "|periapsis_m="+round(plan["lowest_radius"]-ship:body:radius)+"|floor_m="+round(plan["lowest_radius"]-floor_radius).
     }
     flight_log_event("rendezvous_phasing",detail).
     return plan.
 }
 
-// Predicted separation (m) at arrival_ut if the ship follows its current orbit.
+// Where to stop, seen from the target: STANDOFF metres back on the way the ship comes. Aimed at the
+// target itself, flight 739 stopped 14 m from another Poseidon, which is 22 m long.
+function rendezvous_stop_offset {
+    parameter target_vessel, arrival_ut, standoff, arrival_velocity.
+    local closing is arrival_velocity-velocityat(target_vessel,arrival_ut):orbit.
+    if closing:mag < 0.1 { set closing to velocityat(target_vessel,arrival_ut):orbit. }
+    return closing:normalized*(-standoff).
+}
+
+// Predicted distance (m) from the stopping place at arrival_ut if the ship follows its current orbit.
 function rendezvous_predicted_miss {
+    parameter target_vessel, arrival_ut, stop_offset.
+    return (positionat(ship,arrival_ut)-positionat(target_vessel,arrival_ut)-stop_offset):mag.
+}
+
+// Closest distance (m) to the target on the way to the arrival burn, for a path that is straight there.
+function rendezvous_clearance {
     parameter target_vessel, arrival_ut.
-    return (positionat(ship,arrival_ut)-positionat(target_vessel,arrival_ut)):mag.
+    local gap is positionat(ship,arrival_ut)-positionat(target_vessel,arrival_ut).
+    local closing is velocityat(ship,arrival_ut):orbit-velocityat(target_vessel,arrival_ut):orbit.
+    if closing:mag < 0.1 or vdot(gap,closing) <= 0 { return gap:mag. }
+    return vxcl(closing,gap):mag.
 }
 
 // Mid-course correction between the two transfer burns. The departure burn is
@@ -193,7 +214,7 @@ function rendezvous_predicted_miss {
 // the actual orbit, so its dv also absorbs whatever error remains. Needs the
 // arrival node as the next node. Returns the miss before/after and the dv.
 function rendezvous_midcourse {
-    parameter target_vessel, skip_miss_m, minimum_dv, maximum_dv.
+    parameter target_vessel, skip_miss_m, minimum_dv, maximum_dv, standoff is 0.
     local result is lex("applied",false,"miss_before",-1,"miss_after",-1,"dv",0,"reason","").
     if not hasnode {
         set result["reason"] to "no_arrival_node".
@@ -202,28 +223,45 @@ function rendezvous_midcourse {
     local arrival_ut is nextnode:time.
     // Predictions must not see the planned arrival node.
     for old_node in allnodes { remove old_node. }
-    set result["miss_before"] to rendezvous_predicted_miss(target_vessel,arrival_ut).
+    local stop_offset is rendezvous_stop_offset(target_vessel,arrival_ut,standoff,velocityat(ship,arrival_ut):orbit).
+    set result["miss_before"] to rendezvous_predicted_miss(target_vessel,arrival_ut,stop_offset).
     local lead_s is arrival_ut-time:seconds.
     if lead_s < 400 { set result["reason"] to "arrival_too_close". }
     else if result["miss_before"] < skip_miss_m { set result["reason"] to "miss_within_limit". }
+    // Near enough and clear of the target, only not at the chosen place: no burn for that.
+    // The size of a craft that is not loaded is unknown, so clear means nearly the standoff itself.
+    else if standoff > 0 and rendezvous_predicted_miss(target_vessel,arrival_ut,v(0,0,0)) < 1.5*standoff and
+        rendezvous_clearance(target_vessel,arrival_ut) > 0.9*standoff { set result["reason"] to "clear_of_target". }
     else {
         local correction_ut is time:seconds+max(150,min(600,lead_s*0.1)).
         local state_position is positionat(ship,correction_ut)-ship:body:position.
         local state_velocity is velocityat(ship,correction_ut):orbit.
-        local goal_position is positionat(target_vessel,arrival_ut)-ship:body:position.
+        local target_position is positionat(target_vessel,arrival_ut)-ship:body:position.
         local best_dv is v(0,0,0).
         local best_mag is 1e9.
-        for flip in list(false,true) {
-            local solution is rsvp:lambert(state_position,goal_position,arrival_ut-correction_ut,ship:body:mu,flip).
-            local candidate is solution:v1-state_velocity.
-            if candidate:mag < best_mag {
-                set best_mag to candidate:mag.
-                set best_dv to candidate.
+        // The correction changes the direction of the arrival, so the stopping place is set once more.
+        local aims is choose list(1,2) if standoff > 0 else list(1).
+        for aim in aims {
+            local arrival_velocity is v(0,0,0).
+            set best_mag to 1e9.
+            for flip in list(false,true) {
+                local solution is rsvp:lambert(state_position,target_position+stop_offset,arrival_ut-correction_ut,ship:body:mu,flip).
+                local candidate is solution:v1-state_velocity.
+                if candidate:mag < best_mag {
+                    set best_mag to candidate:mag.
+                    set best_dv to candidate.
+                    if standoff > 0 { set arrival_velocity to solution:v2. }
+                }
+            }
+            if standoff > 0 and aim = 1 {
+                set stop_offset to rendezvous_stop_offset(target_vessel,arrival_ut,standoff,arrival_velocity).
             }
         }
         set result["dv"] to best_mag.
-        if best_mag < minimum_dv or best_mag > maximum_dv {
-            set result["reason"] to "correction_dv_outside_limits".
+        if best_mag < max(minimum_dv,POS_NODE_MINIMUM_DV) {
+            set result["reason"] to "correction_below_minimum".
+        } else if best_mag > maximum_dv {
+            set result["reason"] to "correction_dv_above_maximum".
         } else {
             rsvp:create_maneuver(ship,correction_ut,best_dv).
             flight_log_event("rendezvous_midcourse_planned","ut="+round(correction_ut,1)+"|dv="+round(best_mag,3)+
@@ -236,11 +274,11 @@ function rendezvous_midcourse {
                 set result["reason"] to "applied".
             } else {
                 for old_node in allnodes { remove old_node. }
-                set result["reason"] to "correction_burn_failed".
+                set result["reason"] to choose "cancelled" if POS_NODE_LAST_REASON = "pilot_abort" else "correction_burn_failed".
             }
         }
     }
-    set result["miss_after"] to rendezvous_predicted_miss(target_vessel,arrival_ut).
+    set result["miss_after"] to rendezvous_predicted_miss(target_vessel,arrival_ut,stop_offset).
     // Rebuild the arrival burn from the actual orbit.
     local arrival_dv is velocityat(target_vessel,arrival_ut):orbit-velocityat(ship,arrival_ut):orbit.
     rsvp:create_maneuver(ship,arrival_ut,arrival_dv).
@@ -248,7 +286,8 @@ function rendezvous_midcourse {
     wait 0.
     flight_log_event("rendezvous_midcourse","reason="+result["reason"]+"|applied="+result["applied"]+
         "|miss_before_m="+round(result["miss_before"],1)+"|miss_after_m="+round(result["miss_after"],1)+
-        "|correction_dv="+round(result["dv"],3)+"|arrival_dv="+round(arrival_dv:mag,3)+
+        "|standoff_m="+standoff+"|correction_dv="+round(result["dv"],3)+
+        "|minimum_dv="+max(minimum_dv,POS_NODE_MINIMUM_DV)+"|arrival_dv="+round(arrival_dv:mag,3)+
         "|arrival_ut="+round(arrival_ut,1)).
     return result.
 }
@@ -322,7 +361,13 @@ function rendezvous_same_body {
 
     set Lastest_status to "Rendezvous transfer: mid-course correction".
     flight_log_event("rendezvous_departure_complete","").
-    rendezvous_midcourse(target_vessel,150,0.05,60).
+    if rendezvous_midcourse(target_vessel,50,0.05,60,100)["reason"] = "cancelled" {
+        // The arrival burn stays planned for the pilot.
+        set result["reason"] to "maneuver_execution_incomplete".
+        flight_log_event("rendezvous_burn_failed","reason=cancelled").
+        flight_log_capture_rendezvous(target_vessel,"failed",0,false).
+        return result.
+    }
     set Lastest_status to "Rendezvous transfer: matching target velocity".
     flight_log_capture_rendezvous(target_vessel,"arrival_burn",1,false).
     flight_log_tick("orbital_maneuver","rendezvous","arrival_burn").

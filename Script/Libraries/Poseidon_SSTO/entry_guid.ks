@@ -167,7 +167,9 @@ function check_if_entry_possible{
         if right_distance = 0 or left_distance = 0 or min_distance = 0 { return lex("is_inside",false,"error","entry probe failed: square reachability trajectory exceeded simulation altitude bound"). }
         local left_distance_t to left_distance["latlong"].
         local right_distance_t to right_distance["latlong"].
-        local hed is heading_between(left_distance_t,right_distance_t).
+        // Across the arrival course at the back edge itself; the course from
+        // the left to the right corner is a different compass angle near a pole.
+        local hed is heading_between(min_distance["latlong"],simstate["latlong"])+270.
         local dist is calcdistance_m(left_distance_t,right_distance_t)/6.
         local back_right is get_geoposition_along_heading(min_distance["latlong"],hed,dist).
         local back_left is get_geoposition_along_heading(min_distance["latlong"],hed+180,dist).

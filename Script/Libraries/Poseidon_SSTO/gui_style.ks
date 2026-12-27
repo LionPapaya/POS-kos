@@ -56,6 +56,8 @@ function pos_gui_window_style {
             set on_state:textcolor to pos_gui_colour("command").
         }
     }
+    // KSP's own toggle keeps a 40 pixel corner, which would be drawn over the next row.
+    set panel:skin:toggle:border:h to 1. set panel:skin:toggle:border:v to 1.
     set panel:skin:popupwindow:bg to "Libraries/gui_images/ascent_window.png".
     set panel:skin:popupwindow:border:h to 1. set panel:skin:popupwindow:border:v to 1.
 }
@@ -245,4 +247,76 @@ function pos_gui_update_annunciators {
     }
     pos_gui_lamp(lamps["gpws"],"GPWS",terrain_mode,terrain_colour).
     pos_gui_lamp(lamps["protection"],"PROTECTION",protection_mode,protection_colour).
+}
+
+// ---- Forms and tables --------------------------------------------------
+
+// Number text with a fixed count of decimals: pos_gui_fixed(5,1) is "5.0".
+function pos_gui_fixed {
+    parameter number, places is 0.
+    local scaled is round(abs(number)*10^places).
+    local whole is floor(scaled/10^places).
+    local number_text is ""+whole.
+    if places > 0 {
+        local decimals is ""+round(scaled-whole*10^places).
+        until decimals:length >= places { set decimals to "0"+decimals. }
+        set number_text to number_text+"."+decimals.
+    }
+    if number < 0 and scaled > 0 { return "-"+number_text. }
+    return number_text.
+}
+
+// Write a label only when its text changed; a write costs a window layout.
+function pos_gui_write {
+    parameter label_widget, label_text.
+    if label_widget:text <> label_text { set label_widget:text to label_text. }
+}
+
+// Heading above a group of rows.
+function pos_gui_section {
+    parameter parent_box, heading_text.
+    local heading_label is parent_box:addlabel("<b>"+heading_text+"</b>").
+    set heading_label:style:wordwrap to false.
+    set heading_label:style:margin:top to 10.
+    pos_gui_label_style(heading_label,13,"left",false).
+    pos_gui_rule(parent_box).
+    return heading_label.
+}
+
+// One table row of fixed-width labels. The first column is a caption, the rest
+// are live values. Every row built with the same widths lines up.
+function pos_gui_table_row {
+    parameter parent_box, cell_texts, cell_widths, muted_row is false.
+    local row_layout is parent_box:addhlayout().
+    local cells is list().
+    for cell_index in range(0,cell_texts:length) {
+        local cell is row_layout:addlabel(cell_texts[cell_index]).
+        set cell:style:width to cell_widths[cell_index].
+        set cell:style:wordwrap to false.
+        set cell:style:margin:v to 2.
+        pos_gui_label_style(cell,13,"left",muted_row or cell_index = 0).
+        cells:add(cell).
+    }
+    return lex("row",row_layout,"cells",cells).
+}
+
+// Side-by-side choice of which exactly one is active.
+function pos_gui_radio {
+    parameter parent_box, option_names, selected_index, total_width.
+    local radio_box is parent_box:addhlayout().
+    local option_index is 0.
+    for option_name in option_names {
+        local option_button is radio_box:addradiobutton(option_name,option_index = selected_index).
+        set option_button:style:width to floor(total_width/option_names:length)-4.
+        set option_button:style:align to "center".
+        set option_button:style:wordwrap to false.
+        set option_button:style:overflow:left to 0.
+        set option_button:style:overflow:right to 0.
+        set option_button:style:overflow:top to 0.
+        set option_button:style:overflow:bottom to 0.
+        set option_button:style:padding:left to 4.
+        set option_button:style:padding:right to 4.
+        set option_index to option_index+1.
+    }
+    return radio_box.
 }

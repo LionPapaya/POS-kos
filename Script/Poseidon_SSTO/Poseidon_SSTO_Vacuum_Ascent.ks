@@ -12,6 +12,10 @@ RUNONCEPATH("0:/Libraries/Poseidon_SSTO/control.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/flight_log.ks").
 RUNONCEPATH("0:/Libraries/lib_navigation.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/vacuum_ascent_guidance.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/vacuum_ascent_plane.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/PDI/pdi_navigation.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/PDI/pdi_terminal.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/PDI/pdi_executive.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/vacuum_ascent_support.ks").
 
 function vacuum_ascent_run {
@@ -26,7 +30,12 @@ function vacuum_ascent_run {
     if hasnode { print "Vacuum ascent requires an empty maneuver plan. Existing nodes were kept.". return. }
     local body_setup is vacuum_ascent_config_for_body().
     local ascent_config is body_setup["config"].
-    local ascent_target is vacuum_ascent_target_input(ascent_config).
+    // A caller that gives both numbers has already decided: no dialog.
+    local ascent_target is lex("valid",false,"altitude",0,"inclination",0,"heading",0,"node",-1,"use_target",false).
+    if target_altitude_override = "ASK" or target_inclination_override = "ASK" {
+        set ascent_target to vacuum_ascent_target_input(ascent_config).
+        if not ascent_target["valid"] { print "Vacuum ascent target cancelled.". return. }
+    }
     if target_altitude_override <> "ASK" { set ascent_target["altitude"] to target_altitude_override:tostring:tonumber(-1). }
     if target_inclination_override <> "ASK" { set ascent_target["inclination"] to target_inclination_override:tostring:tonumber(-1). }
     if target_altitude_override <> "ASK" or target_inclination_override <> "ASK" {
@@ -38,7 +47,21 @@ function vacuum_ascent_run {
     if nerv_engines:length = 0 { print "Vacuum ascent needs active LV-N engines.". return. }
     if not(defined vacuum_ascent_active) { global vacuum_ascent_active is true. } else { set vacuum_ascent_active to true. }
     if not(defined rapier_mode) { global rapier_mode is "off". }
+    // Every ascent flies a target orbital plane in a closed loop: an inclination through the
+    // site, an inclination with an ascending node, or the plane of the current target. The last
+    // two wait on the ground for the window.
+    local plane_normal is V(0,0,0).
+    local plane_mode is "inclination".
+    if ascent_target["use_target"] { set plane_normal to vacuum_plane_from_target(). set plane_mode to "target". }
+    else if ascent_target["node"] >= 0 {
+        set plane_normal to vacuum_plane_from_elements(ascent_target["inclination"],ascent_target["node"]).
+        set plane_mode to "node".
+    } else {
+        set plane_normal to vacuum_plane_through_site(vacuum_plane_state(),ascent_target["inclination"],ship:geoposition:lat < 0).
+    }
+    if plane_normal:mag < 0.5 { set plane_mode to "heading". }
     flight_log_begin("vacuum_ascent").
+    cargo_bays_close("vacuum_ascent").
     flight_log_set_vacuum_ascent_target(ascent_target["altitude"],ascent_target["inclination"],ascent_target["heading"]).
     local gui_ is pos_gui_new(500,20).
     pos_gui_title(gui_,"POSEIDON VACUUM ASCENT").
@@ -54,10 +77,11 @@ function vacuum_ascent_run {
         "launch_heading",ascent_target["heading"],"phase","vacuum_ascent_setup","reason","preflight","phase_started",time:seconds,
         "started",time:seconds,"running",true,"cancel",false,"gui",gui_,"display",display,"next_display",0,
         "thin",body_setup["thin"],"thin_config",body_setup["thin_config"],"rapier_sustain",false,"insertion_burning",false,
-        "ascent_deadline",time:seconds+ascent_config["maximum_ascent_duration"],"kick_time",-1,"site_altitude",ship:altitude,
-        "engine_out",false,"nerv_lost",false,"rapier_lost",false,"engine_out_law",false,"nerv_reference",0,"rapier_reference",0,
+        "ascent_deadline",time:seconds+ascent_config["maximum_ascent_duration"],"kick_time",-1,"shallow_liftoff",false,"shallow_rapiers",false,"turn_sample_ut",time:seconds,"turn_sample_nose",ship:facing:vector,"site_altitude",ship:altitude,
+        "engine_out",false,"loss_since",-1,"nerv_lost",false,"rapier_lost",false,"engine_out_law",false,"nerv_reference",0,"rapier_reference",0,
         "next_reach_check",0,"reach_decision","","reach_stop_count",0,"throttle_cap",1,"throttle_ceiling",1,"throttle_cut",false,"last_attitude_error",0,"cap_integral",0,"cap_seconds",0,"reach_throttle",1,
-        "insertion_limits",body_setup["thin_config"],"last_tick",time:seconds,"next_throttle_sample",0).
+        "insertion_limits",body_setup["thin_config"],"last_tick",time:seconds,"next_throttle_sample",0,
+        "plane_normal",plane_normal,"plane_valid",plane_mode <> "heading","plane_mode",plane_mode,"next_plane_log",0).
     // Flight-test hook: inert unless 0:/POS_engine_faults.txt exists. Here its
     // times count from the RAPIER liftoff kick.
     if defined engine_fault_test { unset engine_fault_test. }
@@ -69,6 +93,16 @@ function vacuum_ascent_run {
     }
     set cancel:onclick to { set mission["cancel"] to true. }.
     gui_:show().
+    if mission["plane_valid"] {
+        flight_log_event("vacuum_ascent_plane","mode="+plane_mode+"|inclination="+ascent_target["inclination"]+"|node="+ascent_target["node"]+
+            "|normal="+round(plane_normal:x,4)+","+round(plane_normal:y,4)+","+round(plane_normal:z,4)+
+            "|site_offset_deg="+round(arcsin(max(-1,min(1,vdot(vacuum_plane_state()["up"],plane_normal)))),3)).
+        if plane_mode = "node" or plane_mode = "target" {
+            if not vacuum_ascent_wait_for_window(mission) { vacuum_ascent_stop(mission,false,"pilot_cancelled"). return. }
+            // The wait on the ground does not count as flying time.
+            set mission["ascent_deadline"] to time:seconds+ascent_config["maximum_ascent_duration"].
+        }
+    }
     rapiersoff().
     nervsoff().
     brakes on.
@@ -88,7 +122,27 @@ function vacuum_ascent_run {
         local surface_up is ship:up:vector.
         local vertical_error is vang(surface_up,ship:facing:vector).
         vacuum_ascent_rapier_sustain_update(mission).
+        if mission["shallow_rapiers"] and mission["phase"] <> "vacuum_ascent_nerv_spool" and mission["phase"] <> "vacuum_ascent_rapier_kick" {
+            local gravity_now is ship:body:mu/(ship:body:radius+ship:altitude)^2.
+            local nerv_twr is vacuum_ascent_nerv_thrust()/max(0.001,ship:mass*gravity_now).
+            local turn_rate is 0.
+            if time:seconds > mission["turn_sample_ut"] {
+                set turn_rate to vang(ship:facing:vector,mission["turn_sample_nose"])/(time:seconds-mission["turn_sample_ut"]).
+            }
+            set mission["turn_sample_ut"] to time:seconds.
+            set mission["turn_sample_nose"] to ship:facing:vector.
+            local release_reason is vacuum_ascent_shallow_release(nerv_twr,90-vertical_error,turn_rate,ship:verticalspeed,
+                gravity_now,vacuum_ascent_oxidizer_units(),ascent_config).
+            if release_reason <> "" {
+                rapiersoff().
+                set mission["shallow_rapiers"] to false.
+                flight_log_event("vacuum_ascent_rapier_release","reason="+release_reason+"|nerv_twr="+round(nerv_twr,2)+"|turn_rate="+round(turn_rate,1)+
+                    "|pitch="+round(90-vertical_error,1)+"|oxidizer="+round(vacuum_ascent_oxidizer_units(),1)+
+                    "|radar_altitude="+round(alt:radar,1)+"|vertical_speed="+round(ship:verticalspeed,2)+"|airspeed="+round(ship:airspeed,1)).
+            }
+        }
         engine_fault_test_tick(mission["kick_time"]).
+        if not mission["thin"] and vacuum_ascent_airless_loss(mission) { return. }
         if mission["thin"] and vacuum_ascent_engine_out_update(mission) { return. }
         if mission["thin"] and vacuum_ascent_thrust_lost(mission) { return. }
         if mission["phase"] = "vacuum_ascent_orient_vertical" {
@@ -102,7 +156,14 @@ function vacuum_ascent_run {
                 vacuum_ascent_phase(mission,"vacuum_ascent_nerv_spool","minimum liftoff pitch reached; spooling NERVs").
                 nervson().
             }else if time:seconds-mission["phase_started"] >= ascent_config["vertical_timeout"] {
-                vacuum_ascent_stop(mission,false,"minimum_liftoff_pitch_not_reached"). return.
+                if not vacuum_ascent_liftoff_pitch_ready(standing_pitch,ascent_config["shallow_liftoff_pitch"]) {
+                    vacuum_ascent_stop(mission,false,"minimum_liftoff_pitch_not_reached"). return.
+                }
+                set mission["shallow_liftoff"] to true.
+                flight_log_event("vacuum_ascent_shallow_liftoff","state=trying|actual_pitch="+round(standing_pitch,2)+
+                    "|required_pitch="+ascent_config["minimum_liftoff_pitch"]+"|mass="+round(ship:mass,2)).
+                vacuum_ascent_phase(mission,"vacuum_ascent_nerv_spool","nose stopped below the liftoff pitch; checking NERV thrust").
+                nervson().
             }
         }else if mission["phase"] = "vacuum_ascent_nerv_spool" {
             set dap["vector"]["targetVector"] to surface_up.
@@ -112,6 +173,21 @@ function vacuum_ascent_run {
                 local nerv_twr is vacuum_ascent_nerv_thrust()/max(0.001,ship:mass*ship:body:mu/ship:body:radius^2).
                 if nerv_twr < ascent_config["minimum_nerv_twr"] {
                     vacuum_ascent_stop(mission,false,"insufficient_nerv_twr"). return.
+                }
+                local vertical_twr is vacuum_ascent_vertical_twr(nerv_twr,90-vertical_error).
+                local rapier_twr is ascent_config["rapier_closed_thrust"]*ship:partstitledpattern("R.A.P.I.E.R"):length/
+                    max(0.001,ship:mass*ship:body:mu/ship:body:radius^2).
+                local both_twr is vacuum_ascent_vertical_twr(nerv_twr+rapier_twr,90-vertical_error).
+                local shallow_thrust is vacuum_ascent_shallow_thrust(vertical_twr,both_twr,vacuum_ascent_oxidizer_units(),ascent_config).
+                if shallow_thrust = "rapiers" and not mission["thin"] {
+                    set mission["shallow_rapiers"] to true.
+                    flight_log_event("vacuum_ascent_shallow_liftoff","state=with_rapiers|vertical_twr="+round(vertical_twr,2)+
+                        "|with_rapiers="+round(both_twr,2)+"|oxidizer="+round(vacuum_ascent_oxidizer_units(),1)).
+                }
+                if mission["shallow_liftoff"] and not mission["shallow_rapiers"] and shallow_thrust <> "nerv" {
+                    flight_log_event("vacuum_ascent_shallow_liftoff","state=refused|vertical_twr="+round(vertical_twr,2)+
+                        "|with_rapiers="+round(both_twr,2)+"|oxidizer="+round(vacuum_ascent_oxidizer_units(),1)).
+                    vacuum_ascent_stop(mission,false,"minimum_liftoff_pitch_not_reached"). return.
                 }
                 // Below a NERV-only liftoff TWR the closed-cycle RAPIERs carry the
                 // climb out, so refuse a launch without the oxidizer for it.
@@ -125,6 +201,8 @@ function vacuum_ascent_run {
                 rapierson().
                 set dapthrottle to 1.
                 set mission["kick_time"] to time:seconds.
+                set mission["turn_sample_ut"] to time:seconds.
+                set mission["turn_sample_nose"] to ship:facing:vector.
                 vacuum_ascent_phase(mission,"vacuum_ascent_rapier_kick","full-throttle RAPIER liftoff kick").
                 flight_log_event("vacuum_ascent_rapier_kick","duration_limit="+ascent_config["rapier_kick_duration"]+"|nerv_twr="+round(nerv_twr,3)).
             }
@@ -139,7 +217,7 @@ function vacuum_ascent_run {
                     set mission["rapier_sustain"] to true.
                     flight_log_event("vacuum_ascent_rapier_sustain","oxidizer="+round(vacuum_ascent_oxidizer_units(),1)+
                         "|mass="+round(ship:mass,3)).
-                } else { rapiersoff(). }
+                } else if not mission["shallow_rapiers"] { rapiersoff(). }
                 set dapthrottle to 1.
                 vacuum_ascent_phase(mission,"vacuum_ascent_gear_retract","airborne; gear retracting on NERV thrust").
                 flight_log_event("vacuum_ascent_liftoff","radar_altitude="+round(alt:radar,2)+"|vertical_speed="+round(ship:verticalspeed,2)).
@@ -173,8 +251,12 @@ function vacuum_ascent_run {
                     ship:altitude < ship:body:atm:height,mission["thin_config"]).
             }
             set mission["launch_heading"] to current_launch_heading.
-            set dap["vector"]["targetVector"] to heading(current_launch_heading,target_pitch,0):vector.
+            set dap["vector"]["targetVector"] to vacuum_ascent_aim(mission,target_pitch).
             set dapthrottle to 1.
+            if not mission["thin"] {
+                set dapthrottle to vacuum_ascent_cutoff_throttle(mission["target_altitude"]+ascent_config["apoapsis_margin"]-ship:apoapsis,
+                    ship:orbit:semimajoraxis,ship:velocity:orbit:mag,ship:body:mu,ship:availablethrust/max(0.001,ship:mass)).
+            }
             vacuum_ascent_tick(mission,target_pitch,vang(dap["vector"]["targetVector"],ship:facing:vector),false,0,0).
             if ship:apoapsis >= mission["target_altitude"]+ascent_config["apoapsis_margin"] {
                 set dapthrottle to 0.
@@ -213,7 +295,7 @@ function vacuum_ascent_run {
             }
             set mission["insertion_burning"] to burn_now.
             if mission["insertion_burning"] {
-                set dap["vector"]["targetVector"] to heading(mission["launch_heading"],insertion_pitch,0):vector.
+                set dap["vector"]["targetVector"] to vacuum_ascent_aim(mission,insertion_pitch).
                 local insertion_throttle is 1.
                 if mission["engine_out_law"] {
                     local attitude_error is vang(dap["vector"]["targetVector"],ship:facing:vector).
@@ -277,6 +359,8 @@ function vacuum_ascent_run {
             if not vacuum_ascent_execute_node(mission,plan["node"]) {
                 vacuum_ascent_stop(mission,false,"circularization_burn_incomplete"). return.
             }
+            // Also with an altitude a little off: the plane is a matter of its own (flight 880).
+            if abs(ship:periapsis-mission["target_altitude"]) <= 5*ascent_config["orbit_tolerance"] { vacuum_ascent_trim_plane(mission). }
             if abs(ship:periapsis-mission["target_altitude"]) > ascent_config["orbit_tolerance"] or
                abs(ship:apoapsis-mission["target_altitude"]) > ascent_config["orbit_tolerance"] {
                 vacuum_ascent_stop(mission,false,"orbit_target_outside_tolerance"). return.

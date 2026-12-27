@@ -1,3 +1,5 @@
+// Orbital maneuvering: the menu, then the chosen maneuver, then the menu again
+// until Close.
 set CONFIG:IPU to 2000.
 reset_sys().
 nervson().
@@ -5,44 +7,21 @@ rapiersoff().
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/orbital_maneuver.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/rendezvous.ks").
 flight_log_begin("orbital_maneuver").
-local om_mode_ is get_om_mode().
-if om_mode_ = "Cancel" { print "Orbital maneuvering cancelled.". }
-else if om_mode_ = "Rendezvous" { do_orbital_rendezvous(). }
-else if om_mode_ = "RSVP" { do_rsvp(). }
-else if om_mode_ = "Execute node" {
-    if hasnode { pos_om_review_node(nextnode). }
-    else { print "No maneuver node to execute.". }
-} else { pos_om_run(om_mode_). }
-
-// Preserve RSVP as an independent planner; review each generated burn.
-function do_rsvp {
-    if not get_inputs_rsvp() { return. }
-    if hasnode { print "Resolve existing nodes before planning with RSVP.". return. }
-    local options is lexicon("create_maneuver_nodes",OM_Nodes,"final_orbit_type",OM_Orbit_Type,"final_orbit_orientation",OM_Orbit_Orientation,"verbose",true).
-    local destination is 0.
-    if OM_Target_type = "Body" { set destination to body(OM_Target). }
-    else if OM_Target_type = "Vessel" { set destination to vessel(OM_Target). }
-    else { print "Not a valid target type.". return. }
-    local plan is rsvp:goto(destination,options).
-    if not plan:success { print "RSVP planning failed.". return. }
-    local planned_nodes is allnodes:copy.
-    for maneuver in planned_nodes {
-        if not pos_om_review_node(maneuver,"RSVP maneuver") { return. }
-    }
+local om_choice is "".
+local om_status is lex("action","","text","","warning",false).
+until om_choice = "close" {
+    set om_choice to pos_om_menu(om_status["text"],om_status["warning"]).
+    if om_choice = "rsvp" { set om_status to do_rsvp(). }
+    else if om_choice <> "close" { set om_status to pos_om_run(om_choice). }
 }
+print "Orbital maneuvering closed.".
 
-function do_orbital_rendezvous {
-    local target_name is get_rendezvous_target().
-    if target_name = "CANCELLED" { return. }
-    if target_name = "None" {
-        set Lastest_status to "Rendezvous cancelled: no target selected".
-        flight_log_event("rendezvous_rejected","reason=no_target_selected").
-        return.
-    }
-    local rendezvous_result is rendezvous_same_body(Vessel(target_name)).
-    if rendezvous_result["docking_ready"] {
-        print "Rendezvous complete. Start Docking to continue.".
-    } else {
-        print "Rendezvous did not reach the docking gate: "+rendezvous_result["reason"].
+// RSVP is an independent planner that adds its own nodes; review them in order.
+function do_rsvp {
+    until false {
+        local answer is pos_om_rsvp_window().
+        if answer["action"] = "back" { return pos_om_outcome("back",""). }
+        local outcome is pos_om_review_existing(true,answer["notes"],list("Departure","Arrival")).
+        if outcome["action"] <> "back" { return outcome. }
     }
 }

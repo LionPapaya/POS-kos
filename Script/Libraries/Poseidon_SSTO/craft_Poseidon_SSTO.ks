@@ -302,7 +302,13 @@ function check_abort {
         "scenario_disp",scenario_display,"engines",engines
     ).
     if abort_flag {
-        set abort_info["mode"] to ask_abort_modes(abort_info["scenario"],phase).
+        if body_is_kerbin() { set abort_info["mode"] to ask_abort_modes(abort_info["scenario"],phase). }
+        else {
+            set abort_info["mode"] to ascent_body_abort_mode(phase,ascent_body_failures["past_stop"]).
+            if abort_info["mode"] = "" { set abort_info["abort"] to false. }
+            if ascent_body_failures["seen"] = scenario_display+phase { return abort_info. }
+            set ascent_body_failures["seen"] to scenario_display+phase.
+        }
         flight_log_event("abort_detected","phase=" + phase + "|scenario=" + scenario_display + "|mode=" + abort_info["mode"]).
     }
     return abort_info.
@@ -332,6 +338,215 @@ function runway_abort_feasibility {
         "model_valid",model_valid,
         "permitted",model_valid and stop_distance <= runway_remaining
     ).
+}
+
+// Doors of cargo bays that stand open: only those offer the event "close". kOS has BAYS for this,
+// but FAR removes ModuleCargoBay from every part. BAYS then reads false for an open bay and moves
+// nothing (KSP test 2026-12-25). The part title and the door animation are always there.
+function cargo_bay_open_doors {
+    local open_doors is list().
+    for bay_part in ship:partstitledpattern("Cargo Bay") {
+        if bay_part:hasmodule("ModuleAnimateGeneric") {
+            local doors is bay_part:getmodule("ModuleAnimateGeneric").
+            if doors:hasevent("close") { open_doors:add(doors). }
+        }
+    }
+    return open_doors.
+}
+// An open bay adds drag and exposes the cargo to the air flow. Looks once a second. Returns
+// "closed", "closing" while the doors move, or "stuck" after three attempts.
+global cargo_bay_state is lex("phase","","attempts",0,"moving_until",-1,"next_check",-1,"stuck",false).
+function cargo_bays_close {
+    parameter flight_phase.
+    if time:seconds < cargo_bay_state["moving_until"] { return "closing". }
+    if flight_phase <> cargo_bay_state["phase"] {
+        set cargo_bay_state["phase"] to flight_phase.
+        set cargo_bay_state["attempts"] to 0.
+        set cargo_bay_state["next_check"] to -1.
+        set cargo_bay_state["stuck"] to false.
+    }
+    if time:seconds < cargo_bay_state["next_check"] { return choose "stuck" if cargo_bay_state["stuck"] else "closed". }
+    set cargo_bay_state["next_check"] to time:seconds+1.
+    local open_doors is cargo_bay_open_doors().
+    if open_doors:length = 0 {
+        set cargo_bay_state["attempts"] to 0.
+        set cargo_bay_state["stuck"] to false.
+        return "closed".
+    }
+    if cargo_bay_state["attempts"] >= 3 {
+        if not cargo_bay_state["stuck"] {
+            set cargo_bay_state["stuck"] to true.
+            hudtext("A cargo bay does not close",15,2,20,red,false).
+            flight_log_event("cargo_bay_stuck","phase="+flight_phase+"|attempts="+cargo_bay_state["attempts"]).
+        }
+        return "stuck".
+    }
+    set cargo_bay_state["attempts"] to cargo_bay_state["attempts"]+1.
+    set cargo_bay_state["moving_until"] to time:seconds+AVES["Takeoff"]["bay_door_seconds"].
+    set cargo_bay_state["next_check"] to -1.
+    for doors in open_doors { doors:doevent("close"). }
+    hudtext("Closing the cargo bay",8,2,20,yellow,false).
+    flight_log_event("cargo_bay_closing","phase="+flight_phase+"|attempt="+cargo_bay_state["attempts"]+"|bays="+open_doors:length+
+        "|status="+ship:status+"|altitude="+round(ship:altitude)+"|airspeed="+round(ship:airspeed,1)).
+    return "closing".
+}
+
+// The solar panels, antennas and radiators that are open. A part without a fold offers no retract event, and one that
+// is moving or broken neither.
+function deployables_open {
+    local open_parts is list().
+    for module_name in list("ModuleDeployableSolarPanel","ModuleDeployableAntenna","ModuleDeployableRadiator") {
+        for unfolded in ship:modulesnamed(module_name) {
+            for event_name in unfolded:alleventnames {
+                if event_name:tolower:startswith("retract") { open_parts:add(lex("module",unfolded,"event",event_name)). }
+            }
+        }
+    }
+    return open_parts.
+}
+// Action group 5 opens them once the ascent is in space, and nothing folded them again: the air flow tears them off.
+// Looks every five seconds, and gives up with a message after three attempts until the next phase of flight.
+global deployable_state is lex("phase","","attempts",0,"next_check",-1).
+function deployables_fold {
+    parameter flight_phase.
+    if flight_phase <> deployable_state["phase"] {
+        set deployable_state["phase"] to flight_phase.
+        set deployable_state["attempts"] to 0.
+    }
+    if time:seconds < deployable_state["next_check"] { return. }
+    set deployable_state["next_check"] to time:seconds+5.
+    local open_parts is deployables_open().
+    if open_parts:length = 0 { set deployable_state["attempts"] to 0. return. }
+    set deployable_state["attempts"] to deployable_state["attempts"]+1.
+    if deployable_state["attempts"] > 4 { return. }
+    local report is "phase="+flight_phase+"|attempt="+deployable_state["attempts"]+"|parts="+open_parts:length+
+        "|altitude="+round(ship:altitude)+"|airspeed="+round(ship:airspeed,1).
+    if deployable_state["attempts"] = 4 {
+        hudtext("A solar panel or antenna does not retract",15,2,20,red,false).
+        flight_log_event("deployables_stuck",report).
+        return.
+    }
+    for unfolded in open_parts { unfolded["module"]:doevent(unfolded["event"]). }
+    hudtext("Retracting solar panels and antennas",8,2,20,yellow,false).
+    flight_log_event("deployables_folding",report).
+}
+
+// Fuel the engines cannot draw. On the ER, XLR and F the drone core's front node does not hold the
+// cargo bay, so 500 LF in the strakes (XLR: 1,700 LF) never flow aft: the ascent carried them as
+// dead weight, and the fuel dump emptied everything else until the RAPIERs had none (flights 807
+// and 810). Pumps keep the cut-off tanks as full as the others, which is how the Block 2 empties by itself.
+global fuel_feed is lex("next_check",-1,"stranded",0,"split",false,"front",list(),"rear",list(),
+    "parts",-1,"pumps",list(),"moved",0,"until",-1,"unknown",false).
+
+function fuel_feed_measure {
+    if fuel_feed["split"] {
+        local held is 0.
+        for tank in fuel_feed["front"] { set held to held+fuel_feed_store(tank):amount. }
+        return held.
+    }
+    // Only a running engine knows its tanks; one that is off reports 0 of 0.
+    local drawn is -1.
+    for pattern in list("R.A.P.I.E.R","LV-N") {
+        for engine_part in ship:partstitledpattern(pattern) {
+            local used is engine_part:consumedresources.
+            for resource_name in used:keys {
+                if used[resource_name]:name = "LiquidFuel" and used[resource_name]:capacity > 0 { set drawn to max(drawn,used[resource_name]:amount). }
+            }
+        }
+    }
+    if drawn < 0 { return 0. }
+    return max(0,ship:liquidfuel-drawn).
+}
+
+function fuel_feed_store {
+    parameter tank.
+    for content in tank:resources { if content:name = "LiquidFuel" { return content. } }
+    return false.
+}
+
+// kOS does not tell which tanks are cut off. They stay full while the others empty, so the fullest
+// tanks that add up to the stranded amount are the ones.
+function fuel_feed_split {
+    parameter stranded.
+    local tanks is list().
+    for tank in ship:parts { for content in tank:resources {
+        if content:name = "LiquidFuel" and content:capacity > 1 { tanks:add(tank). }
+    } }
+    local front is list().
+    local total is 0.
+    local lowest_front is 1.
+    until total >= stranded-1 or tanks:length = 0 {
+        local fullest is 0.
+        local best is -1.
+        for index in range(0,tanks:length) {
+            local content is fuel_feed_store(tanks[index]).
+            if content:amount/content:capacity > best { set best to content:amount/content:capacity. set fullest to index. }
+        }
+        front:add(tanks[fullest]).
+        set total to total+fuel_feed_store(tanks[fullest]):amount.
+        set lowest_front to best.
+        tanks:remove(fullest).
+    }
+    local fullest_rear is 0.
+    for tank in tanks { local content is fuel_feed_store(tank). set fullest_rear to max(fullest_rear,content:amount/content:capacity). }
+    return lex("ok",abs(total-stranded) <= 2+0.01*stranded and tanks:length > 0 and lowest_front-fullest_rear > 0.03,
+        "front",front,"rear",tanks).
+}
+
+// Call every tick; it looks every five seconds.
+function fuel_feed_update {
+    parameter flight_phase.
+    if time:seconds < fuel_feed["next_check"] { return. }
+    set fuel_feed["next_check"] to time:seconds+5.
+    if ship:parts:length <> fuel_feed["parts"] { set fuel_feed["split"] to false. }
+    set fuel_feed["stranded"] to fuel_feed_measure().
+    if fuel_feed["stranded"] < 20 { return. }
+    if fuel_feed["pumps"]:length > 0 and time:seconds < fuel_feed["until"] {
+        for pump in fuel_feed["pumps"] { if pump:status = "Transferring" { return. } }
+    }
+    if not fuel_feed["split"] {
+        local parted is fuel_feed_split(fuel_feed["stranded"]).
+        set fuel_feed["split"] to parted["ok"].
+        if not parted["ok"] {
+            // Normal while every tank is still about full: nothing has to move yet.
+            if not fuel_feed["unknown"] {
+                set fuel_feed["unknown"] to true.
+                flight_log_event("fuel_feed","state=not_separable|phase="+flight_phase+
+                    "|stranded="+round(fuel_feed["stranded"],1)+"|lf="+round(ship:liquidfuel,1)).
+            }
+            return.
+        }
+        set fuel_feed["front"] to parted["front"].
+        set fuel_feed["rear"] to parted["rear"].
+        set fuel_feed["parts"] to ship:parts:length.
+    }
+    local front_capacity is 0.
+    local room is 0.
+    local capacity is 0.
+    for tank in fuel_feed["front"] { set front_capacity to front_capacity+fuel_feed_store(tank):capacity. }
+    for tank in fuel_feed["rear"] {
+        local content is fuel_feed_store(tank).
+        set capacity to capacity+content:capacity.
+        set room to room+content:capacity-content:amount.
+    }
+    local surplus is fuel_feed["stranded"]-front_capacity*ship:liquidfuel/max(1,front_capacity+capacity).
+    if surplus < 20 or room < surplus { return. }
+    // One pump per tank, by its room: kOS gives every tank of a list the same amount.
+    set fuel_feed["pumps"] to list().
+    for tank in fuel_feed["rear"] {
+        local content is fuel_feed_store(tank).
+        local goal is surplus*(content:capacity-content:amount)/room.
+        if goal > 0.05 {
+            local pump is transfer("LiquidFuel",fuel_feed["front"],list(tank),goal).
+            set pump:active to true.
+            fuel_feed["pumps"]:add(pump).
+        }
+    }
+    set fuel_feed["until"] to time:seconds+30.
+    set fuel_feed["moved"] to fuel_feed["moved"]+surplus.
+    flight_log_event("fuel_feed","state=pumping|phase="+flight_phase+"|stranded="+round(fuel_feed["stranded"],1)+
+        "|surplus="+round(surplus,1)+"|asked_in_all="+round(fuel_feed["moved"],1)+"|lf="+round(ship:liquidfuel,1)+
+        "|front_tanks="+fuel_feed["front"]:length+"|rear_tanks="+fuel_feed["rear"]:length+"|mass="+round(ship:mass,2)).
 }
 
 // Brake-release readiness only. This does not predict runway performance.
@@ -492,6 +707,19 @@ function takeoff_performance {
     return result.
 }
 
+// Runway a loaded craft needs, margin included; 0 for one no heavier and no more nose-heavy than the empty variants.
+// Cargo sits ahead of the wheels, so the elevons hold less angle of attack and lift-off waits for more speed.
+// ARM is the distance from the centre of mass to the RAPIERs (elevon_limit_update), 0 when unknown.
+function takeoff_loaded_requirement {
+    parameter estimate, model_config, arm.
+    local load_config is model_config["Loaded"].
+    if estimate["mass_t"] <= load_config["mass_t"] and arm <= load_config["arm_m"] { return 0. }
+    if arm <= 0 { return estimate["required_runway_m"]. }
+    return max(estimate["required_runway_m"],load_config["margin"]*(load_config["clear_m"]+
+        load_config["clear_per_t"]*(estimate["mass_t"]-load_config["clear_mass_t"])+
+        load_config["clear_per_arm"]*(arm-load_config["clear_arm_m"]))).
+}
+
 // Shared empirical altitude/mass ground-roll fit. It does not certify lift,
 // climb, braking or obstacle clearance. Callers apply the returned mass scale.
 function takeoff_roll_calibration {
@@ -544,6 +772,8 @@ function takeoff_roll_calibration {
 // lib_navigation; craft assumptions remain in AVES.
 function assess_takeoff_runway {
     parameter selected_runway.
+    // Open ground on another body (ascent_body.ks) has its own estimate.
+    if selected_runway:haskey("length_m") { return ascent_ground_estimate(selected_runway). }
     local takeoff_config is AVES["Takeoff"].
     local estimate is takeoff_performance(ship:mass,0,AVES["Speed"]["Rotate"],AVES["Ascent"]["rotate_pitch"]).
     set estimate["remaining_runway_m"] to 0.
@@ -877,9 +1107,18 @@ Poseidon_SSTO:add("Ascent",lex(
 Poseidon_SSTO:add("Takeoff",lex(
     // Local engine readiness, independent of the runway performance estimate.
     "Spool",lex("ready_fraction",0.90,"timeout_seconds",30,"minimum_available_kn",1),
+    // Where the wheels were clear of the runway for good, KSC 09: 1540 m (flight 804, F, 65.5 t, arm 5.24 m), 2068 and
+    // 2146 m (828 and 813, XLR, 69 t, 5.99 m), 2332 m (817, F with 10 t, 75.5 t, 6.05 m). The XLR with 3, 6 and 10 t
+    // (904, 900, 891) did not get clear in 2432 m. mass_t and arm_m: above either, the craft counts as loaded.
+    "Loaded",lex("mass_t",70.05,"arm_m",6.05,"margin",1.1,"clear_m",2110,"clear_mass_t",69.1,"clear_arm_m",5.99,
+        "clear_per_t",29,"clear_per_arm",620),
     // true: run preflight checks but attempt takeoff despite a refusal.
     // Engine-failure aborts and in-flight terrain protection remain active.
     "override_preflight_refusals",false,
+    // Launch from open ground on another body (ascent_body.ks): what counts as rollable.
+    "Ground",lex("length_m",5000,"spacing_m",50,"minimum_height_m",1,"maximum_grade",0.04,"maximum_step_m",1.5),
+    // The Mk2 bay doors need about 5 s; the brakes stay on that long after an open bay is found.
+    "bay_door_seconds",6,
     "body","Kerbin",
     "reference_mass_t",69.5,"minimum_mass_t",68.72565,"maximum_mass_t",70.04567,
     "roll_coefficient",0.085,"lift_speed_mps",133,"rotation_response",3.6,
@@ -924,15 +1163,31 @@ Poseidon_SSTO:add("VacuumAscent",lex(
     // The RAPIER kick only needs enough vertical thrust to unweight the rear
     // support. Do not wait for a mechanically constrained craft to stand
     // fully upright before permitting that kick.
-    "minimum_liftoff_pitch",20,"vertical_timeout",12,
+    // A heavy craft may stop below it (69 t at 19 degrees, flight 696). After the timeout the lower
+    // pitch is enough if the NERVs alone then push up with this many times the weight.
+    "minimum_liftoff_pitch",20,"vertical_timeout",12,"shallow_liftoff_pitch",10,"shallow_liftoff_twr",1.3,
+    // On the Mun they do not (44 t resting at 16.6 degrees, 0.48 times the weight, flight 841). Then the RAPIERs
+    // stay lit after the kick until the climb lasts while the nose comes up, or the nose turns as fast as the
+    // wheels can still stop: in flight 845 they burned 2 s, left the craft turning at 28 degrees a second and it
+    // went over its back into the ground. Four RAPIERs burn 27 units a second.
+    "shallow_rapier_twr",1.5,"shallow_rapier_oxidizer",60,"shallow_release_climb",2,"shallow_release_twr",1.1,
+    "shallow_release_turn_rate",9,"shallow_turn_rate",1.5,"rapier_closed_thrust",180,
     "nerv_spool_time",1,"rapier_kick_duration",1.5,
     "liftoff_radar_altitude",3,"liftoff_vertical_speed",1,"gear_retract_time",1,
     "pitch_start_clearance",100,"minimum_vertical_speed",5,"vertical_recovery_pitch",65,
-    "initial_pitch",75,"terminal_pitch",10,"prograde_blend_speed",450,
+    // Starting the turn at 60 instead of 75 degrees saves about 50 m/s on the Mun, 28 on Ike and 8 on
+    // Minmus (point-mass runs of the same laws, tests/test_vacuum_ascent_plane.py).
+    "initial_pitch",60,"terminal_pitch",10,"prograde_blend_speed",450,
+    // Closed-loop plane steering, see ThinAtmosphereAscent. A negative window lead is worked out
+    // from the thrust and the size of the body.
+    "plane_gain_time",300,"plane_max_yaw",35,"plane_yaw_gain",4,"plane_window_lead",-1,
     "apoapsis_margin",100,"maximum_ascent_duration",900,
     "node_minimum_lead_time",20,"node_coast_lead_time",45,"node_alignment_timeout",35,"node_thrust_loss_time",2,
     "node_alignment_error",2,"node_completion_dv",0.25,"node_iterations",48,
-    "node_max_adjustment",20,"orbit_tolerance",300
+    "node_max_adjustment",20,"orbit_tolerance",300,
+    // After the orbit is reached: turn it when it is more than this off the plane, for at most
+    // this many m/s, and give the craft this long to turn first.
+    "plane_trim_angle",0.5,"plane_trim_dv",25,"plane_trim_wait",120
 )).
 // Overrides for a body flagged rocket_ascent (Duna). Simulator only, from
 // Duna_Ascent_Probe.ks runs on 2026-12-11: after a landing with about 2,000 LF
@@ -954,10 +1209,10 @@ Poseidon_SSTO:add("VacuumAscent",lex(
 // figure), so the throttle is trimmed or cut while the nose is off.
 Poseidon_SSTO:add("ThinAtmosphereAscent",lex(
     "default_orbit_above_atm",10000,"minimum_orbit_above_atm",3000,
-    "minimum_nerv_twr",0.6,"minimum_liftoff_oxidizer",200,
+    "minimum_nerv_twr",0.6,"minimum_liftoff_oxidizer",200,"vertical_timeout",45,
     "rapier_release_oxidizer",1,"rapier_release_nerv_twr",1.25,
     "maximum_aoa",10,"aoa_limit_airspeed",60,
-    "prograde_blend_speed",600,"maximum_ascent_duration",1800,
+    "initial_pitch",75,"prograde_blend_speed",600,"maximum_ascent_duration",1800,
     "insertion_rebuild_margin",1000,"insertion_apoapsis_tolerance",2000,
     "insertion_vs_time",30,"insertion_max_vs",40,"insertion_vs_gain",0.25,
     "insertion_min_pitch",-10,"insertion_max_pitch",30,
@@ -966,7 +1221,11 @@ Poseidon_SSTO:add("ThinAtmosphereAscent",lex(
     "reach_step",5,"reach_coast_step",20,"reach_horizon",3000,
     "reach_check_interval",20,"reach_stop_confirmations",2,
     "engine_out_max_pitch",60,"escape_guard_factor",2,
-    "engine_out_cut_error",30,"engine_out_trim_error",5,"engine_out_cap_rate",0.04,"engine_out_ceiling_step",0.03,"engine_out_min_cap",0.3
+    "engine_out_cut_error",30,"engine_out_trim_error",5,"engine_out_cap_rate",0.04,"engine_out_ceiling_step",0.03,"engine_out_min_cap",0.3,
+    // Closed-loop orbital-plane steering: seconds to remove an out-of-plane offset, the largest
+    // yaw from the in-plane direction, the yaw per unit of cross speed over along speed, and the
+    // seconds of climb the launch window is moved ahead by.
+    "plane_gain_time",150,"plane_max_yaw",35,"plane_yaw_gain",2,"plane_window_lead",170
 )).
 Poseidon_SSTO:add("Abort",lex(
     "contingency_rapiers_out",4,
@@ -1006,7 +1265,10 @@ Poseidon_SSTO:add("Glideslope",lex(
     "target1",3600-((1000+100)*0.0524077793+2600*(0.268+0.0524077793)/2)/0.268,
     "preflare_start",3600,
     "preflare_end",1000,
-    "shallow_aimpoint",100
+    "shallow_aimpoint",100,
+    // terminal_profile_for_load sets angle1 and target1: the full gradient up to this approach speed
+    // over the normal one (cargo, mass), flatter above it.
+    "full_gradient",0.268,"full_gradient_speed_scale",1.05
 )).
 // Final flare controller.  A more negative touchdown_vertical_speed and a
 // lower flare_start_altitude make a firmer, shorter landing; raising either
@@ -1018,6 +1280,9 @@ Poseidon_SSTO:add("Landing",lex(
     "touchdown_vertical_speed",-0.7,
     "runway_touchdown_distance",350,"runway_touchdown_sink",2,
     "runway_flare_maximum_sink",7,"runway_flare_acceleration",2,
+    // Round out to about 2 m/s where the runway has room for the 200 m it takes: at 4.2 and 4.7 m/s
+    // the left wing came off at the first contact (flights 720 and 767).
+    "runway_round_out_length",1800,"runway_round_out_acceleration",0.8,
     "runway_contact_height",1.5,"minimum_rollout_distance",500,
     "centreline_lookahead",600,"centreline_bank_gain",5,"centreline_heading_limit",5,"centreline_bank_limit",8,
     // Ground correction aims at the stopping point, at least this far ahead.
@@ -1034,7 +1299,11 @@ Poseidon_SSTO:add("Landing",lex(
     // measured sink response and prevent rapid unloading (flight 488).
     // Measured on flights 378 and 380: the nose follows the command like a
     // critically damped 2 rad/s system and 1 degree of AoA gives 2.1 m/s^2.
-    // Gain 1.8 with 0.5 s lead cycled the pitch every 4-5 s.
+    // Gain 1.8 with 0.5 s lead cycled the pitch every 4-5 s. Those flights had
+    // doubled lift: with normal lift 1 degree gives 1.2 m/s^2 at 130 m/s, so
+    // this gain is slower and better damped than intended (71 instead of 52
+    // degrees phase margin; 1.6 would restore it). Flight 601 landed with 1.2
+    // on normal lift, 1-2 m/s behind the preflare command.
     "tracking_pitch_gain",1.2,"pitch_response_lead",0.8,
     "pitch_acceleration_filter",0.25,"pitch_acceleration_limit",8,
     "pitch_rate_up",6,"pitch_rate_down",3,
@@ -1121,18 +1390,29 @@ Poseidon_SSTO:add("Envelope",lex(
     "entry_recovery_max_bank",10,
     "entry_recovery_max_aoa_rate",2,
     "entry_recovery_stable_time",1.0,
+    // Bounds on the attitude TEAM commands off prograde, in degrees, full above
+    // full_speed and gone below fade_speed. Lift-correct flights: 603 held 17-18
+    // and 3 of sideslip with 0.5 of roll error; roll control went at 21-23 in 611
+    // and at 17-21 of sideslip. Nose-down 10 and sideslip 10-12 tracked in 602.
+    "TeamAttitude",lex("maximum_incidence",18,"maximum_nose_down",10,"maximum_sideslip",10,
+        "fast_incidence",14,"taper_speed",800,"fast_speed",1000,"full_speed",800,"fade_speed",600),
     "Terrain",lex(
         "enabled",true,
         "arm_max_radar_altitude",10000,
         "arm_min_groundspeed",60,
-        "scan_interval",0.5,
-        "lookahead_seconds",list(2,4,7),
-        "base_clearance",150,
-        "warning_margin",100,
-        "response_time",2,
-        "release_margin",100,
-        "recovery_min_climb_rate",2,
-        "recovery_stable_time",1.5,
+        // The pull-up flown when it is the last moment for it. Fitted to recorded
+        // pull-ups, see terrain_escape_capability. Lift in kN per kPa: the wing turns less
+        // of a high dynamic pressure into lift, as the craft cannot hold much AoA there.
+        "Escape",lex(
+            "low_pressure",13,"low_pressure_lift",52,"high_pressure",28,"high_pressure_lift",37,
+            "minimum_acceleration",1.5,"maximum_acceleration",18,
+            "response_seconds",0.8,"free_bank",5,"roll_rate",15,
+            "climb_gradient",0.15,"maximum_climb",40,
+            "powered_minimum_fuel",20,"powered_thrust_weight",0.3,
+            "floor",60,"floor_fraction",0.15,"minimum_floor",10,"final_floor",20,
+            // Act with this much time left; show CAUTION earlier.
+            "reserve_seconds",1.5,"caution_seconds",6,
+            "release_seconds",5,"release_sink",5,"release_sinking_seconds",10,"release_stable_seconds",0.5),
         // GPWS may stand down only for a captured final.  These are separate
         // from LandingCommit so final guidance can use the full safe descent
         // band without changing the touchdown handoff criteria.
@@ -1169,20 +1449,14 @@ Poseidon_SSTO:add("Envelope",lex(
             "sample_spacing",250,"corridor_width",60,"corridor_growth",0.005,
             "stations_per_update",12,"scan_pause",0.2,"maximum_age",4,
             "roll_hold_seconds",1,"rollout_seconds",3,
-            "scan_acceleration",10,"response_seconds",7,"prediction_bank",15,
+            "scan_acceleration",4,"response_seconds",3,"prediction_bank",15,
             "climb_credit",10,"turn_sink_reserve",3,"clearance",150,
-            // Unvalidated conservative FAR-supported recovery envelope. A live
-            // sample at reduced speed / higher altitude is required to defer.
-            "recovery_delays",list(0,4,8,12,20),"recovery_reserve_seconds",4,
-            "recovery_release_seconds",8,"recovery_tail_seconds",5,
-            "recovery_climb_speed",10,"recovery_max_acceleration",2,
-            "recovery_force_safety",0.5,"recovery_sample_aoa",12,
-            "recovery_speed_fraction",0.8,"recovery_speed_drift",10,
-            "recovery_altitude_drift",100,"recovery_vs_drift",5,
-            "recovery_bank_drift",10,"recovery_defer_bank",1,"recovery_release_bank",10,
-            "recovery_release_sink",5,
+            // Delays at which the pull-up is tried. Half of the height step between two
+            // stations is added to the room it must keep.
+            "recovery_delays",list(0,2,5,10,20),"roughness_fraction",0.5,"near_tail_seconds",5,
+            "lateral_search_seconds",3,"turning_lift_fraction",0.7,
             "escape_offsets",list(0,-5,5,-15,15,-30,30,-60,60),
-            "escape_margin",50,"escape_bank",25,"escape_heading_gain",6,
+            "escape_bank",25,"escape_heading_gain",6,
             "departure_range",18000,"departure_dogleg_distance",6000,
             "departure_heading_gain",2,"departure_response_seconds",3,"departure_speed",300,"departure_gradient",0.20,"reference_mass",69.5,
             // Flight 405: established climb about 28–35% near 69 t.
@@ -1201,16 +1475,25 @@ Poseidon_SSTO:add("TerminalRoute",lex(
     "downwind_extension",8000,
     "hold_radius",2500,
     "target_speed",132,
+    // Distance from the centre of mass to the RAPIERs (m) and the angle of attack at which the
+    // elevons were at their stop, 105 to 230 m/s: rounded fit to 20 of the flights 770-811. With 6 t
+    // and more the value of straight flight (780-782, 811-818), about 1.5 degrees less than in turns.
+    "ElevonLimit",lex(
+        "refresh_seconds",5,"arms",list(5.9,6.25,6.6,7.1,7.45),"aoas",list(14.5,12.5,10,8.4,7.7),
+        "reference_aoa",12.5,"minimum_arm",4,"maximum_arm",10
+    ),
     "ApproachSpeed",lex(
         "activation_distance",10000,"target_speed",125,
-        "brake_on_speed",130,"brake_off_speed",125
+        "brake_on_speed",130,"brake_off_speed",125,
+        // Short of energy on final, the engines hold the target speed less this.
+        "thrust_margin",3
     ),
     "BrakeTiming",lex("engage_confirm",0.75,"release_dwell",6,"overspeed_margin",10),
     // Clean loss is energy-height metres lost per horizontal metre flown.
     // Flights 252-254 clean straight segments span roughly 0.20-0.27;
     // bounded online learning adapts this fallback, never from brake drag.
     "EnergyPlan",lex(
-        "initial_clean_loss",0.22,"minimum_loss",0.05,"maximum_loss",0.45,
+        "initial_clean_loss",0.22,"minimum_loss",0.08,"maximum_loss",0.45,
         "loss_uncertainty",0.03,"learning_time",30,"sample_interval",1,
         "clean_settle_time",3,"learning_max_speed",350,
         "planning_bank",35,"circuit_turn_speed",180,"induced_drag_fraction",0.5,
@@ -1239,6 +1522,7 @@ Poseidon_SSTO:add("TerminalRoute",lex(
     "final_profile_correction_time",3,
     "final_profile_min_vertical_speed",-45,
     "final_profile_max_vertical_speed",-4,
+    "FinalClimb",lex("start_error",200,"full_error",400,"speed_margin",1.08,"gain",0.4,"maximum_climb",12),
     "early_descent_margin",250,
     "hold_aoa_max",22,
     "bank_deadband",1,
@@ -1297,8 +1581,13 @@ Poseidon_SSTO:add("TerminalRoute",lex(
     "final_alignment_heading_tolerance",1.5,
     "final_heading_correction",2,
     // After an overshot turn, intercept the centreline this far ahead rather
-    // than fly a slanted line to the threshold (flight 424).
-    "final_intercept_lookahead",3000,"final_intercept_angle",30,"final_intercept_max_track_error",45,"polar_course_latitude",60,
+    // than fly a slanted line to the threshold (flight 424). The distance is the
+    // one that rolls out with final_intercept_bank, planned at least at
+    // final_intercept_min_speed and never longer than final_intercept_lookahead.
+    // A fixed 3,000 m used only 10 degrees and was still 175-445 m off at 4 km
+    // (first finals of flights 607-611, 613, 614).
+    "final_intercept_lookahead",3000,"final_intercept_angle",35,"final_intercept_max_track_error",45,"polar_course_latitude",60,
+    "final_intercept_bank",25,"final_intercept_min_speed",125,
     "final_aoa_offset",6,
     "HighEnergyFinal",lex(
         // Direct finals from the entry interface need a flight-path command,
@@ -1334,6 +1623,10 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         "waypoint_capture_distance",2600,"waypoint_overshoot_distance",1200,"overshoot_eligible_distance",6000,
         "final_target_lookahead",500
     ),
+    // Turn onto final of a heavy craft (terminal_base_lead_update). It turned at 1.25 times its approach speed
+    // and 50 degrees of bank on average in flights 909-913. speed_scale: 45 t with 10 t of cargo is 1.21.
+    "BaseLead",lex("speed_scale",1.15,"minimum_turn",100,"maximum_track_error",45,"minimum_distance",9000,
+        "turn_speed_ratio",1.25,"turn_bank",50,"rollout_distance",12000),
     "Propulsion",lex(
         "full_assist_energy_deficit",600,"maximum_throttle",0.70,
         "throttle_speed",120,"speed_assist_gain",0.04
@@ -1343,11 +1636,8 @@ Poseidon_SSTO:add("TerminalRoute",lex(
     // Energy heights are above the runway. Tables are medians of Kerbin TEAM
     // samples in flights 417-543 (schema 36-40): the altitude, dynamic
     // pressure (kPa) and Mach number Poseidon flies at each energy, and the
-    // clean loss per ground metre. No clean samples exist above Mach 3; the
-    // clean loss above 63 km is held at 0.40. The 4,400 m point is the final
-    // fix: 3,260 m on the steep glideslope at 150 m/s. Airbrake drag area is
-    // braked minus clean CdS at matched AoA (4-12 deg): 6.2 m^2 subsonic,
-    // 13.1 m^2 supersonic, 9.5 m^2 above Mach 3. Not yet flown.
+    // clean loss per ground metre. The 4,400 m point is the final fix: 3,260 m
+    // on the steep glideslope at 150 m/s.
     "GlideEnergy",lex(
         "enabled",true,
         "energy_grid",list(0,2000,4400,7000,12000,16700,22300,27700,32300,38400,42300,47900,53200,
@@ -1358,13 +1648,23 @@ Poseidon_SSTO:add("TerminalRoute",lex(
             7.7,8.5,9.3,10.4,10.9,11.9,12.8,13.3,12.5,12.8,13.2,13.5,13.5),
         "natural_mach",list(0.35,0.38,0.45,0.52,0.78,1.08,1.41,1.62,1.79,2.01,2.18,2.36,2.56,
             2.76,2.93,3.11,3.27,3.42,3.57,3.72,3.84,3.98,4.09,4.21,4.6,5.0),
-        // Subsonic values are straight flight at the natural AoA, measured in
-        // KSP flight 339 (0.05-0.07 clean, 0.16-0.30 with full airbrakes at
-        // 135-155 m/s); the earlier 0.21 came from AoA 12-16 circuit flying.
-        "clean_loss",list(0.06,0.06,0.055,0.047,0.07,0.298,0.25,0.27,0.243,0.25,0.264,0.384,0.395,
-            0.405,0.39,0.40,0.40,0.40,0.40,0.40,0.40,0.40,0.40,0.40,0.40,0.40),
-        "brake_mach",list(0,0.85,1.0,1.3,2.2,3.0,6),
-        "brake_drag_area",list(8.0,8.0,12,13.1,13.1,9.5,9.5),
+        // Clean loss is drag over weight at the lift this energy's natural
+        // speed needs, 35.4 t, from a drag polar fitted to 89 flights with
+        // normal lift (stock_ and lean) and checked on 44 others. The 0.05-0.07
+        // used before came from lean flight 339, whose lift was doubled and
+        // drag too low (docs/validation/doubled-lift-audit.md).
+        "clean_loss",list(0.205,0.205,0.197,0.195,0.176,0.229,0.262,0.259,0.261,0.275,0.245,0.304,0.305,
+            0.285,0.280,0.279,0.280,0.286,0.293,0.303,0.313,0.314,0.311,0.308,0.295,0.277),
+        // Lift and drag areas in m^2 (force in kN per kPa) against Mach, from the
+        // same flights: lift = base+slope*AoA, drag = base+aoa*AoA^2, plus
+        // brake_drag_area with the airbrakes fully open. On the 44 flights
+        // held back the loss is right to 0-5 % (median flight per Mach band).
+        "polar_mach",list(0.40,0.56,0.85,0.95,1.08,1.46,1.79,2.59,4.86),
+        "polar_drag_base",list(3.03,2.29,2.61,2.85,3.09,3.60,3.46,2.60,2.50),
+        "polar_drag_aoa",list(0.0591,0.0621,0.0710,0.0852,0.0803,0.0655,0.0511,0.0489,0.0444),
+        "polar_lift_base",list(2.6,1.4,0.5,0.6,4.1,2.2,-1.8,-6.9,-2.5),
+        "polar_lift_slope",list(4.22,4.45,5.28,5.40,3.28,3.40,3.63,3.14,1.75),
+        "brake_drag_area",list(6.5,7.3,11.1,17.8,38.4,18.2,16.6,12.5,10.7),
         "drag_exponent",2.8,
         // Airbrake fraction is of full-deploy drag. The route is sized so the
         // nominal glide needs half of it, leaving authority both ways.
@@ -1384,7 +1684,7 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         "final_fix_speed",150,
         // S-turn: heading offset while the airbrake alone cannot dissipate.
         "s_turn_entry_fraction",0.95,"s_turn_exit_fraction",0.6,"s_turn_minimum_time",25,
-        "s_turn_minimum_route",15000,"s_turn_angle",60,
+        "s_turn_minimum_route",15000,"s_turn_angle",60,"s_turn_base_excess",2000,
         // Route probe: downwind extension or straight-in sized to the
         // nominal glide range, re-planned until the downwind fix is near.
         "extension_options",list(6000,10000,14000,20000,28000,38000,50000,60000),
@@ -1393,25 +1693,50 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         // Arrivals farther out than this along the centreline fly a
         // straight-in route to the final fix instead of a long final.
         "direct_final_max_along_track",20000,
-        // Learned multiplier on the modelled loss (absorbs AoA drag).
-        "scale_initial",1,"scale_minimum",0.6,"scale_maximum",1.8,"scale_learning_time",20,
-        "legacy_clean_loss",0.06,"assist_loss_factor",0.75,"assist_margin_credit",500,
+        // Learned multiplier on the modelled loss at the AoA really flown.
+        "scale_initial",1,"scale_minimum",0.4,"scale_maximum",2.2,"scale_learning_time",20,
+        "legacy_clean_loss",0.20,
+        // Deficit left to the glide before thrust: 2 % of the distance to go is
+        // a tenth of the clean loss, the error of the worst tenth of the
+        // held-back glides. The former 500 m credit and 0.75 loss factor left
+        // flight 601 800 m short on final.
+        "assist_deadband_fraction",0.02,"assist_deadband_min",200,
         // Below this speed the brakes close outside the final speed band, so
         // an over-energy route cannot bleed the speed down to the thrust floor.
         "brake_minimum_speed",140,
-        // Vertical-channel speed guard: below this airspeed, dive 1.2 m/s per
-        // m/s of deficit rather than hold altitude.
-        "guard_speed",150,"guard_gain",1.2,
+        // Vertical-channel speed guard: below this airspeed, glide at the sink
+        // that keeps the speed, plus 1.2 m/s per m/s of deficit. The speeds are
+        // minima; higher up they follow the speed where 8 degrees (loss within
+        // 5 % of the best glide) or 13.5 (end of the straight lift curve) carries
+        // the weight.
+        "guard_speed",150,"guard_gain",1.2,"guard_blend",10,"guard_mach",0.9,"guard_path_margin",1.15,"guard_path_extra",0.1,
+        "guard_speed_aoa",8,"guard_speed_maximum",300,"thrust_floor_aoa",13.5,
         "final_guard_speed",138,"thrust_floor_speed",108,"hold_min_excess",2500,
+        "final_guard_height",1200,"final_guard_fade",500,
+        // Below the glideslope on final, glide straight to it this far before
+        // the preflare (6.1 km out, 1,250 m up) instead of levelling off to
+        // wait for it. Terrain protection takes over a glide that is still
+        // below the glideslope much lower than that.
+        "final_line_lead",2500,
+        // Close to the path the ordinary correction holds it, inside the 25 m
+        // that terrain protection allows; the line fades in below that.
+        "final_line_error_start",50,"final_line_error_full",150,
+        // Low energy cuts a committed circuit to base only once the shortest
+        // route leaves about what half airbrake removes on it. Cut earlier, the
+        // aircraft reached final kilometres too high.
+        "shortcut_margin_fraction",0.08,
+        // Excess on base or final: go back out on a route sized to the energy.
+        // A hold is flown only when the glide also covers the way back.
+        "excess_retry_interval",10,
         "final_catch_up_vs",-54,"final_catch_up_height",1500,
         "guard_min_aoa",5,"guard_aoa_gain",0.4,
         // Straight base: from this far below the glideslope upward, hold an
         // absolute pitch that really gives the commanded sink. The AoA law
         // settled at -8 m/s for a -25 command and joined final 500-820 m high
-        // (flights 403, 407). The level AoA is from flights 357-407.
+        // (flights 403, 407). The level AoA comes from the lift polar.
         "base_capture_margin",600,"base_capture_blend",300,"base_capture_offset",250,
-        "base_capture_vs",-35,"level_aoa",8.7,"level_aoa_speed",135,"base_pitch_gain",0.15,
-        "scale_sample_interval",2,"scale_max_bank",55,"scale_max_aoa",9,"scale_min_distance",200,
+        "base_capture_vs",-35,"level_aoa_min",3,"level_aoa_max",13,"base_pitch_gain",0.15,
+        "scale_sample_interval",2,"scale_max_bank",45,"scale_max_aoa",20,"scale_min_distance",200,
         "table_mass_change",1.5,
         "speed_of_sound_fallback",310
     ),
@@ -1423,9 +1748,10 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         // A low final with unarrested sink needs power before the landing gate.
         "vertical_decision_distance",10000,"vertical_profile_error",75,
         "vertical_sink_limit",-10,"vertical_tracking_error",8,
-        "vertical_recovery_clearance",1200,"vertical_recovery_arrest_margin",160,"vertical_critical_arrest_margin",70,
+        "vertical_recovery_clearance",1200,"vertical_recovery_reserve_seconds",10,"vertical_recovery_arrest_margin",160,"vertical_critical_arrest_margin",70,
         "vertical_persistence",3,"vertical_critical_persistence",0.6,"recovery_throttle",0.70,
         "climbout_throttle",1,"established_climb_rate",5,"established_climb_time",2,
+        "glide_excess_height",3000,"glide_minimum_clearance",3000,
         "maximum_heading_error",22,"maximum_cross_track",900,
         "minimum_reposition_energy",-500,"target_altitude",800,"target_climb_rate",8,"climb_aoa",20,
         "passed_threshold",0,
@@ -1436,7 +1762,12 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         // less the height base will add shedding speed; the energy assist
         // fades out above circuit speed. Simulator only, not flown.
         "rejoin_full_circuit",true,"powered_rejoin",true,"circuit_speed",150,"circuit_speed_taper",25,
-        "circuit_climb_gain",1,"circuit_climb_rate",30,"circuit_ceiling_time",10
+        "circuit_climb_gain",1,"circuit_climb_rate",30,"circuit_ceiling_time",10,
+        // Bank grows with height: 20 degrees up to 300 m, all of it from 900 m.
+        "circuit_low_height",300,"circuit_turn_height",900,"circuit_low_bank",20,
+        // Below this no go-around: a circuit burned 4.9-6.1 LF per tonne in flights 781-809 and 5.0-6.0 simulated.
+        "lost_final_slope",0.4,"lost_final_fuel_fraction",0.7,"side_turn_margin",30,
+        "circuit_lf_per_tonne",4.5
     ),
     // Commit on the established curved preflare, while there is still height
     // to arrest sink. Waiting for shallow-glide sink before giving the landing
@@ -1450,6 +1781,14 @@ Poseidon_SSTO:add("TerminalRoute",lex(
         "stable_time",0.2,"minimum_exit_margin",15,"maximum_far_age",1.5,
         "brake_release_speed_margin",10,
         "escape_profile_error",60,"escape_profile_error_high",150,"escape_bank",30,"escape_persistence",1.5
+    ),
+    // A final still converging on the centreline may fly its preflare without
+    // tripping the sink-arrest or short-range terrain protection, down to the
+    // height of the landing gate. The exit margin holds 50 m more than the commit,
+    // because terrain ahead may stand 50 m above the runway. Flights 607, 608.
+    "PreflareSound",lex(
+        "distance",4200,"minimum_height",120,"minimum_exit_margin",65,
+        "maximum_cross_track",300,"maximum_heading_error",15,"maximum_bank",15,"maximum_age",0.5
     ),
     "LandingGate",lex(
         "distance",1500,"altitude",120,"heading_error",8,"cross_track",300,
@@ -1553,6 +1892,21 @@ function recovery_register_engines {
     }
 }
 
+// The ascent program has ended, so no recovery owns the engines any more. Every ascent ends in the
+// managed circularisation, and its fuel reserve (10 %) outlived it: the return in the same session
+// had its RAPIERs shut down at 500 LF and crashed without thrust (flights 623 and 807). What
+// follows starts as after a reload; engines that failed do not ignite there either.
+function recovery_release_finished {
+    if not (defined abort_state) or abort_state["active"] { return false. }
+    if abort_state:haskey("mode") {
+        flight_log_event("recovery_state_released","mode="+abort_state["mode"]+"|lf_reserve="+abort_state["lf_reserve"]+
+            "|ox_reserve="+abort_state["ox_reserve"]+"|lf="+ship:liquidfuel+"|ox="+ship:oxidizer).
+    }
+    set abort_state to lex("active",false).
+    if defined recovery_engines { unset recovery_engines. }
+    return true.
+}
+
 // Flight-test hook: switch engines off (or limit them) at a time after brake release.
 // Inert unless 0:/POS_engine_faults.txt exists (Ships/Script in the game install). One fault per
 // line, blank lines and lines starting with # are ignored:
@@ -1644,6 +1998,23 @@ function engine_fault_test_tick {
                     if engine_part:thrustlimit > fault["limit"] { set engine_part:thrustlimit to fault["limit"]. }
                 } else if engine_part:ignition {
                     engine_part:shutdown.
+                }
+            }
+        }
+    }
+}
+
+// In a glide home nothing asks for thrust, so a dead engine looks healthy until a go-around needs it 57 m above
+// the runway (flights 964 and 965). In the test the program is told, as a pilot who knows would do.
+function engine_fault_test_mark {
+    if not(defined engine_fault_test) { return. }
+    for fault in engine_fault_test["faults"] {
+        if fault["applied"] and fault["action"] = "shutdown" {
+            for engine_part in fault["parts"] {
+                if engine_part:thrustlimit > 0 { set engine_part:thrustlimit to 0. }
+                if defined recovery_engines {
+                    local identity is "part_"+engine_part:uid.
+                    if recovery_engines:haskey(identity) { set recovery_engines[identity]["failed"] to true. }
                 }
             }
         }
@@ -1896,8 +2267,22 @@ function recovery_throttle {
     return max(0,min(1,max(requested,floor_))).
 }
 
+// Where an entry without a runway in gliding reach goes. With enough RAPIERs and propellant the craft can still fly to
+// one: flight 884 gave its fuel to the contingency glide and broke up on a hill with four healthy RAPIERs. Offered once.
+function recovery_edr_fallback {
+    parameter state, layout, liquid_fuel, oxidizer_units.
+    if state:haskey("edr_powered_diversion") { return "contingency_abort". }
+    if (layout["healthy"] < 3 and not layout["opposite_pair"]) or liquid_fuel < 1000 or oxidizer_units <= 0 {
+        return "contingency_abort".
+    }
+    set state["edr_powered_diversion"] to true.
+    return "aed".
+}
+
 function recovery_select_mode {
     parameter state, current_phase.
+    // The diversion EDR handed over to keeps flying as long as it has a RAPIER.
+    if state["mode"] = "aed" and state:haskey("edr_powered_diversion") and state["scenario"]["rapiers_out"] < 4 { return "aed". }
     if state["nominal_cutoff"] and state["scenario"]["nervs_out"] > 0 { return "edr". }
     // Return commitment is permanent: a changed failure count reconfigures
     // propulsion but cannot reopen the abandoned ascent/orbit attempt.

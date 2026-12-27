@@ -1,5 +1,7 @@
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_dialogs.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_style.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/node_executor.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/PDI/pdi_engine_loss.ks").
 // Live Poseidon PDI mission, approvals, control handovers and telemetry.
 // Pure guidance and prediction live in pdi_guidance.ks / pdi_terminal.ks.
 
@@ -27,7 +29,8 @@ function vacuum_phase {
     set step to phase.
     set substep to reason.
     set Lastest_status to reason.
-    flight_log_event("pdi_phase","phase="+phase+"|reason="+reason).
+    flight_log_event("pdi_phase","phase="+phase+"|reason="+reason+
+        "|mass="+round(ship:mass,2)+"|lf="+round(ship:liquidfuel,1)+"|mono="+round(ship:monopropellant,1)).
 }
 
 function vacuum_pad_detail {
@@ -78,13 +81,28 @@ function vacuum_screen_pad {
     return pad.
 }
 
+function vacuum_phase_powered {
+    parameter phase_name.
+    return phase_name = "vacuum_pdi" or phase_name = "vacuum_emergency_brake" or phase_name = "vacuum_abort_orbit" or
+        phase_name = "vacuum_terminal_align" or phase_name = "vacuum_translate".
+}
+
 function vacuum_command {
     parameter mission, thrust_direction, throttle_set.
     if thrust_direction:mag < 0.0001 { set thrust_direction to ship:up:vector. }
     set thrust_direction to thrust_direction:normalized.
     set dap["vector"]["targetVector"] to thrust_direction.
-    set dapthrottle to pdi_clamp(throttle_set,0,1).
+    // After an engine loss the vehicle's thrust is counted at this share, so the throttle is too.
+    local share is mission["thrust_share"].
+    if share < 1 { set share to pdi_lone_throttle(vang(thrust_direction,ship:facing:vector),mission["loss"]["config"]). }
+    set dapthrottle to pdi_clamp(throttle_set,0,1)*share.
+    // Every throttle cut costs a start, and Kerbalism allows a NERV 25 of them: over Gilly the hover needs 3 % and
+    // cut the engines until neither lit any more, 385 m up (flight 863). Between the ignition and the pitch-over they stay lit.
+    if dapthrottle < mission["config"]["idle_throttle"] and vacuum_phase_powered(mission["phase"]) {
+        set dapthrottle to mission["config"]["idle_throttle"].
+    }
     if mission["flip_committed"] { set dapthrottle to 0. }
+    vacuum_rcs(mission,vang(thrust_direction,ship:facing:vector)).
     local telemetry is mission["telemetry"].
     set telemetry["steer_x"] to thrust_direction:x.
     set telemetry["steer_y"] to thrust_direction:y.
@@ -144,7 +162,7 @@ function vacuum_stop {
     set dapthrottle to 0.
     set ship:control:pilotmainthrottle to 0.
     nervsoff().
-    rapiersoff().
+    vacuum_assist_stop(mission).
     flight_log_event("vacuum_landing_complete","success="+success+"|reason="+reason+"|target_distance="+mission["distance"]+
         "|phase="+mission["phase"]+"|warp_before="+warp_before).
     set recovery_result to lex("complete",true,"success",success,"reason",reason).
@@ -231,41 +249,34 @@ function vacuum_execute_node {
     // 0.283 m/s became a 670 m post-node predicted miss.  Keep the ordinary
     // node tolerance for plane changes, but finish the landing de-orbit burn
     // accurately enough for the measured-state UPFG handoff.
+    // Around Gilly a plane change is 0.17 m/s: the ordinary tolerance ended it before it began (flight 839).
+    set completion_dv to min(completion_dv,max(0.03,maneuver:deltav:mag*0.1)).
     if purpose = "deorbit" { set completion_dv to min(completion_dv,pdi_config["deorbit_completion_dv"]). }
     local fingerprint is vacuum_node_fingerprint(maneuver).
     vacuum_phase(mission,"vacuum_node_coast",purpose).
     vacuum_command(mission,maneuver:deltav,0).
-    until maneuver:eta <= duration/2+60 {
-        if mission["cancel"] or not vacuum_node_matches(fingerprint) {
-            local coast_exit_reason is "node_changed".
-            if mission["cancel"] { set coast_exit_reason to "pilot_cancelled". }
-            local abort_warp is warp.
-            set warp to 0.
-            flight_log_event("pdi_node_coast_exit","purpose="+purpose+"|reason="+coast_exit_reason+
-                "|warp_before="+abort_warp+"|eta="+maneuver:eta).
-            return false.
-        }
-        if maneuver:eta > duration/2+90 { warpto(maneuver:time-duration/2-60). }
-        vacuum_tick(mission).
-        wait 0.
-    }
-    local coast_warp is warp.
-    set warp to 0.
-    flight_log_event("pdi_node_coast_exit","purpose="+purpose+"|reason=alignment_ready|warp_before="+
-        coast_warp+"|eta="+maneuver:eta).
-    local alignment_deadline is min(time:seconds+40,maneuver:time-duration/2).
-    until vang(maneuver:deltav,ship:facing:vector) < 2 {
-        if mission["cancel"] or time:seconds >= alignment_deadline { return false. }
+    // The DAP steers in vector mode; the shared coast warps, realigns and waits.
+    local coast_guard is {
+        if mission["cancel"] { return "pilot_cancelled". }
+        if not vacuum_node_matches(fingerprint) { return "node_changed". }
+        return "".
+    }.
+    local coast_tick is {
+        parameter coast_phase, pointing_error.
         vacuum_command(mission,maneuver:deltav,0).
         vacuum_tick(mission).
-        wait 0.
+    }.
+    local coast is pos_node_coast(maneuver,duration/2,lex("steer",false,"guard",coast_guard,"tick",coast_tick,
+        "burn_s",duration,"title",purpose:toupper+" NODE")).
+    local coast_reason is "alignment_ready".
+    if not coast["ok"] { set coast_reason to coast["reason"]. }
+    if coast_reason = "pilot_abort" {
+        set coast_reason to "pilot_cancelled".
+        set mission["cancel"] to true.
     }
-    until maneuver:eta <= duration/2 {
-        if mission["cancel"] or not vacuum_node_matches(fingerprint) { return false. }
-        vacuum_command(mission,maneuver:deltav,0).
-        vacuum_tick(mission).
-        wait 0.
-    }
+    flight_log_event("pdi_node_coast_exit","purpose="+purpose+"|reason="+coast_reason+
+        "|warp_before="+coast["warp_before"]+"|eta="+maneuver:eta).
+    if not coast["ok"] { return false. }
     local ignition_ut is time:seconds.
     local completed is false.
     vacuum_phase(mission,"vacuum_node_burn",purpose).
@@ -398,6 +409,343 @@ function vacuum_suborbital_brake_plan {
     return lex("valid",false,"reason","suborbital_brake_plan_unavailable").
 }
 
+// One tick of the quadratic law: thrust for the measured state and the time left.
+function vacuum_quadratic_command {
+    parameter mission.
+    local frame is pdi_frame().
+    local state is pdi_live_state(frame).
+    local landing_target is pdi_live_target(mission["site"],mission["altitude"],mission["config"]).
+    local tgo is max(mission["config"]["quadratic_hold"],mission["arrival_ut"]-state["ut"]).
+    local wanted is pdi_to_raw(pdi_quadratic_acceleration(state,landing_target,tgo,mission["vehicle"]["mu"]),frame).
+    local throttle_set is min(1,wanted:mag*ship:mass/max(0.001,mission["vehicle"]["thrust"])).
+    if vang(wanted,ship:facing:vector) > mission["config"]["quadratic_pointing_limit"] { set throttle_set to 0. }
+    set mission["telemetry"]["tgo"] to tgo.
+    set mission["telemetry"]["command_age"] to 0.
+    set mission["last_solution_ut"] to state["ut"].
+    vacuum_command(mission,wanted,throttle_set).
+}
+
+// Looks ahead from the measured state: later arrival when the thrust no longer suffices, terrain, timeout.
+function vacuum_quadratic_check {
+    parameter mission, clearance.
+    local pdi_config is mission["config"].
+    local telemetry is mission["telemetry"].
+    local state is pdi_live_state(pdi_frame()).
+    local tgo is mission["arrival_ut"]-state["ut"].
+    if tgo < -pdi_config["quadratic_timeout"] { vacuum_emergency(mission,"arrival_not_captured"). return. }
+    if tgo < pdi_config["quadratic_hold"]*2 { return. }
+    local landing_target is pdi_live_target(mission["site"],mission["altitude"],pdi_config).
+    local flight is pdi_quadratic_flight(state,landing_target,mission["vehicle"],tgo,pdi_config).
+    if not flight["valid"] or flight["peak"] > 1 {
+        local solution is pdi_quadratic_solve(state,landing_target,mission["vehicle"],pdi_config).
+        flight_log_event("pdi_quadratic_replan","valid="+solution["valid"]+"|reason="+flight["reason"]+"|peak="+round(flight["peak"],2)+
+            "|old_tgo="+round(tgo,1)+"|tgo="+round(solution["tgo"],1)+"|clearance="+round(clearance,1)).
+        if solution["valid"] {
+            set mission["arrival_ut"] to state["ut"]+solution["tgo"].
+            set flight to solution["prediction"].
+        }else {
+            set telemetry["guidance_failures"] to telemetry["guidance_failures"]+1.
+            if clearance <= mission["stopping_distance"]+pdi_config["guidance_fallback_margin"] {
+                vacuum_emergency(mission,"guidance_recovery_brake_gate"). return.
+            }
+        }
+    }
+    set telemetry["valid"] to flight["valid"].
+    set telemetry["converged"] to flight["valid"].
+    set telemetry["command_valid"] to flight["valid"].
+    if not flight["valid"] { return. }
+    set telemetry["position_error"] to flight["position_error"].
+    set telemetry["velocity_error"] to flight["velocity_error"].
+    set telemetry["predicted_final_mass"] to flight["mass"].
+    set mission["solver_reason"] to "quadratic_law".
+    vacuum_guidance_state(mission,"quadratic","tgo="+round(tgo,1)+"|peak="+round(flight["peak"],3)).
+    // The path ends at the handover height; what counts is the way there.
+    set telemetry["predicted_clearance"] to pdi_path_clearance(flight["path"],state["ut"],pdi_config,pdi_config["live_terrain_samples"]).
+    if telemetry["predicted_clearance"] < pdi_config["terrain_margin"] { vacuum_emergency(mission,"predicted_terrain_conflict"). }
+}
+
+// Engines, thrust and the share of it that the reaction wheels can hold.
+function vacuum_vehicle_update {
+    parameter mission.
+    local vehicle is pdi_vehicle_snapshot(mission["engines"],mission["fuel_parts"],mission["config"]).
+    if mission["loss"]["count"] > 0 {
+        local rapier_thrust is 0.
+        for engine in mission["loss"]["rapiers"] {
+            if engine:ignition and not engine:flameout { set rapier_thrust to rapier_thrust+engine:availablethrust. }
+        }
+        set mission["thrust_share"] to choose 1 if rapier_thrust > 1 else mission["loss"]["config"]["lone_share"].
+        set vehicle["thrust"] to vehicle["thrust"]*mission["thrust_share"].
+    }
+    set mission["vehicle"] to vehicle.
+}
+
+// The ground under the predicted way back, from here along the horizontal orbital velocity.
+function vacuum_abort_clearance {
+    parameter way_back, forward.
+    local up_now is ship:up:vector.
+    local lowest is 1e9.
+    local stride is max(1,floor(way_back:length/25)).
+    local index is 0.
+    until index >= way_back:length {
+        local entry is way_back[index].
+        local spot is ship:body:geopositionof(ship:body:position+(up_now*cos(entry["angle"])+forward*sin(entry["angle"]))*ship:body:radius).
+        set lowest to min(lowest,entry["height"]-max(0,spot:terrainheight)).
+        set index to index+stride.
+    }
+    return lowest.
+}
+
+function vacuum_oxidizer_units {
+    for resource in ship:resources { if resource:name = "Oxidizer" { return resource:amount. } }
+    return 0.
+}
+
+// Limits the closed-cycle RAPIERs to this thrust (kN) and lights them.
+function vacuum_assist_start {
+    parameter mission, assist_thrust.
+    local loss is mission["loss"].
+    set loss["rapiers"] to ship:partstitledpattern("R.A.P.I.E.R").
+    if loss["rapiers"]:length = 0 or assist_thrust <= 0 { return. }
+    togglerapiermode("CLOSED").
+    local starboard is ship:facing:starvector.
+    local nerv_moment is 0.
+    local engines_used is list().
+    for engine in ship:partstitledpattern("LV-N") {
+        engines_used:add(engine).
+        if engine:ignition and not engine:flameout { set nerv_moment to nerv_moment+engine:availablethrust*vdot(engine:position,starboard). }
+    }
+    local arms is list().
+    for engine in loss["rapiers"] { arms:add(vdot(engine:position,starboard)). }
+    local full_thrust is loss["config"]["rapier_thrust"].
+    local pushes is pdi_assist_split(arms,assist_thrust,nerv_moment,full_thrust).
+    local index is 0.
+    local limits_text is "".
+    until index >= arms:length {
+        set loss["rapiers"][index]:thrustlimit to max(0.5,100*pushes[index]/full_thrust).
+        set limits_text to limits_text+round(arms[index],2)+"m:"+round(pushes[index],1)+"kN ".
+        set index to index+1.
+    }
+    flight_log_event("pdi_assist_split","assist_kn="+round(assist_thrust,1)+"|nerv_moment="+round(nerv_moment,1)+"|rapiers="+limits_text:trim).
+    rapierson().
+    // They light a moment later. Without thrust the descent loop would end itself (flight 863).
+    local lit_by is time:seconds+loss["config"]["assist_light_time"].
+    local lit is false.
+    until lit or time:seconds >= lit_by {
+        for engine in loss["rapiers"] { if engine:availablethrust > 0.1 { set lit to true. } }
+        if not lit { vacuum_tick(mission). wait 0. }
+    }
+    for engine in loss["rapiers"] { engines_used:add(engine). }
+    set mission["engines"] to engines_used.
+}
+
+function vacuum_assist_stop {
+    parameter mission.
+    rapiersoff().
+    for engine in mission["loss"]["rapiers"] { set engine:thrustlimit to 100. }
+}
+
+// A NERV has quit. Says what is left, decides once, and prepares the engines for it.
+function vacuum_engine_loss {
+    parameter mission.
+    local loss is mission["loss"].
+    local loss_config is loss["config"].
+    local pdi_config is mission["config"].
+    set dapthrottle to 0.
+    set warp to 0.
+    set loss["count"] to loss["count"]+1.
+    local surface_up is ship:up:vector.
+    local orbital_velocity is ship:velocity:orbit.
+    local level_velocity is vxcl(surface_up,orbital_velocity).
+    local forward is level_velocity:normalized.
+    local lost_thrust is loss["reference"]-loss["measured"].
+    vacuum_vehicle_update(mission).
+    local lone is mission["vehicle"]["thrust"].
+    local weight is ship:mass*ship:body:mu/ship:body:radius^2.
+    local near_the_pad is mission["phase"] = "vacuum_terminal_align" or mission["phase"] = "vacuum_translate".
+    local oxidizer is vacuum_oxidizer_units().
+    local rapier_total is ship:partstitledpattern("R.A.P.I.E.R"):length*loss_config["rapier_thrust"].
+    flight_log_event("pdi_engine_lost","count="+loss["count"]+"|phase="+mission["phase"]+"|thrust_before="+round(loss["reference"],1)+
+        "|thrust_now="+round(loss["measured"],1)+"|mass="+round(ship:mass,2)+"|clearance="+round(mission["clearance"],1)+
+        "|vertical_speed="+round(ship:verticalspeed,2)+"|orbital_horizontal_speed="+round(level_velocity:mag,2)+
+        "|oxidizer="+round(oxidizer,1)+"|lf="+round(ship:liquidfuel,1)).
+    local abort_lone is false.
+    local abort_assisted is false.
+    local assist_thrust is min(lost_thrust,rapier_total).
+    local best is lex("reason","not_tried","lowest",0,"seconds",0,"mass",0).
+    local clearance_ahead is 0.
+    if not near_the_pad {
+        local tries is list(0).
+        for level in loss_config["assist_levels"] { tries:add(min(rapier_total,level*lost_thrust)). }
+        for try_thrust in tries { if not abort_lone and not abort_assisted and (try_thrust = 0 or oxidizer > 1) {
+            local command is pdi_abort_command(ship:altitude,ship:verticalspeed,level_velocity:mag,
+                max(0.01,(loss["measured"]+try_thrust)/ship:mass),ship:body:mu,ship:body:radius,loss_config).
+            local turn_time is pos_node_turn_time(vang(ship:facing:vector,surface_up*command["up"]+forward*command["forward"])).
+            set best to pdi_abort_predict(ship:altitude,ship:verticalspeed,level_velocity:mag,ship:mass,mission["vehicle"]["fuel_mass"],
+                loss["measured"],mission["vehicle"]["ve"],turn_time,try_thrust,pdi_assist_seconds(oxidizer,try_thrust,loss_config),
+                ship:body:mu,ship:body:radius,loss_config).
+            set clearance_ahead to vacuum_abort_clearance(best["path"],forward).
+            // Close to the ground already, right after a lift-off: only not much closer.
+            local usable is best["valid"] and clearance_ahead >= min(loss_config["abort_terrain_margin"],mission["clearance"]/2).
+            flight_log_event("pdi_abort_forecast","assist_kn="+round(try_thrust,1)+"|usable="+usable+"|reason="+best["reason"]+
+                "|clearance_ahead="+round(clearance_ahead,0)+"|lowest="+round(best["lowest"],0)+"|seconds="+round(best["seconds"],0)+
+                "|turn_s="+round(turn_time,1)+"|mass="+round(best["mass"],2)+"|periapsis="+round(best["periapsis"],0)).
+            if usable {
+                if try_thrust = 0 { set abort_lone to true. }
+                else { set abort_assisted to true. set assist_thrust to try_thrust. }
+            }
+            // The predictor takes about a second: keep the craft steered.
+            vacuum_tick(mission).
+            wait 0.
+        } }
+    }
+    local lone_landing is false.
+    if lone/weight >= loss_config["landing_twr"] and mission["phase"] = "vacuum_pdi" and
+        not abort_lone and not abort_assisted {
+        local solution is pdi_quadratic_solve(pdi_live_state(pdi_frame()),
+            pdi_live_target(mission["site"],mission["altitude"],pdi_config),mission["vehicle"],pdi_config).
+        set lone_landing to solution["valid"].
+        if lone_landing {
+            set mission["arrival_ut"] to time:seconds+solution["tgo"].
+        }
+    }
+    local seconds_left is pdi_assist_seconds(oxidizer,assist_thrust,loss_config).
+    local decision is pdi_loss_decide(lone/weight,lone_landing,near_the_pad,abort_lone,abort_assisted,seconds_left,loss_config).
+    flight_log_event("pdi_engine_loss_decision","decision="+decision+"|lone_twr="+round(lone/weight,2)+"|lone_landing="+lone_landing+
+        "|abort_lone="+abort_lone+"|abort_assisted="+abort_assisted+"|assist_kn="+round(assist_thrust,1)+
+        "|assist_s="+round(seconds_left,0)).
+    if decision = "orbit_assisted" or decision = "land_assisted" { vacuum_assist_start(mission,assist_thrust). wait 0. }
+    if decision = "orbit" or decision = "orbit_assisted" {
+        set mission["diverted"] to true.
+        gear off.
+        vacuum_phase(mission,"vacuum_abort_orbit","engine lost: returning to orbit").
+    }else {
+        set mission["reason"] to "engine lost: "+decision.
+    }
+    vacuum_vehicle_update(mission).
+    // The next loss (or the end of the oxidizer) is measured against what is left now.
+    set loss["reference"] to loss["measured"].
+    if decision = "orbit_assisted" or decision = "land_assisted" { set loss["reference"] to loss["measured"]+assist_thrust. }
+    set loss["low_since"] to -1.
+    // The oxidizer may last only a minute: sink faster over the pad.
+    if decision = "land_assisted" { set pdi_config["terminal_descent_rate"] to loss_config["assisted_descent_rate"]. }
+    if decision = "land_assisted" and mission["phase"] = "vacuum_pdi" and mission:haskey("arrival_ut") {
+        vacuum_quadratic_check(mission,mission["clearance"]).
+    }
+    return decision.
+}
+
+// Watches the thrust from the coast to the pitch-over. Not in time warp, where engines report nothing useful.
+function vacuum_engine_watch {
+    parameter mission.
+    local loss is mission["loss"].
+    if mission["flip_committed"] { return. }
+    if warp > 0 { set loss["low_since"] to -1. return. }
+    local measured is 0.
+    for engine in mission["engines"] {
+        if engine:ignition and not engine:flameout { set measured to measured+engine:availablethrust. }
+    }
+    set loss["measured"] to measured.
+    if loss["reference"] <= 0 { set loss["reference"] to measured. return. }
+    if not pdi_nerv_lost(measured,loss["reference"],loss["config"]) { set loss["low_since"] to -1. return. }
+    if loss["low_since"] < 0 { set loss["low_since"] to time:seconds. }
+    if time:seconds-loss["low_since"] < loss["config"]["confirm_time"] or loss["count"] >= 4 { return. }
+    if mission["phase"] = "vacuum_abort_orbit" and vacuum_oxidizer_units() < 5 {
+        // Still the way up: the oxidizer is gone, as planned. With oxidizer left another NERV has quit: decide again.
+        flight_log_event("pdi_abort_thrust_change","thrust_before="+round(loss["reference"],1)+"|thrust_now="+round(measured,1)+
+            "|oxidizer="+round(vacuum_oxidizer_units(),1)).
+        set loss["count"] to loss["count"]+1.
+        set loss["reference"] to measured.
+        set loss["low_since"] to -1.
+        vacuum_vehicle_update(mission).
+        return.
+    }
+    vacuum_engine_loss(mission).
+}
+
+// One tick of the way back to orbit. Ends with the periapsis clear of the ground.
+function vacuum_abort_tick {
+    parameter mission, surface_up, available.
+    local loss is mission["loss"].
+    local loss_config is loss["config"].
+    local level_velocity is vxcl(surface_up,ship:velocity:orbit).
+    local command is pdi_abort_command(ship:altitude,ship:verticalspeed,level_velocity:mag,available,ship:body:mu,ship:body:radius,loss_config).
+    local wanted is surface_up*command["up"]+level_velocity:normalized*command["forward"].
+    local throttle_set is pdi_clamp(wanted:mag/max(0.001,available),0,1).
+    if wanted:mag < 0.0001 { set wanted to level_velocity. }
+    local error is vang(wanted,ship:facing:vector).
+    // While the nose comes round, thrust with the nose up still slows the fall.
+    if error > mission["config"]["quadratic_pointing_limit"] and
+        (ship:verticalspeed > 0 or vang(surface_up,ship:facing:vector) > 45) { set throttle_set to 0. }
+    set mission["desired_vs"] to command["wanted_speed"].
+    set mission["telemetry"]["alignment_error"] to error.
+    vacuum_command(mission,wanted,throttle_set).
+    if time:seconds >= loss["next_state"] {
+        set loss["next_state"] to time:seconds+loss_config["state_interval"].
+        flight_log_event("pdi_abort_state","altitude="+round(ship:altitude,0)+"|clearance="+round(mission["clearance"],0)+
+            "|vertical_speed="+round(ship:verticalspeed,1)+"|orbital_horizontal_speed="+round(level_velocity:mag,1)+
+            "|periapsis="+round(ship:orbit:periapsis,0)+"|apoapsis="+round(ship:orbit:apoapsis,0)+"|error_deg="+round(error,1)+
+            "|thrust_share="+mission["thrust_share"]+"|throttle="+round(dapthrottle,2)+"|mono="+round(ship:monopropellant,1)+"|oxidizer="+round(vacuum_oxidizer_units(),1)+"|lf="+round(ship:liquidfuel,1)).
+    }
+    if ship:orbit:periapsis >= pdi_abort_goal(ship:body:radius,loss_config) {
+        flight_log_event("pdi_abort_complete","periapsis="+round(ship:orbit:periapsis,0)+"|apoapsis="+round(ship:orbit:apoapsis,0)+
+            "|oxidizer="+round(vacuum_oxidizer_units(),1)+"|lf="+round(ship:liquidfuel,1)+"|mass="+round(ship:mass,2)).
+        vacuum_stop(mission,false,"engine_lost_returned_to_orbit").
+    }
+}
+
+// The state that the descent loop works on, with its window.
+function pdi_mission_new {
+    parameter site, terrain_altitude, landing_heading, landing_target_mode, first_text.
+    local pdi_config is pdi_defaults().
+    local nerv_engines is ship:partstitledpattern("LV-N").
+    local fuel_parts is list().
+    for part in ship:parts {
+        local contains_fuel is false.
+        for resource in part:resources { if resource:name = "LiquidFuel" { set contains_fuel to true. } }
+        if contains_fuel { fuel_parts:add(part). }
+    }
+    local gui_ is pos_gui_new(500,20).
+    pos_gui_title(gui_,"POSEIDON POWERED DESCENT").
+    local display is gui_:addlabel(first_text).
+    set display:style:wordwrap to true.
+    pos_gui_label_style(display,13).
+    local cancel is gui_:addbutton("Abort PDI / release controls").
+    set cancel:style:margin:top to 6.
+    local data is lex().
+    for field in POS_LOG_PDI_FIELDS { data:add(field,0). }
+    local mission is lex("config",pdi_config,"site",site,"altitude",terrain_altitude,"heading",landing_heading,"target_mode",landing_target_mode,
+        "engines",nerv_engines,"fuel_parts",fuel_parts,"vehicle",pdi_vehicle_snapshot(nerv_engines,fuel_parts,pdi_config),
+        "bounds",ship:bounds,"running",true,"cancel",false,"diverted",false,"flip_committed",false,
+        "phase","vacuum_plan","reason","planning","solver_reason","not_started","guidance_state","not_started","telemetry",data,
+        "distance",0,"clearance",0,"desired_vs",0,"stopping_distance",0,"pitch_target",90,
+        "ground_commit_logged",false,"rcs_error_since",-1,
+        "thrust_share",1,"pdi_ignition_ut",-1,"loss",lex("config",pdi_loss_config(),"count",0,"reference",0,"measured",0,
+            "low_since",-1,"next_state",0,"rapiers",list()),
+        "last_solution_ut",time:seconds,"command",lex(),"next_display",0,"gui",gui_,"display",display).
+    set cancel:onclick to { set mission["cancel"] to true. }.
+    gui_:show().
+    return mission.
+}
+
+// A NERV quit during the ascent from an airless moon (reference_thrust: all NERVs before that, kN). The ascent
+// hands over here: on to an orbit if one can be reached, otherwise down again where the craft is.
+function pdi_take_over {
+    parameter reference_thrust.
+    if not (defined vacuum_landing_active) { global vacuum_landing_active is true. }
+    else { set vacuum_landing_active to true. }
+    local site is latlng(ship:geoposition:lat,ship:geoposition:lng).
+    local mission is pdi_mission_new(site,site:terrainheight,90,"suborbital","Engine lost during the ascent").
+    flight_log_set_vacuum_target(site,site:terrainheight,90).
+    set mission["diverted"] to true.
+    set mission["loss"]["reference"] to reference_thrust.
+    set mission["loss"]["measured"] to mission["vehicle"]["thrust"].
+    set mission["clearance"] to pdi_ground_clearance(mission["bounds"]).
+    vacuum_phase(mission,"vacuum_emergency_brake","engine lost during the ascent").
+    vacuum_engine_loss(mission).
+    vacuum_descent(mission,lex("immediate",true,"taken_over",true,"solution",lex("valid",false),"ignition_ut",time:seconds,
+        "clearance",mission["clearance"])).
+}
+
 function vacuum_descent {
     parameter mission, plan.
     local pdi_config is mission["config"].
@@ -418,8 +766,22 @@ function vacuum_descent {
         // budget to avoid rejecting a sound plan at its 36-iteration cutoff.
         local planning_iterations is pdi_config["planning_iterations"].
         set pdi_config["planning_iterations"] to pdi_config["post_node_iterations"].
+        // Keep the planned time between the ignition and the impact: on Gilly a deorbit burn that ends 0.05 m/s
+        // short already comes down 44 s later.
+        if plan:haskey("impact_ut") {
+            local measured is pdi_live_state(pdi_frame()).
+            local fall_time is pdi_time_to_radius(measured["r"],measured["v"],ship:body:radius+mission["altitude"],ship:body:mu).
+            local shift is measured["ut"]+fall_time-plan["impact_ut"].
+            local retimed is fall_time > 0 and abs(shift) > 5 and ignition_ut+shift > time:seconds+60.
+            flight_log_event("pdi_ignition_retimed","applied="+retimed+"|shift_s="+round(shift,1)+
+                "|planned_ut="+round(ignition_ut,1)+"|impact_ut="+round(measured["ut"]+fall_time,1)).
+            if retimed {
+                set ignition_ut to ignition_ut+shift.
+                set mission["telemetry"]["ignition_ut"] to ignition_ut.
+            }
+        }
         pdi_planning_status("post-node","revalidating the actual post-burn trajectory").
-        set solution to pdi_solve(pdi_future_state(max(time:seconds+1,ignition_ut),ship:mass),landing_target,mission["vehicle"],pdi_config).
+        set solution to pdi_descent_solve(pdi_future_state(max(time:seconds+1,ignition_ut),ship:mass),landing_target,mission["vehicle"],pdi_config).
         set pdi_config["planning_iterations"] to planning_iterations.
         local post_node_position_error is -1.
         local post_node_velocity_error is -1.
@@ -509,35 +871,52 @@ function vacuum_descent {
             set solution to planned_solution.
         }
     }
-    // Landing commit: the site about to be flown, including a suborbital
-    // impact site that never had a deorbit burn. A repeated clear sample
-    // for the site accepted before deorbit is reused.
-    local commit_pad is vacuum_screen_pad(mission).
-    if not commit_pad["valid"] { vacuum_stop(mission,false,commit_pad["reason"]). return. }
-    vacuum_solver_telemetry(mission,solution).
-    if solution["valid"] and (solution["converged"] or post_node_within_live_limits) and
-        (plan:haskey("immediate") or time:seconds < ignition_ut-10) {
-        vacuum_accept_solution(mission,solution,ignition_ut).
-        set mission["pdi_internal"] to solution.
-        set mission["telemetry"]["command_valid"] to true.
-        set mission["telemetry"]["command_age"] to 0.
-        vacuum_guidance_state(mission,"prepared","planned command accepted").
-        if post_node_within_live_limits and not solution["converged"] {
-            set mission["solver_reason"] to "post_node_command_within_live_limits".
-            flight_log_event("pdi_post_node_fallback","reason=within_live_limits|position_error="+solution["position_error"]+
-                "|velocity_error="+solution["velocity_error"]+"|ignition_ut="+ignition_ut).
+    // The engine loss of an ascent has chosen its phase already and has no site or plan yet.
+    if not plan:haskey("taken_over") {
+        // Landing commit: the site about to be flown, including a suborbital
+        // impact site that never had a deorbit burn. A repeated clear sample
+        // for the site accepted before deorbit is reused.
+        local commit_pad is vacuum_screen_pad(mission).
+        if not commit_pad["valid"] { vacuum_stop(mission,false,commit_pad["reason"]). return. }
+        vacuum_solver_telemetry(mission,solution).
+        if solution["valid"] and (solution["converged"] or post_node_within_live_limits) and
+            (plan:haskey("immediate") or time:seconds < ignition_ut-10) {
+            vacuum_accept_solution(mission,solution,ignition_ut).
+            set mission["pdi_internal"] to solution.
+            set mission["telemetry"]["command_valid"] to true.
+            set mission["telemetry"]["command_age"] to 0.
+            vacuum_guidance_state(mission,"prepared","planned command accepted").
+            if post_node_within_live_limits and not solution["converged"] {
+                set mission["solver_reason"] to "post_node_command_within_live_limits".
+                flight_log_event("pdi_post_node_fallback","reason=within_live_limits|position_error="+solution["position_error"]+
+                    "|velocity_error="+solution["velocity_error"]+"|ignition_ut="+ignition_ut).
+            }
+            if plan:haskey("immediate") {
+                vacuum_phase(mission,"vacuum_pdi","suborbital guided NERV powered descent").
+                flight_log_event("pdi_ignition","planned_ut="+ignition_ut+"|actual_ut="+time:seconds+"|mode=suborbital").
+            }else{ vacuum_phase(mission,"vacuum_coast","coast to predicted PDI ignition"). }
+        }else{ vacuum_emergency(mission,"post_deorbit_solution_unavailable"). }
+        if solution:haskey("law") {
+            mission:add("arrival_ut",ignition_ut+solution["tgo"]).
+            flight_log_event("pdi_quadratic_plan","ignition_ut="+ignition_ut+"|tgo="+round(solution["tgo"],1)+
+                "|peak_throttle="+round(solution["command_throttle"],3)+"|elevation="+round(solution["prediction"]["elevation"],1)+
+                "|position_error="+round(solution["position_error"],1)+"|velocity_error="+round(solution["velocity_error"],2)+
+                "|mass="+round(ship:mass,2)+"|final_mass="+round(solution["prediction"]["mass"],2)).
         }
-        if plan:haskey("immediate") {
-            vacuum_phase(mission,"vacuum_pdi","suborbital guided NERV powered descent").
-            flight_log_event("pdi_ignition","planned_ut="+ignition_ut+"|actual_ut="+time:seconds+"|mode=suborbital").
-        }else{ vacuum_phase(mission,"vacuum_coast","coast to predicted PDI ignition"). }
-    }else{ vacuum_emergency(mission,"post_deorbit_solution_unavailable"). }
+    }
     local next_guidance is ignition_ut.
+    local coast_warp_phase is "aim".
+    local coast_warp is lex().
     local next_vehicle is time:seconds.
     local next_terrain is time:seconds.
     local flip_since is -1.
     local landed_since is -1.
+    local resting_since is -1.
+    local still_since is -1.
+    local least_drift is 1e9.
     local ignition_alignment_wait_logged is false.
+    local emergency_thrust_held is false.
+    local emergency_mode is "".
     local live_reset_pending is not plan:haskey("immediate").
     local next_guidance_reseed is ignition_ut.
     until not mission["running"] {
@@ -550,9 +929,15 @@ function vacuum_descent {
         local clearance is pdi_ground_clearance(mission["bounds"]).
         local gravity is ship:body:mu/(ship:body:radius+ship:altitude)^2.
         if now >= next_vehicle and not mission["flip_committed"] {
-            set mission["vehicle"] to pdi_vehicle_snapshot(mission["engines"],mission["fuel_parts"],pdi_config).
+            vacuum_vehicle_update(mission).
             set next_vehicle to now+1.
         }
+        engine_fault_test_tick(mission["pdi_ignition_ut"]).
+        vacuum_engine_watch(mission).
+        // The orbital speed carries part of the weight.
+        local orbital_velocity is ship:velocity:orbit.
+        local sink_acceleration is gravity-(orbital_velocity:mag^2-vdot(orbital_velocity,surface_up)^2)/
+            (ship:body:radius+ship:altitude).
         local available is mission["vehicle"]["thrust"]/max(0.001,ship:mass).
         local vertical_reserve is max(0,available-gravity).
         set mission["stopping_distance"] to max(0,-vertical_speed)^2/max(0.02,2*vertical_reserve).
@@ -562,7 +947,7 @@ function vacuum_descent {
         // The translation controller may store a roll-aware Direction in the
         // DAP target, so do not assume that suffix is always a raw vector.
         set mission["telemetry"]["alignment_error"] to vang(ship:facing:vector,surface_up).
-        if not mission["flip_committed"] and available < 0.01 {
+        if not mission["flip_committed"] and available < 0.01 and mission["loss"]["low_since"] < 0 {
             vacuum_stop(mission,false,"no_nerv_thrust_manual_control"). return.
         }
         if mission["phase"] = "vacuum_coast" {
@@ -575,6 +960,24 @@ function vacuum_descent {
             local thrust_direction is command["lambda"]+command["lambda_dot"]*(command_elapsed-command["jol"]).
             local coast_direction is pdi_to_raw(thrust_direction,pdi_frame()).
             vacuum_command(mission,coast_direction,0).
+            // The burn starts minutes after the deorbit burn. The direction is inertial: aim, warp once, aim again.
+            local coast_error is vang(coast_direction,ship:facing:vector).
+            local coast_exit_ut is ignition_ut-30-pos_node_turn_time(coast_error+5).
+            if coast_warp_phase = "aim" and coast_error < 1 and coast_exit_ut-now > 60 and
+                ship:angularvel:mag*constant:radtodeg < 0.1 {
+                set coast_warp to pos_warp_new(coast_exit_ut).
+                set coast_warp_phase to "warp".
+            }
+            if coast_warp_phase = "warp" {
+                set coast_warp["exit_ut"] to coast_exit_ut.
+                if pos_warp_update(coast_warp) = "done" {
+                    pos_warp_release(coast_warp).
+                    set coast_warp_phase to "done".
+                    flight_log_event("pdi_coast_warp","game_s="+round(now-coast_warp["start_ut"],1)+"|real_s="+round(coast_warp["real_s"],1)+
+                        "|max_rate="+round(coast_warp["max_rate"])+"|error_deg="+round(coast_error,2)+
+                        "|to_ignition="+round(ignition_ut-now,1)+"|clearance="+round(clearance)).
+                }
+            }
             if now >= ignition_ut {
                 local ignition_alignment_error is vang(coast_direction,ship:facing:vector).
                 if ignition_alignment_error > 8 {
@@ -583,6 +986,21 @@ function vacuum_descent {
                             "|actual_ut="+now+"|error_deg="+ignition_alignment_error).
                         set ignition_alignment_wait_logged to true.
                     }
+                    // Nothing else watches the ground during the coast. The
+                    // turn that counts is the one to a full vertical stop.
+                    local escape_turn_s is pos_node_turn_time(vang(ship:facing:vector,surface_up)).
+                    local wait_gate is pdi_ignition_wait_gate(clearance,vertical_speed,sink_acceleration,
+                        vertical_reserve,escape_turn_s,pdi_config).
+                    if wait_gate["divert"] {
+                        flight_log_event("pdi_ignition_brake_gate","planned_ut="+ignition_ut+"|actual_ut="+now+
+                            "|error_deg="+round(ignition_alignment_error,2)+"|clearance="+round(clearance,1)+
+                            "|margin="+round(wait_gate["margin"],1)+"|turn_s="+round(escape_turn_s,1)+
+                            "|turn_loss="+round(wait_gate["turn_loss"],1)+
+                            "|stopping_height="+round(wait_gate["stopping_height"],1)+
+                            "|vertical_speed="+round(vertical_speed,2)+"|horizontal_speed="+round(horizontal_speed,2)+
+                            "|command=emergency_brake").
+                        vacuum_emergency(mission,"ignition_alignment_brake_gate").
+                    }
                 }else {
                     if ignition_alignment_wait_logged {
                         flight_log_event("pdi_ignition_alignment_ready","actual_ut="+now+
@@ -590,6 +1008,7 @@ function vacuum_descent {
                     }
                     vacuum_phase(mission,"vacuum_pdi","guided NERV powered descent").
                     flight_log_event("pdi_ignition","planned_ut="+ignition_ut+"|actual_ut="+now).
+                    set mission["pdi_ignition_ut"] to now.
                     // Like the reference UPFG PDI implementation, the
                     // pre-converged command gets us lit and pointed, but the
                     // live corrector starts from the measured ignition state.
@@ -618,12 +1037,19 @@ function vacuum_descent {
             if clearance < pdi_config["handover_altitude"]+pdi_config["handover_altitude_margin"] and
                 range_to_tgt < pdi_config["handover_distance"] and
                 surface_velocity:mag < pdi_config["handover_speed"] and
-                horizontal_speed < pdi_config["handover_horizontal_speed"] {
+                horizontal_speed < pdi_handover_drift(gravity,horizontal_speed,least_drift,
+                    choose mission["arrival_ut"]-now if mission:haskey("arrival_ut") else 0,pdi_config) {
                 flight_log_event("pdi_terminal_capture","clearance="+clearance+"|distance="+range_to_tgt+
                     "|horizontal_speed="+horizontal_speed+"|vertical_speed="+vertical_speed+
                     "|facing_up_error="+vang(ship:facing:vector,surface_up)).
                 vacuum_phase(mission,"vacuum_terminal_align","terminal position and velocity capture").
                 gear on. brakes on.
+            }else if mission:haskey("arrival_ut") {
+                set least_drift to min(least_drift,horizontal_speed).
+                if now >= next_guidance {
+                    vacuum_quadratic_check(mission,clearance).
+                    set next_guidance to time:seconds+pdi_config["quadratic_check_interval"].
+                }
             }else if now >= next_guidance {
                 local frame is pdi_frame().
                 local state is pdi_live_state(frame).
@@ -727,7 +1153,9 @@ function vacuum_descent {
                 }
                 set next_guidance to time:seconds+pdi_config["guidance_interval"].
             }
-            if mission["phase"] = "vacuum_pdi" {
+            if mission["phase"] = "vacuum_pdi" and mission:haskey("arrival_ut") {
+                vacuum_quadratic_command(mission).
+            }else if mission["phase"] = "vacuum_pdi" {
                 local command is mission["command"].
                 local elapsed is time:seconds-command["ut"].
                 set mission["telemetry"]["command_age"] to max(0,elapsed).
@@ -735,15 +1163,53 @@ function vacuum_descent {
                 vacuum_command(mission,pdi_to_raw(thrust_direction,pdi_frame()),command["throttle"]).
             }
         }
+        if mission["phase"] = "vacuum_abort_orbit" {
+            vacuum_abort_tick(mission,surface_up,available).
+            if not mission["running"] { return. }
+        }
         if mission["phase"] = "vacuum_emergency_brake" {
-            local requested is surface_up*(gravity+max(0,-vertical_speed)*0.8)-(surface_velocity-surface_up*vertical_speed)*0.25.
-            local acceleration is pdi_vertical_priority(surface_up,requested,available,70).
-            vacuum_command(mission,acceleration,acceleration:mag/max(0.001,available)).
-            if horizontal_speed < 20 and abs(vertical_speed) < 10 {
-                set mission["site"] to latlng(ship:geoposition:lat,ship:geoposition:lng).
+            local emergency is pdi_emergency_command(surface_up,surface_velocity,sink_acceleration,gravity,
+                available,clearance,POS_NODE_SLEW["rate"],pdi_config).
+            local acceleration is emergency["acceleration"].
+            // Falling freely towards the wanted sink: wait with the nose up.
+            local emergency_steering is acceleration.
+            if emergency_steering:mag < 0.0001 { set emergency_steering to surface_up. }
+            local emergency_error is vang(ship:facing:vector,emergency_steering).
+            local emergency_throttle is pdi_emergency_throttle(emergency,available,ship:facing:vector,surface_up,pdi_config).
+            set mission["telemetry"]["alignment_error"] to emergency_error.
+            set mission["desired_vs"] to emergency["desired_vs"].
+            if emergency["mode"] <> emergency_mode {
+                set emergency_mode to emergency["mode"].
+                flight_log_event("pdi_emergency_mode","mode="+emergency_mode+"|clearance="+round(clearance,1)+
+                    "|stopping_margin="+round(clearance-mission["stopping_distance"],1)+
+                    "|vertical_speed="+round(vertical_speed,2)+"|desired_vs="+round(emergency["desired_vs"],2)+
+                    "|horizontal_speed="+round(horizontal_speed,2)+"|carried_gravity="+round(sink_acceleration,3)+
+                    "|available="+round(available,3)+"|throttle="+round(emergency_throttle,3)+
+                    "|error_deg="+round(emergency_error,2)+"|lf="+round(ship:liquidfuel,1)).
+            }
+            // Held back by the attitude, not by a command without thrust.
+            local thrust_held is emergency_throttle = 0 and emergency["vertical"] > 0.
+            if thrust_held <> emergency_thrust_held {
+                set emergency_thrust_held to thrust_held.
+                flight_log_event("pdi_emergency_thrust","held="+emergency_thrust_held+"|error_deg="+round(emergency_error,2)+
+                    "|throttle="+round(emergency_throttle,3)+"|clearance="+round(clearance,1)+
+                    "|vertical_speed="+round(vertical_speed,2)).
+            }
+            vacuum_command(mission,emergency_steering,emergency_throttle).
+            if pdi_emergency_handover(clearance,horizontal_speed,vertical_speed,pdi_config) {
+                // Not the ground below but the spot where the drift ends, or the craft would fly back to it.
+                local drift is surface_velocity-surface_up*vertical_speed.
+                local stopping_room is pdi_drift_stop(drift:mag,gravity,pdi_config).
+                set mission["site"] to ship:body:geopositionof(ship:position+drift:normalized*stopping_room).
                 set mission["altitude"] to mission["site"]:terrainheight.
                 local emergency_pad is vacuum_screen_pad(mission).
-                if not emergency_pad["valid"] { vacuum_stop(mission,false,emergency_pad["reason"]). return. }
+                // Stopping here would cut the engines some hundred metres up. A
+                // slow landing on a bad pad is the better end of an emergency.
+                if not emergency_pad["valid"] {
+                    flight_log_event("pdi_emergency_pad_rejected","reason="+emergency_pad["reason"]+
+                        "|slope="+round(emergency_pad["slope"],2)+"|roughness="+round(emergency_pad["roughness"],2)+
+                        "|clearance="+round(clearance,1)+"|action=land_anyway").
+                }
                 flight_log_set_vacuum_target(mission["site"],mission["altitude"],mission["heading"]).
                 flight_log_event("pdi_emergency_site","reason="+mission["reason"]+"|lat="+mission["site"]:lat+"|lng="+mission["site"]:lng).
                 vacuum_phase(mission,"vacuum_translate","emergency landing at current site").
@@ -808,6 +1274,7 @@ function vacuum_descent {
                 set mission["pitch_target"] to pitch_for().
                 set dapthrottle to 0.
                 nervsoff().
+                vacuum_assist_stop(mission).
                 vacuum_phase(mission,"vacuum_pitch_over","engines off; pitch onto wheels").
                 flight_log_event("pdi_flip_commit","clearance="+clearance+"|horizontal_speed="+horizontal_speed+
                     "|vertical_speed="+vertical_speed+"|tail_contact="+(ship:status = "LANDED")+"|pitch="+pitch_for()).
@@ -820,17 +1287,30 @@ function vacuum_descent {
             gear on. brakes on.
             set mission["pitch_target"] to changeRate(mission["pitch_target"],pdi_config["gear_pitch"],min(0.1,max(0.01,dap["dt"])),pdi_config["flip_pitch_rate"]).
             set dap["vector"]["targetVector"] to heading(mission["heading"],mission["pitch_target"],0):vector.
+            vacuum_rcs(mission,vang(dap["vector"]["targetVector"],ship:facing:vector)).
             local settled is ship:status = "LANDED" and surface_velocity:mag < 0.8 and clearance < 1.5 and
                 abs(pitch_for()-pdi_config["gear_pitch"]) < pdi_config["landed_pitch_tolerance"] and abs(roll_for()) < 8.
             if settled { if landed_since < 0 { set landed_since to now. } }
             else { set landed_since to -1. }
-            if landed_since >= 0 and now-landed_since >= pdi_config["landed_dwell"] {
+            // A craft with much fuel in the tail rests on it: 18.6 degrees nose up at 60 t (flight 838). It stands
+            // as safely as on its nose wheel and lifts off from there.
+            if ship:status = "LANDED" and surface_velocity:mag < 0.3 and abs(roll_for()) < 8 and pitch_for() < 30 and
+                ship:angularvel:mag*constant:radtodeg < 0.5 {
+                if resting_since < 0 { set resting_since to now. }
+            }else { set resting_since to -1. }
+            // Come to rest any other way, the program is over too.
+            if ship:status = "LANDED" and surface_velocity:mag < 0.1 {
+                if still_since < 0 { set still_since to now. }
+                if now-still_since >= pdi_config["resting_time"]*4 { vacuum_stop(mission,false,"at_rest_not_on_the_wheels"). return. }
+            }else { set still_since to -1. }
+            local tail_down is not settled and resting_since >= 0 and now-resting_since >= pdi_config["resting_time"].
+            if tail_down or (landed_since >= 0 and now-landed_since >= pdi_config["landed_dwell"]) {
                 vacuum_tick(mission).
                 local success is not mission["diverted"].
                 local reason is "gear_touchdown".
                 if not success { set reason to "emergency_site_touchdown". }
                 flight_log_event("pdi_pitchdown_complete","pitch="+pitch_for()+"|roll="+roll_for()+
-                    "|surface_speed="+surface_velocity:mag+"|target_distance="+mission["distance"]+"|controls=released").
+                    "|tail_down="+tail_down+"|surface_speed="+surface_velocity:mag+"|target_distance="+mission["distance"]+"|controls=released").
                 vacuum_stop(mission,success,reason).
                 return.
             }

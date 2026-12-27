@@ -16,19 +16,27 @@ Selecting a vessel as the ascent rendezvous target adds a launch-window wait, in
 
 ## Orbital maneuvers, rendezvous, and docking
 
-The Orbital Maneuvering program offers:
+The Orbital Maneuvering program opens a menu with the current orbit and every maneuver that makes sense in it:
 
-- Transfers to another celestial body or vessel using the RSVP library.
-- Execution of an existing maneuver node.
-- Apoapsis, periapsis, and inclination changes.
-- Circularization of the current orbit.
-- Same-body rendezvous with a selected vessel.
+- **Orbit shape:** circularize, change one or both apsides, orbital period, resonant, synchronous, and bi-elliptic orbits.
+- **Orbit plane:** inclination, ascending node, and inclination together with an apsis.
+- **Target and rendezvous:** automatic same-body rendezvous, intercepts, phasing, plane and velocity matching, and approach corrections.
+- **Moons and planets:** transfer windows with the RSVP library, flights to a moon and back, encounter corrections, and capture.
+- **Tools:** review and execute nodes, split a long burn, RCS trim.
+
+Each maneuver has its own window with only the inputs it needs. Altitudes are in kilometers. Times take entries such as `1h 30m`, and a plain number means minutes. While you type, the window shows an estimate or what is wrong with an input. **Plan maneuver** creates the nodes and opens a review that compares the orbit before and after, with delta-v, burn time, and warnings. Nothing is flown until you press **Execute**; you can also keep the node, delete it, or go back to the inputs. Afterwards the menu returns.
 
 Same-body rendezvous plans and executes a two-burn intercept and matches the target's velocity. It retains the vessel as the KSP target and reports docking readiness within 1 km and below 5 m/s relative speed.
 
 The Docking program handles the close-range approach. It selects compatible docking ports, approaches a stand-off point on the target port's axis, aligns the craft, and uses RCS translation for final closure. The docking window provides Pause/Resume and Abort controls.
 
-**Undock and Depart** reverses a docking. It releases the docked port, holds attitude, and backs away on RCS along the port axis to a stand-off distance, 75 m by default. The default back-away speed is 0.5 m/s, with a maximum of 1 m/s. It then nulls the relative velocity. An optional small RCS separation burn of up to 5 m/s follows. The main engines are never used. If Poseidon is already free but another vessel is within 300 m, only the back-away runs. The undock release itself has not been tested in KSP or the simulator.
+**Tanker Operations** refuels another Poseidon in orbit: it flies to the target, docks, moves the propellant, undocks and backs away. The other craft only needs its POS menu open. The window sets what to move and what the tanker keeps.
+
+**Undock and Depart** reverses a docking. It releases the docked port, holds attitude, and backs away on RCS along the port axis to a stand-off distance, 75 m by default. The default back-away speed is 0.5 m/s, with a maximum of 1 m/s. It then nulls the relative velocity. An optional small RCS separation burn of up to 5 m/s follows. The main engines are never used. If Poseidon is already free but another vessel is within 300 m, only the back-away runs. It has been flown between two docked Poseidons.
+
+**Station Traffic** flies to the target craft, circles it at a safe distance and docks at a port you choose. Tick only the steps you want. It has been flown with a second Poseidon as the target, not with a large station.
+
+**Payload Operations** releases satellites from the cargo bay, one or several, and can space them along the orbit. Attach each satellite to a decoupler or docking port inside the bay. Only Block 2, 2.5 and F have an empty bay. Picking a payload up again is not supported.
 
 ## Atmospheric return and runway landing
 
@@ -42,7 +50,9 @@ On other atmospheric bodies the return GUI offers surveyed strips and accepts a 
 
 From Laythe orbit, run `RUNPATH("0:/POS_Laythe_Survey.ks").` to search the whole moon on an 8 km grid with 15° heading spacing. The optional arguments are grid spacing in km and heading spacing in degrees. The script leaves flight controls alone, writes a CSV to `0:/POS_surveys/`, and saves up to six dry strips as **Survey1** through **Survey6**. POS3 loads those saved sites without surveying them again and still checks lift and orbital reach before committing to a landing.
 
-On Duna, POS glides to shed speed before using NERVs and closed-cycle RAPIERs to brake, settle tail-first, and pitch onto the gear. Braking starts based on terrain clearance, speed, sink rate, and available thrust. The fuel check reserves liquid fuel and oxidizer for the powered portion using conservative estimates based on manual flight 556. The automated approach still needs in-game flight validation.
+On Duna, POS glides to shed speed before using NERVs and closed-cycle RAPIERs to brake, settle tail-first, and pitch onto the gear. Braking starts based on terrain clearance, speed, sink rate, and available thrust. The fuel check reserves liquid fuel and oxidizer for the powered portion using conservative estimates based on manual flight 556. 
+
+**Landing (Any Flat Ground)** glides down from a Duna orbit and lands on level ground without a runway. Choose a landed craft or a preset site under *Land beside* to come down next to it. Three of four test flights stopped 160 to 460 m from the target. The fourth landed safely 7 km short, because high ground in front of the target made it stop early.
 
 On a Duna trajectory that already enters the atmosphere, open POS3 with DAP in AUTO. POS starts the pad search on its own; **Auto site** repeats it after a search found nothing. POS searches near the predicted impact for a level touchdown point with room to pitch onto the gear. It surveys a 60 m by 24 m footprint, allowing up to 5° of combined slope and 1.5 m of unevenness relative to the sloped surface. The search needs more than 3.5 km of terrain clearance and uses Trajectories when it has an impact prediction, otherwise a terrain-intersecting orbit estimate. To fly to a specific site, choose a preset or enter touchdown coordinates and a pitch-over heading, then press **OK**. POS checks the same small footprint at custom coordinates.
 
@@ -60,7 +70,7 @@ The slider sign selects which side the automatic bank is flown on. Burns run thr
 
 Cancel returns to the POS launcher and restores CSS if it was previously selected; otherwise control returns to OFF. A completed manual pass returns to the launcher. If a closed orbit's apoapsis falls below the top of the atmosphere, the program hands control to the atmospheric return program.
 
-Aerocapture and the campaign have been exercised only in the local simulator, not in KSP with FAR. Use conservative targets and watch the first passes.
+Aerocapture has been flown in KSP with FAR once each at Kerbin, Duna and Laythe, and the campaign at Kerbin. Aerocapture changes the inclination by 10 to 20 degrees. Eve and fast arrivals have not been flown. Use conservative targets and watch the first passes.
 
 ## Flight recovery
 
@@ -73,6 +83,31 @@ POS selects recovery behavior according to flight phase, available propulsion, r
 - **Emergency deorbit/return (EDR):** manages a return when continued orbital ascent is unsuitable.
 
 Contingency guidance carries engine-failure and fuel-reserve information between recovery phases. It can use remaining NERV propulsion for orbit recovery or atmospheric return and select water or land recovery corridors when a runway approach is unavailable.
+
+**Ditching** in the program selector lands on open water below 15 km. It is experimental: no test flight stayed whole. At best the engines broke off at the water while cabin and hull stayed.
+
+A return with nearly full tanks overheats. POS warns above 52 t at Kerbin; burn or dump fuel before the deorbit.
+
+## What is tested
+
+"Flown" means in KSP 1.12.5 with FAR, without a crew.
+
+| Program | State |
+| --- | --- |
+| Ascent, orbital maneuvers, docking, return and runway landing on Kerbin | Flown many times |
+| Landing without any engine | Flown six times: four landed whole, two lost a wing at the touchdown |
+| Tanker Operations, Station Traffic, Payload Operations | Flown a few times |
+| Aerocapture, aerobraking campaign, heat protection | Flown a few times |
+| Duna flat-ground landing and ascent, Laythe landing and take-off | Flown a few times |
+| Vacuum landing and ascent | Flown at Minmus |
+| Duna powered landing with automatic site search | **Not tested in its current form** |
+| Ditching | **Flown, the craft never stayed whole** |
+| Other bodies, crewed cabins | **Not tested** |
+
+Known problems:
+
+- About one runway landing in ten loses a wing at a normal touchdown and can end in a crash. The cause is a KSP suspension shock, and it is not fixed. Save before you land.
+- With Kerbalism, engines fail after their rated burn time. Long NERV trips need the high-quality option.
 
 ## Flight on airless bodies
 
@@ -106,7 +141,7 @@ The scripts are intended for Kerbal Space Program 1.12.5 with kOS, Giulio Dondi'
 runpath("0:/POS.ks").
 ```
 
-The launcher chooses its initial program from the vessel's situation: stopped on a Kerbin runway it opens Launch, in flight inside an atmosphere it opens Landing, and otherwise (in space, or landed anywhere else, such as after a Laythe or Duna landing) it shows the program selector. Its program selector provides access to Launch, Landing, Aerobraking (manual pass, aerocapture and multi-pass campaign), Orbital Maneuvering, Docking, Undock and Depart, Delta-v Budget, vacuum landing, vacuum ascent (listed as Rocket Ascent on a body with an atmosphere, where only Duna is supported), and manual flight recording. The control selector offers automatic guidance, control-stick steering (CSS), and OFF.
+The launcher chooses its initial program from the vessel's situation: stopped on a Kerbin runway it opens Launch, in flight inside an atmosphere it opens Landing, and otherwise (in space, or landed anywhere else, such as after a Laythe or Duna landing) it shows the program selector. Its program selector provides access to Launch, Landing, Aerobraking (manual pass, aerocapture and multi-pass campaign), Orbital Maneuvering, Docking, Undock and Depart, Tanker Operations, Station Traffic, Payload Operations, Ditching, Landing (Any Flat Ground), Delta-v Budget, vacuum landing, vacuum ascent (listed as Rocket Ascent on a body with an atmosphere, where only Duna is supported), and manual flight recording. The control selector offers automatic guidance, control-stick steering (CSS), and OFF.
 
 The scripts use the `0:/` archive path. Keep the libraries and images at the corresponding paths when copying the files.
 
@@ -122,7 +157,7 @@ The scripts use the `0:/` archive path. Keep the libraries and images at the cor
 | `Script/POS6.ks` | Vacuum ascent |
 | `Script/POS7.ks` | Aerobraking, aerocapture and aerobraking campaign |
 
-Orbital Maneuvering, Docking, Undock and Depart, and Delta-v Budget are available through the main launcher.
+Orbital Maneuvering, Docking, Undock and Depart, Tanker Operations, and Delta-v Budget are available through the main launcher.
 
 ## Flight recording
 

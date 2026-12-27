@@ -5,10 +5,12 @@ set CONFIG:IPU to 2000.
 //run "POS_AI.ks".
 RUNONCEPATH("0:/Libraries/rsvp/main.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/flight_log.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/heat.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/craft_Poseidon_SSTO.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/control.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui.ks").
 RUNONCEPATH("0:/Libraries/lib_vacstr.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/docking_port.ks").
 RUNONCEPATH("0:/Libraries/lib_navigation.ks").
 RUNONCEPATH("0:/Libraries/lib_navball.ks").
 RUNONCEPATH("0:/Libraries/lib_math.ks").
@@ -75,6 +77,7 @@ until closed{
         dap:set_off().
         set main_dap_mode_menu:index to 2.
         flight_log_begin("manual").
+        heat_start().
         local manual_runway is find_active_runway().
         if manual_runway["heading"] >= 0 {
             flight_log_set_runway(manual_runway["location"],manual_runway["runway_num"],
@@ -94,6 +97,7 @@ until closed{
     } else { DAP:update(). }
     if manual_logging_active {
         set dapthrottle to ship:control:pilotmainthrottle.
+        heat_update().
         flight_log_tick("manual","manual_flight","").
         main_gui_show().
     }
@@ -113,10 +117,15 @@ until closed{
     if main_step = "ask_Step"{
         pos_program_menu_sync().
         main_gui_show().
+        // A craft without crew answers by itself; a pilot is asked and nothing changes until then.
+        if ship:crew:length = 0 {
+            if docking_request_waiting() { set main_step to "TankerCall". }
+        } else { pos_docking_notice_sync(). }
     }
     if main_step = "POS1"{
         main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Orbit_Main.ks").
+        recovery_release_finished().
         set main_step to "ask_Step".
     }  
     if main_step = "POS3"{
@@ -144,6 +153,11 @@ until closed{
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Vacuum_Ascent.ks").
         set main_step to "ask_Step".
     }
+    if main_step = "POS7"{
+        main_gui_hide().
+        runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Flat_Descent.ks").
+        set main_step to "ask_Step".
+    }
     if main_step = "OM1"{
         main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_OM1.ks").
@@ -157,6 +171,28 @@ until closed{
     if main_step = "Undock"{
         main_gui_hide().
         runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Undock.ks").
+        set main_step to "ask_Step".
+    }
+    if main_step = "Tanker" or main_step = "TankerCall" {
+        main_gui_hide().
+        // A craft that asks to dock gets the port opened without the pilot.
+        local tanker_request is choose lex("role","receive") if main_step = "TankerCall" else 0.
+        runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Tanker.ks",tanker_request).
+        set main_step to "ask_Step".
+    }
+    if main_step = "Payload"{
+        main_gui_hide().
+        runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Payload.ks").
+        set main_step to "ask_Step".
+    }
+    if main_step = "Ditch"{
+        main_gui_hide().
+        runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Ditch.ks").
+        set main_step to "ask_Step".
+    }
+    if main_step = "Station"{
+        main_gui_hide().
+        runpath("0:/Poseidon_SSTO/Poseidon_SSTO_Station.ks").
         set main_step to "ask_Step".
     }
     if main_step = "Budget"{

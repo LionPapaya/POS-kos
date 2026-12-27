@@ -308,6 +308,17 @@ function team_interface_lateral_offset {
     return offset.
 }
 
+// A craft that comes nearly against the landing direction ends its entry as far BEFORE the runway as on
+// a straight-in approach, flies past it and turns back when it is slow. The point behind the runway
+// had it turn back at 1,050 to 1,380 m/s, up to 193 km out, on 60 to 95 LF (flights 760 and 763).
+// Kerbin only: the other bodies have their own descents.
+function team_interface_overflies {
+    parameter approach_error.
+    if abs(approach_error) > 180 { set approach_error to approach_error-360*round(approach_error/360). }
+    if abs(approach_error) <= 135 or not (defined body_environment_loaded) { return false. }
+    return body_is_kerbin().
+}
+
 function define_TEAM_interface {
     parameter rnw_start.
     parameter rnw_heading.
@@ -323,14 +334,19 @@ function define_TEAM_interface {
 
     // Keep the glideslope station fixed. Use the bearing from the current
     // vessel position to this unshifted point to place the box laterally on
-    // the incoming side, without running another entry simulation.
+    // the incoming side, without running another entry simulation. Take both
+    // courses at that point: a compass course changes along the way, so near a
+    // pole the runway heading and the vessel's bearing cannot be compared.
     local ercl_distance is calculate_distance_from_alt(target_altitude,rnw_altitude).
     local ercl_target is get_geoposition_along_heading(rnw_start,rnw_heading+180,ercl_distance).
-    local approach_bearing is heading_between(ship:geoposition,ercl_target).
-    local lateral_offset is team_interface_lateral_offset(approach_bearing,rnw_heading).
-    local lateral_heading is rnw_heading+90.
-    if lateral_offset < 0 { set lateral_heading to rnw_heading-90. }
+    local centreline_course is heading_between(ercl_target,rnw_start).
+    local approach_bearing is mod(heading_between(ercl_target,ship:geoposition)+180,360).
+    local overflies is team_interface_overflies(approach_bearing-centreline_course).
+    local lateral_offset is choose 0 if overflies else team_interface_lateral_offset(approach_bearing,centreline_course).
+    local lateral_heading is centreline_course+90.
+    if lateral_offset < 0 { set lateral_heading to centreline_course-90. }
     local target_latlng is get_geoposition_along_heading(ercl_target,lateral_heading,abs(lateral_offset)).
+    if overflies { set target_latlng to get_geoposition_along_heading(rnw_start,rnw_heading,ercl_distance). }
 
     // Define the TEAM interface box
     local team_interface_box is lexicon(
@@ -346,74 +362,62 @@ function define_TEAM_interface {
         "ercl_target", ercl_target,
         "ercl_distance", ercl_distance,
         "approach_bearing", approach_bearing,
+        "centreline_course", centreline_course,
         "lateral_offset", lateral_offset,
+        "overflies", overflies,
         "team_interface_box", team_interface_box
     ).
 }
-function check_target_in_triangle {
-    parameter target_point. // Target geocoordinate
-    parameter point1. // First geocoordinate of the triangle
-    parameter point2. // Second geocoordinate of the triangle
-    parameter point3. // Third geocoordinate of the triangle
-
-    // Function to calculate the area of a triangle given its vertices
-    function triangle_area {
-        parameter p1, p2, p3.
-        return abs(p1:lat * (p2:lng - p3:lng) + p2:lat * (p3:lng - p1:lng) + p3:lat * (p1:lng - p2:lng)) / 2.
+// Flat coordinates in metres around a centre point. Latitude and longitude are
+// not a flat grid: near a pole, or across the antimeridian, areas taken from
+// them put a reachable target outside its own reachable region.
+function navigation_flat_points {
+    parameter center_point, corner_points.
+    local flat_points is list().
+    for corner_point in corner_points {
+        local corner_distance is calcdistance_m(center_point,corner_point).
+        local corner_bearing is heading_between(center_point,corner_point).
+        flat_points:add(lex("east",corner_distance*sin(corner_bearing),"north",corner_distance*cos(corner_bearing))).
     }
+    return flat_points.
+}
 
-    // Calculate the area of the triangle formed by the three points
-    local area_total is triangle_area(point1, point2, point3).
+function navigation_triangle_area {
+    parameter point_a, point_b, point_c.
+    return abs((point_b["east"]-point_a["east"])*(point_c["north"]-point_a["north"])-
+        (point_c["east"]-point_a["east"])*(point_b["north"]-point_a["north"]))/2.
+}
 
-    // Calculate the areas of the triangles formed with the target point
-    local area1 is triangle_area(target_point, point2, point3).
-    local area2 is triangle_area(point1, target_point, point3).
-    local area3 is triangle_area(point1, point2, target_point).
-
-    // Check if the sum of the areas of the smaller triangles equals the area of the main triangle
-    local is_inside is abs(area_total - (area1 + area2 + area3)) < 0.001.
-
-    // Calculate the distances from the target to each of the three points
-    local distance1 is calcdistance_m(target_point, point1).
-    local distance2 is calcdistance_m(target_point, point2).
-    local distance3 is calcdistance_m(target_point, point3).
-
-    // Return the result as a lexicon
-    return lex("is_inside", is_inside, "distance1", distance1, "distance2", distance2, "distance3", distance3).
+// The target is inside when the triangles it forms with each edge add up to
+// the whole area. The target itself is the origin of the flat coordinates.
+function check_target_in_triangle {
+    parameter target_point, point1, point2, point3.
+    local flat is navigation_flat_points(target_point,list(point1,point2,point3)).
+    local origin_point is lex("east",0,"north",0).
+    local area_total is navigation_triangle_area(flat[0],flat[1],flat[2]).
+    local area_sum is navigation_triangle_area(origin_point,flat[1],flat[2])+
+        navigation_triangle_area(flat[0],origin_point,flat[2])+
+        navigation_triangle_area(flat[0],flat[1],origin_point).
+    return lex("is_inside",abs(area_total-area_sum) <= 0.000001*area_total,
+        "distance1",calcdistance_m(target_point,point1),
+        "distance2",calcdistance_m(target_point,point2),
+        "distance3",calcdistance_m(target_point,point3)).
 }
 function check_target_in_square {
-    parameter target_point. // Target geocoordinate
-    parameter point1. // First geocoordinate of the square
-    parameter point2. // Second geocoordinate of the square
-    parameter point3. // Third geocoordinate of the square
-    parameter point4. // Fourth geocoordinate of the square
-
-    // Function to calculate the area of a triangle given its vertices
-    function triangle_area {
-        parameter p1, p2, p3.
-        return abs(p1:lat * (p2:lng - p3:lng) + p2:lat * (p3:lng - p1:lng) + p3:lat * (p1:lng - p2:lng)) / 2.
-    }
-
-    // Calculate the area of the square formed by the four points (as two triangles)
-    local area_total is triangle_area(point1, point2, point3) + triangle_area(point1, point3, point4).
-
-    // Calculate the areas of the triangles formed with the target point
-    local area1 is triangle_area(target_point, point1, point2).
-    local area2 is triangle_area(target_point, point2, point3).
-    local area3 is triangle_area(target_point, point3, point4).
-    local area4 is triangle_area(target_point, point4, point1).
-
-    // Check if the sum of the areas of the smaller triangles equals the area of the main square
-    local is_inside is abs(area_total - (area1 + area2 + area3 + area4)) < 0.001.
-
-    // Calculate the distances from the target to each of the four points
-    local distance1 is calcdistance_m(target_point, point1).
-    local distance2 is calcdistance_m(target_point, point2).
-    local distance3 is calcdistance_m(target_point, point3).
-    local distance4 is calcdistance_m(target_point, point4).
-
-    // Return the result as a lexicon
-    return lex("is_inside", is_inside, "distance1", distance1, "distance2", distance2, "distance3", distance3, "distance4", distance4).
+    parameter target_point, point1, point2, point3, point4.
+    local flat is navigation_flat_points(target_point,list(point1,point2,point3,point4)).
+    local origin_point is lex("east",0,"north",0).
+    local area_total is navigation_triangle_area(flat[0],flat[1],flat[2])+
+        navigation_triangle_area(flat[0],flat[2],flat[3]).
+    local area_sum is navigation_triangle_area(origin_point,flat[0],flat[1])+
+        navigation_triangle_area(origin_point,flat[1],flat[2])+
+        navigation_triangle_area(origin_point,flat[2],flat[3])+
+        navigation_triangle_area(origin_point,flat[3],flat[0]).
+    return lex("is_inside",abs(area_total-area_sum) <= 0.000001*area_total,
+        "distance1",calcdistance_m(target_point,point1),
+        "distance2",calcdistance_m(target_point,point2),
+        "distance3",calcdistance_m(target_point,point3),
+        "distance4",calcdistance_m(target_point,point4)).
 }
 function calc_turn_radius {
     parameter geopos1, hed1, geopos2, hed2.

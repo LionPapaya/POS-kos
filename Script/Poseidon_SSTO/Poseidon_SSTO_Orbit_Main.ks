@@ -3,12 +3,14 @@
 // Guidance executes directly in flight steps; libraries hold reusable services.
 set CONFIG:IPU to 2000.
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/craft_Poseidon_SSTO.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/ascent_body.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/control.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/contingency.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/recovery_orbit.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/recovery_aed.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/terminal_route.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/flight_log.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/heat.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/rendezvous.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui.ks").
 RUNONCEPATH("0:/Libraries/lib_vacstr.ks").
@@ -33,6 +35,8 @@ set rapiers to false.
 set circ_done to false.
 set Lastest_status to "launching".
 set orbitcalc to false.
+// Another body with oxygen in its air gets its own heights and rotation speed.
+ascent_body_apply().
 local ascent is AVES["Ascent"].
 local launch_heading is AVES["Ascent"]["default_launch_heading"].
 local runway_heading is AVES["Ascent"]["default_launch_heading"].
@@ -53,7 +57,8 @@ local ascent_rendezvous_target is 0.
 local ascent_window_warp_rate is 1.
 local ascent_coast_warp_rate is 1.
 local ascent_launch_ut is -1.
-local ascent_rendezvous_enabled is Target_orbit["RendezvousTarget"] <> "None".
+// The insertion table of the launch window was flown on Kerbin only.
+local ascent_rendezvous_enabled is Target_orbit["RendezvousTarget"] <> "None" and body_is_kerbin().
 if ascent_rendezvous_enabled {
     set ascent_rendezvous_target to Vessel(Target_orbit["RendezvousTarget"]).
     if ascent_rendezvous_target:body = ship:body and ascent_rendezvous_target:orbit:eccentricity < 1 {
@@ -68,6 +73,8 @@ if ascent_rendezvous_enabled {
     }
 }
 flight_log_begin("ascent").
+heat_start().
+ascent_body_log().
 flight_log_event("orbit_target","periapsis=" + TargetPeriapsis + "|apoapsis=" + TargetApoapsis + "|inclination=" + TargetInclination).
 if ascent_rendezvous_enabled {
     flight_log_event("ascent_rendezvous_target","name="+ascent_rendezvous_target:name+"|body="+ship:body:name+"|insertion_periapsis="+TargetPeriapsis+"|insertion_apoapsis="+TargetApoapsis).
@@ -78,7 +85,7 @@ check_inputs().
 reset_sys().
 dap:setup().
 print("1").
-local active_runway is find_active_runway().
+local active_runway is choose find_active_runway() if body_is_kerbin() else ascent_ground_runway().
 print("2").
 if active_runway["heading"] >= 0 {
     set runway_heading to active_runway["heading"].
@@ -144,6 +151,34 @@ if not departure_route["valid"] {
         set running to false.
     }
 }
+if running and not body_is_kerbin() and (not body_breathable() or not takeoff_estimate["liftoff_fits"]) {
+    set Lastest_status to choose "Take-off held: too little level ground ahead" if body_breathable()
+        else "Take-off held: the air has no oxygen. Use Vacuum Ascent".
+    print(Lastest_status+" ("+round(takeoff_estimate["remaining_runway_m"])+" m, needs "+round(takeoff_estimate["required_runway_m"])+" m).").
+    flight_log_event("ground_takeoff_held","breathable="+body_breathable()+"|length_m="+takeoff_estimate["remaining_runway_m"]+
+        "|required_m="+round(takeoff_estimate["required_runway_m"])).
+    set running to false.
+}
+// The XLR with 3, 6 and 10 t of cargo (flights 904, 900, 891) broke up at the end of KSC 09, on or just off its wheels.
+local loaded_arm is elevon_limit_update(AVES["TerminalRoute"]["ElevonLimit"])["arm"].
+local loaded_runway is takeoff_loaded_requirement(takeoff_estimate,AVES["Takeoff"],loaded_arm).
+if running and body_is_kerbin() and loaded_runway > takeoff_estimate["remaining_runway_m"] {
+    local held_command is choose "warn" if AVES["Takeoff"]["override_preflight_refusals"] else "hold".
+    print("TAKEOFF "+(choose "WARNING" if held_command = "warn" else "HELD")+": "+round(takeoff_estimate["mass_t"],1)+
+        " t with this cargo is too heavy for the runway ("+round(takeoff_estimate["remaining_runway_m"])+" m, needs "+
+        round(loaded_runway)+" m).").
+    flight_log_event("heavy_takeoff_held","command="+held_command+"|mass_t="+round(takeoff_estimate["mass_t"],2)+
+        "|length_m="+round(takeoff_estimate["remaining_runway_m"])+"|required_m="+round(loaded_runway)+
+        "|cg_to_engines_m="+round(loaded_arm,2)).
+    if held_command = "hold" {
+        set Lastest_status to "Take-off held: too heavy for this runway".
+        set running to false.
+    }
+}
+if running {
+    cargo_bays_close("preflight").
+    deployables_fold("takeoff").
+}
 local v1_announced is false.
 local takeoff_spool is takeoff_spool_init(takeoff_spool_samples():keys,AVES["Takeoff"]["Spool"]).
 local takeoff_spool_log is lex("status","","reason","","blocked_engine","","next_sample",0).
@@ -160,6 +195,12 @@ if running {
     // Elevated runways must start in the same intended air-breathing mode.
     nervsoff().
     togglerapiermode("AIR").
+    // POS.ks gives the first mode command before a log is open, so say here what came of it.
+    local rapier_states is "".
+    for rapier_part in ship:partstitledpattern("R.A.P.I.E.R") {
+        set rapier_states to rapier_states+"|part_"+rapier_part:uid+"="+rapier_part:mode+"/auto="+rapier_part:autoswitch.
+    }
+    flight_log_event("ascent_rapier_modes","command=AIR"+rapier_states).
     if ascent_rendezvous_enabled { rapiersoff(). }
     else { rapierson(). }
 }
@@ -184,6 +225,7 @@ until running = false{
     update_readouts().
     dap:update().
     engine_fault_test_tick(t0).
+    if t0 <> -1 and ship:status <> "LANDED" { fuel_feed_update(step). }
     update_assent_gui().
     flight_log_ascent_display_observe(ascent_display_data,ascent_display_log).
     set speed_trend to ship:airspeed - previous_speed.
@@ -257,7 +299,7 @@ until running = false{
         //update_team_dap_gui().
         if ascent_launch_ut < 0 { set ascent_launch_ut to time:seconds. }
          
-        if ship:altitude < liftoff_altitude{
+        if ascent_height_gained(runway_altitude) < ascent["liftoff_height_above_runway"] {
             set dap["aerostr"]["targetPitch"] to 0.
             set dap["aerostr"]["turn_heading"] to runway_heading.
             
@@ -271,7 +313,17 @@ until running = false{
                 time:seconds,throttle).
             flight_log_takeoff_spool_observe(takeoff_spool,takeoff_spool_log).
             set Lastest_status to "Engine spool: "+takeoff_spool["reason"]+" "+takeoff_spool["blocked_engine"].
-            if takeoff_spool["status"] = "ready" {
+            // The pilot can open a bay during a long wait for the launch window.
+            local bay_status is cargo_bays_close("takeoff").
+            deployables_fold("takeoff").
+            if takeoff_spool["status"] = "ready" and bay_status = "closing" {
+                set Lastest_status to "Closing the cargo bay".
+            } else if takeoff_spool["status"] = "ready" and bay_status = "stuck" {
+                set dapthrottle to 0.
+                set Lastest_status to "Takeoff held: a cargo bay does not close".
+                print(Lastest_status).
+                set step to "end".
+            } else if takeoff_spool["status"] = "ready" {
                 brakes off.
                 set t0 to time:seconds.
                 set takeoff_start_position to ship:geoposition.
@@ -322,7 +374,12 @@ until running = false{
                     local runway_abort_check is runway_abort_feasibility(takeoff_start_position,active_runway["end"]).
                     set abort_state["runway_stop"] to runway_abort_check.
                     if not runway_abort_check["permitted"] {
-                        set abort_state["mode"] to "rtls".
+                        // Away from Kerbin there is no return: go on with the engines that run.
+                        set abort_state["mode"] to choose "rtls" if body_is_kerbin() else "launch".
+                        if not body_is_kerbin() {
+                            set abort_state["active"] to false.
+                            set ascent_body_failures["past_stop"] to true.
+                        }
                         flight_log_event("runway_abort_rejected","rolled_m=" + round(runway_abort_check["roll_distance_m"]) + "|required_m=" + round(runway_abort_check["required_stop_distance_m"]) + "|remaining_m=" + round(runway_abort_check["runway_remaining_m"])).
                     }
                 }
@@ -331,7 +388,7 @@ until running = false{
         }
 
         
-    if step = "launch" and ship:altitude > liftoff_altitude and ship:airspeed <= AVES["Speed"]["Rotate"]{
+    if step = "launch" and ascent_height_gained(runway_altitude) > ascent["liftoff_height_above_runway"] and ship:airspeed <= AVES["Speed"]["Rotate"]{
         set Lastest_status to "not in lift off conditon".
         set step to "end".
     }
@@ -347,7 +404,7 @@ until running = false{
             set abort_state to create_abort_state(abort_info,step,active_runway).
             set step to abort_state["mode"].
         }
-        if step = "rotate" and ship:altitude > rotate_altitude{
+        if step = "rotate" and ascent_height_gained(runway_altitude) > ascent["rotate_height_above_runway"] {
             gear off.
             set warp to 0.
             set assent_heading to launch_heading.
@@ -449,7 +506,7 @@ until running = false{
 
         //local accel_in_prograde is vectorDotProduct(accel_v,ship:velocity:surface)/accel_v:mag.
 
-        local accel_in_prograde is ship:sensors:acc:mag.
+        local accel_in_prograde is craft_acceleration():mag.
         local speed_time is time_to_alt(ship:airspeed,accel_in_prograde,ascent["climb_target_speed"]).
         
         // calculate the prograde pitch needed to make the altitude gain and speed gain finish at the same time.
@@ -1022,6 +1079,10 @@ until running = false{
                                 set dap["str_mode"] to "vector".
                                 set dap["vector"]["targetVector"] to tangent:normalized.
                                 set abort_state["alignment"] to vang(ship:facing:vector,tangent).
+                                if ship:altitude > ship:body:atm:height {
+                                    if not abort_state:haskey("rcs_error_since") { abort_state:add("rcs_error_since",-1). }
+                                    vacuum_rcs(abort_state,abort_state["alignment"]).
+                                }
                                 local radius_now is ship:body:radius+ship:altitude.
                                 local target_speed is sqrt(max(0,ship:body:mu*(2/radius_now-
                                     2/(radius_now+ship:body:radius+safe_height+100)))).
@@ -1407,7 +1468,7 @@ until running = false{
                         set abort_state["aed_turn_distance"] to powered_command["turn_distance"].
                         set abort_state["aed_turn_ready"] to powered_command["turn_ready"].
                         set abort_state["aed_desired_vs"] to powered_command["desired_vs"].
-                        set abort_state["aed_airbrake"] to powered_command["airbrake"].
+                        set abort_state["aed_airbrake"] to heat_airbrake(powered_command["airbrake"]).
                         set abort_state["aed_bank_limit"] to powered_command["bank_limit"].
                         set abort_state["aed_heading_error"] to diversion_error.
                         set abort_state["aed_capture_height"] to diversion_height.
@@ -1418,7 +1479,7 @@ until running = false{
                                 "|limit="+powered_command["bank_limit"]+"|clearance="+(ship:altitude-max(0,ship:geoposition:terrainheight))+
                                 "|speed="+ship:airspeed+"|vs="+ship:verticalspeed+"|q="+ship:q).
                         }
-                        if powered_command["airbrake"] { brakes on. } else { brakes off. }
+                        if abort_state["aed_airbrake"] { brakes on. } else { brakes off. }
                         if abort_state["aed_intent"] <> powered_command["intent"] {
                             set abort_state["aed_intent"] to powered_command["intent"].
                             flight_log_event("aed_intent","intent="+abort_state["aed_intent"]+
@@ -1534,6 +1595,7 @@ until running = false{
             set dapthrottle to 0.
             if abort_state["phase"] = "initialize" {
                 set abort_state["return_started_ut"] to time:seconds.
+                set abort_state["return_deadline_ut"] to time:seconds+cfg["return_timeout"].
                 set abort_state["suppress_orbit"] to true.
                 set abort_state["orbit_abandoned"] to true.
                 set abort_state["entry_verified"] to false.
@@ -1604,7 +1666,7 @@ until running = false{
                 }
             }
             if not abort_tick_complete {
-                if time:seconds-abort_state["return_started_ut"] > cfg["return_timeout"] {
+                if time:seconds > abort_state["return_deadline_ut"] {
                     recovery_finish(abort_state,"edr_return_timeout",false,true).
                     set abort_tick_complete to true.
                 }
@@ -1631,6 +1693,7 @@ until running = false{
                                 }
                                 set abort_state["return_attempted"] to true.
                                 recovery_phase(abort_state,"return_burn").
+                                set abort_state["return_ready_ut"] to time:seconds.
                                 set dapthrottle to min(1,max(0.05,(ship:periapsis-cfg["deorbit_pe"])/10000)).
                                 if time:seconds-abort_state["burn_started_ut"] > abort_state["return_plan"]["burn_seconds"]*1.5+10 {
                                     set dapthrottle to 0.
@@ -1640,8 +1703,25 @@ until running = false{
                                         recovery_finish(abort_state,"edr_burn_not_progressing_orbit_hold",false,true).
                                     }
                                 }
-                            } else if time:seconds-abort_state["phase_entered"] > 60 {
-                                recovery_finish(abort_state,"edr_alignment_or_thrust_unavailable",false,true).
+                            } else {
+                                // How long without attitude or power, not how long the phase has
+                                // run: a burn longer than a minute may lose either for a tick.
+                                local ready_ut is abort_state["phase_entered"].
+                                if abort_state:haskey("return_ready_ut") { set ready_ut to max(ready_ut,abort_state["return_ready_ut"]). }
+                                if time:seconds-ready_ut > cfg["return_lost_seconds"] {
+                                    local committed_entry is ship:periapsis < ship:body:atm:height.
+                                    flight_log_event("recovery_return_lost","lost_s="+round(time:seconds-ready_ut,1)+
+                                        "|alignment="+round(abort_state["alignment"],2)+"|usable="+abort_state["power"]["usable"]+
+                                        "|periapsis="+round(ship:periapsis)+"|coast_to_entry="+committed_entry+"|throttle=0").
+                                    if committed_entry {
+                                        // The craft comes down anyway: keep the steering for the entry.
+                                        recovery_set_isolated("rapier",true).
+                                        recovery_set_isolated("nerv",true).
+                                        recovery_phase(abort_state,"verify_return").
+                                    } else {
+                                        recovery_finish(abort_state,"edr_alignment_or_thrust_unavailable",false,true).
+                                    }
+                                }
                             }
                             set abort_tick_complete to true.
                         }
@@ -1672,7 +1752,13 @@ until running = false{
                                     set abort_state["entry_verified"] to true.
                                     set abort_state["entry_check_ut"] to time:seconds.
                                     set abort_state["actual_return"] to actual_return.
+                                    // A verified coast to the atmosphere may take longer than the
+                                    // time allowed for the maneuver. Wait for it, not for the clock.
+                                    set abort_state["return_deadline_ut"] to max(abort_state["return_deadline_ut"],
+                                        time:seconds+actual_return["seconds"]+cfg["return_coast_margin"]).
                                     flight_log_event("recovery_return_verified","periapsis="+ship:periapsis+
+                                        "|to_entry_s="+round(actual_return["seconds"])+
+                                        "|deadline_s="+round(abort_state["return_deadline_ut"]-time:seconds)+
                                         "|entry_slope="+actual_return["entry_slope"]+"|entry_speed="+actual_return["entry_speed"]+
                                         "|runway_available="+abort_state["target"]["selected"]+
                                         "|reach_max_m="+round(abort_state["target"]["reach"]["max_m"])).
@@ -1700,7 +1786,8 @@ until running = false{
                                         set abort_state["handoff_phase"] to "reentry_low".
                                         recovery_phase(abort_state,"entry_handoff").
                                     } else {
-                                        recovery_transition(abort_state,"contingency_abort","edr_no_reachable_runway").
+                                        recovery_transition(abort_state,recovery_edr_fallback(abort_state,
+                                            recovery_rapier_layout(),ship:liquidfuel,ship:oxidizer),"edr_no_reachable_runway").
                                     }
                                 }
                             }
@@ -1756,7 +1843,7 @@ until running = false{
             // reset_sys would re-enable engines/gear and overwrite pilot throttle.
         } else { reset_sys(). }
         // Preserve the failed-spool ground hold after generic system cleanup.
-        if takeoff_spool["status"] = "timeout" { brakes on. }
+        if takeoff_spool["status"] = "timeout" or (t0 = -1 and cargo_bay_state["stuck"]) { brakes on. }
         set warp to 0.
         update_readouts(true).
         update_assent_gui().
@@ -1765,13 +1852,20 @@ until running = false{
     if t0 >= 0 and not takeoff_evidence["screen_reached"] {
         flight_log_takeoff_observe(takeoff_evidence,takeoff_estimate,takeoff_start_position,t0,step).
     }
+    heat_update().
     flight_log_tick("ascent",step,"").
     wait 0.
     //check_abort().
 }
+// In orbit, after a normal ascent (which ends in mode "ato" too) or an abort to orbit, nothing is left to show.
+// A held or failed ascent keeps its window so that the pilot can read why.
+if abort_state:haskey("result") and abort_state["result"]["success"] and abort_state["mode"] = "ato" {
+    ascent_display_close("in_orbit").
+}
 flight_log_event("ascent_inclination_result","orbit_complete="+ascent_orbit_complete+
     "|target_inclination="+TargetInclination+"|inclination="+ship:orbit:inclination+
-    "|inclination_error="+abs(ship:orbit:inclination-TargetInclination)).
+    "|inclination_error="+abs(ship:orbit:inclination-TargetInclination)+
+    "|rcs="+rcs+"|mono="+round(vessel_monopropellant_amount(),1)).
 if ascent_rendezvous_enabled and ascent_orbit_complete {
     set Lastest_status to "Refining rendezvous for docking handoff".
     local ascent_rendezvous_result is rendezvous_same_body(ascent_rendezvous_target).

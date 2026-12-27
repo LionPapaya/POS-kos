@@ -43,6 +43,14 @@ if not (dap:haskey("setup")) {
         aoa_str:add("base_pitch_override",false).
         aoa_str:add("requested_base_pitch",0).
         aoa_str:add("smooth_base_pitch",pitch_for_prograde()).
+        // Fast-flight limit on the TEAM pitch command, for the logger.
+        aoa_str:add("limit_reason","none").
+        aoa_str:add("limit_event_reason","none").
+        aoa_str:add("limit_changed_ut",0).
+        aoa_str:add("raw_incidence",0).
+        aoa_str:add("applied_incidence",0).
+        aoa_str:add("raw_sideslip",0).
+        aoa_str:add("applied_sideslip",0).
         dap:add("aoa", aoa_str).
     }
 
@@ -96,7 +104,6 @@ if not (dap:haskey("setup")) {
         // of constructing a new bounds structure each control tick.
         envelope:add("terrain_bounds", ship:bounds).
         envelope:add("terrain_state", "inhibited").
-        envelope:add("terrain_next_scan", -999999).
         envelope:add("terrain_worst_clearance", 999999).
         envelope:add("terrain_required_clearance", 0).
         envelope:add("terrain_clear_timer", 0).
@@ -169,6 +176,78 @@ function dap_smooth_baseline {
     return changeRate(previous_pitch,requested_pitch,max(0,min(0.5,elapsed)),pitch_rate).
 }
 
+// Bound the attitude TEAM really commands in fast flight. Its vertical law
+// passes an absolute baseline (up to +-20 degrees) in place of the prograde
+// pitch, and AoA*cos(bank) is added to that. max_aoa limits only the AoA part,
+// so flights 601, 602 and 611 were told to fly 30 to 35 degrees off prograde
+// after the entry handoff and departed. In a bank the excess baseline is also
+// sideslip (excess*sin(bank)): 21 degrees of it departed flight 611 again.
+// Returns the baseline to fly. Slower flight keeps the full baseline.
+// Above FAST_SPEED the bound falls to FAST_INCIDENCE: held to 18 degrees at 1,400 m/s the craft still
+// overshot to 20 (flights 615, 731), and departed when it was heavy or tail heavy (623, 625, 740).
+// Flight 743 departed at 1,090 m/s when it rolled from -50 to 45 degrees of bank at 18 degrees.
+function dap_team_fast_share {
+    parameter airspeed_now, limits.
+    return max(0,min(1,(airspeed_now-limits["taper_speed"])/max(1,limits["fast_speed"]-limits["taper_speed"]))).
+}
+function dap_limit_team_baseline {
+    parameter baseline, commanded_aoa, commanded_bank, prograde_pitch, airspeed_now, limits, aoa_state.
+    local lift_pitch is commanded_aoa*cos(commanded_bank).
+    local side_angle is commanded_aoa*sin(commanded_bank).
+    local bank_sine is abs(sin(commanded_bank)).
+    local raw_offset is baseline+lift_pitch-prograde_pitch.
+    local offset is raw_offset.
+    local reason is "none".
+    local weight is max(0,min(1,(airspeed_now-limits["fade_speed"])/
+        max(1,limits["full_speed"]-limits["fade_speed"]))).
+    if weight > 0 {
+        // Sideslip first: the two incidence bounds have the last word.
+        if abs(offset-lift_pitch)*bank_sine > limits["maximum_sideslip"] {
+            local excess_limit is limits["maximum_sideslip"]/bank_sine.
+            set offset to lift_pitch+max(-excess_limit,min(excess_limit,offset-lift_pitch)).
+            set reason to "sideslip".
+        }
+        local incidence is limits["maximum_incidence"]-
+            dap_team_fast_share(airspeed_now,limits)*(limits["maximum_incidence"]-limits["fast_incidence"]).
+        local nose_up is sqrt(max(0,incidence^2-side_angle^2)).
+        if offset > nose_up {
+            set offset to nose_up.
+            set reason to "nose_up".
+        } else if offset < -limits["maximum_nose_down"] {
+            set offset to -limits["maximum_nose_down"].
+            set reason to "nose_down".
+        }
+        set offset to raw_offset+weight*(offset-raw_offset).
+        // Grazing the bound, or almost faded out, is not worth an event.
+        if abs(offset-raw_offset) < 0.25 { set reason to "none". }
+    }
+    set aoa_state["limit_reason"] to reason.
+    set aoa_state["raw_incidence"] to sqrt(raw_offset^2+side_angle^2).
+    set aoa_state["applied_incidence"] to sqrt(offset^2+side_angle^2).
+    set aoa_state["raw_sideslip"] to (raw_offset-lift_pitch)*bank_sine.
+    set aoa_state["applied_sideslip"] to (offset-lift_pitch)*bank_sine.
+    return baseline+offset-raw_offset.
+}
+
+// One event per change of the active bound, held a second against chatter.
+function dap_log_team_limit {
+    parameter aoa_state, now_time.
+    local reason is aoa_state["limit_reason"].
+    if reason = aoa_state["limit_event_reason"] {
+        set aoa_state["limit_changed_ut"] to now_time.
+        return.
+    }
+    if aoa_state["limit_event_reason"] <> "none" and now_time-aoa_state["limit_changed_ut"] < 1 { return. }
+    flight_log_event("team_attitude_limit","from="+aoa_state["limit_event_reason"]+"|to="+reason+
+        "|raw_incidence="+round(aoa_state["raw_incidence"],2)+"|applied_incidence="+round(aoa_state["applied_incidence"],2)+
+        "|raw_sideslip="+round(aoa_state["raw_sideslip"],2)+"|applied_sideslip="+round(aoa_state["applied_sideslip"],2)+
+        "|aoa="+round(calc_aoa(),2)+"|bank="+round(roll_for(),2)+"|bank_command="+round(aoa_state["smooth_target_bank"],2)+
+        "|requested_baseline="+round(aoa_state["requested_base_pitch"],2)+"|airspeed="+round(ship:airspeed,1)+
+        "|vertical_speed="+round(ship:verticalspeed,1)+"|q_kpa="+round(ship:q*101.325,2)).
+    set aoa_state["limit_event_reason"] to reason.
+    set aoa_state["limit_changed_ut"] to now_time.
+}
+
 function dap_smooth_angle {
     parameter previous_angle, requested_angle, elapsed, angle_rate.
     local delta_angle is mod(requested_angle-previous_angle+540,360)-180.
@@ -237,41 +316,10 @@ function dap_protection_handoff {
     if not handoff["active"] { flight_log_event("protection_handoff_complete","mode="+dap["str_mode"]). }
 }
 
-// Return the predicted clearance between the terrain and the vessel's lowest
-// bounds corner after seconds_ahead.  The ground track is deliberately the
-// horizontal component of surface velocity, rather than the craft's facing
-// vector: a steep pitch attitude must not make the terrain probe look up into
-// the sky or down into the ground.
-function envelope_terrain_projected_clearance {
-    parameter seconds_ahead, bounds_box.
-    local surface_velocity is ship:velocity:surface.
-    local up_vector is ship:up:vector.
-    local ground_track is surface_velocity - up_vector * vdot(surface_velocity,up_vector).
-
-    if ground_track:mag < 1 {
-        return 999999.
-    }
-
-    local future_position is ship:position + ground_track:normalized * (ground_track:mag * seconds_ahead).
-    local future_geoposition is ship:body:geopositionof(future_position).
-    local future_terrain_height is future_geoposition:terrainheight.
-    // GeoCoordinates:TERRAINHEIGHT reports the solid seabed.  On an ocean
-    // body that may be negative, while ALT:RADAR and an actual impact stop at
-    // the water surface (sea level).  Never let a negative seabed height hide
-    // a water impact from GPWS.
-    if ship:body:hasocean {
-        set future_terrain_height to max(future_terrain_height,0).
-    }
-    local bottom_offset is max(0,ship:altitude - bounds_box:bottomalt).
-    local future_bottom_altitude is ship:altitude - bottom_offset + min(ship:verticalspeed,0) * seconds_ahead.
-    return future_bottom_altitude - future_terrain_height.
-}
-
 function envelope_terrain_reset {
     parameter envelope, terrain_state is "inhibited", inhibit_reason is "not_armed", final_captured is false,
         keep_glideslope_scan is false.
     set envelope["terrain_state"] to terrain_state.
-    set envelope["terrain_next_scan"] to -999999.
     set envelope["terrain_worst_clearance"] to 999999.
     set envelope["terrain_required_clearance"] to 0.
     set envelope["terrain_clear_timer"] to 0.
@@ -358,6 +406,12 @@ function envelope_terrain_inhibit_reason {
     if defined vacuum_ascent_active and vacuum_ascent_active {
         return "vacuum_ascent".
     }
+    // A powered Duna landing is stopped by its braking burn. Duna's air never stops the glide:
+    // 23 recorded pull-ups changed the sink by 0 to 2.5 m/s^2 (3.7 at best) and only disturbed
+    // the levelling of the lander, which chooses the braking height itself.
+    if envelope_duna_aero_coast() {
+        return "duna_brake_descent".
+    }
     if not terrain_config["enabled"] {
         return "disabled".
     }
@@ -381,84 +435,27 @@ function envelope_terrain_inhibit_reason {
     return "".
 }
 
-// Two bounded FAR queries when starting a central scan. Missing support means the
-// original constant-VS protection remains authoritative. No logger is called.
-function envelope_terrain_recovery_authority {
-    parameter navigation_config, terrain_config, bottom_height, ground_speed.
-    local capability is lex("valid",false,"acceleration",0).
-    // Delayed horizontal paths currently share the wings-level corridor.
-    // Banked flight retains the original immediate protection rather than
-    // assuming a roll-out while the pilot is still holding the bank.
-    if abs(roll_for()) > navigation_config["recovery_defer_bank"] { return capability. }
-    // ADDONS is a built-in namespace, not a variable accepted by DEFINED.
-    if not addons:available("FAR") { return capability. }
-    if not addons:far:hassuffix("AEROFORCEAT") { return capability. }
-    local vessel_forward is ship:facing:forevector:normalized.
-    local vessel_top is ship:facing:topvector:normalized.
-    local vessel_right is vcrs(vessel_top,vessel_forward):normalized.
-    local pitch_axis is vcrs(vessel_right,vessel_forward):normalized.
-    local sample_aoa is min(terrain_config["pullup_aoa"],navigation_config["recovery_sample_aoa"]).
-    local sample_speed is ship:airspeed*navigation_config["recovery_speed_fraction"].
-    if sample_speed < terrain_config["arm_min_groundspeed"] { return capability. }
-    local scan_range is min(navigation_config["maximum_range"],max(navigation_config["minimum_range"],
-        ground_speed*navigation_config["horizon_seconds"]+
-        0.5*navigation_config["scan_acceleration"]*navigation_config["horizon_seconds"]^2)).
-    local end_speed is sqrt(max(60,ground_speed)^2+2*navigation_config["scan_acceleration"]*scan_range).
-    local scan_seconds is 2*scan_range/(max(60,ground_speed)+end_speed).
-    // Sample at a higher altitude and reduced speed; do not assume current
-    // density or acceleration-driven speed growth will improve lift later.
-    local sample_altitude is ship:altitude+navigation_config["recovery_climb_speed"]*
-        (scan_seconds+navigation_config["maximum_age"]).
-    local sample_velocity is sample_speed*(vessel_forward*cos(sample_aoa)+pitch_axis*sin(sample_aoa)).
-    local sampled_force is addons:far:aeroforceat(sample_altitude,sample_velocity).
-    local local_gravity is ship:body:mu/(ship:body:radius+ship:altitude)^2.
-    local recovery_acceleration is terrain_recovery_acceleration(sampled_force,sample_velocity,vessel_top,
-        ship:mass,local_gravity,max(-1,min(1,ship:verticalspeed/max(1,ship:velocity:surface:mag))),navigation_config).
-    // The escape commands absolute pitch above a level base in descent.
-    // Check its higher effective AoA too: a favourable 12-degree sample must
-    // not authorize delay if the eventual pull-up attitude is stalled.
-    local escape_sample_aoa is terrain_config["pullup_aoa"]+
-        max(0,-arctan2(ship:verticalspeed,max(1,ground_speed))).
-    set sample_velocity to sample_speed*(vessel_forward*cos(escape_sample_aoa)+pitch_axis*sin(escape_sample_aoa)).
-    set sampled_force to addons:far:aeroforceat(sample_altitude,sample_velocity).
-    set recovery_acceleration to min(recovery_acceleration,
-        terrain_recovery_acceleration(sampled_force,sample_velocity,vessel_top,ship:mass,local_gravity,
-            max(-1,min(1,ship:verticalspeed/max(1,ship:velocity:surface:mag))),navigation_config)).
-    return lex("valid",recovery_acceleration > 0,"acceleration",recovery_acceleration,
-        "configuration",terrain_recovery_config_key(navigation_config),
-        "speed",ship:airspeed,"altitude",ship:altitude,"bottom",bottom_height,
-        "vs",ship:verticalspeed,"mass",ship:mass,"bank",roll_for(),
-        "brakes",brakes,"gear",gear,"sample_speed",sample_speed,"sample_altitude",sample_altitude).
+// Can the engines turn a pull-up into a climb? Fuel and thrust decide it, not the throttle.
+function envelope_terrain_powered {
+    parameter escape_config, local_gravity.
+    return ship:liquidfuel >= escape_config["powered_minimum_fuel"] and
+        ship:availablethrust >= escape_config["powered_thrust_weight"]*ship:mass*local_gravity.
 }
 
-// A cached successful recovery may defer takeover only near its source state.
-// Never use a stale/changed configuration to claim that recovery is possible.
-function envelope_terrain_recovery_usable {
-    parameter scan, navigation_config, bottom_height.
-    set scan["recovery_reason"] to "unavailable".
-    local context is scan["recovery_context"].
-    if not context["valid"] { return false. }
-    set scan["recovery_reason"] to "stale_or_changed".
-    local scan_age is time:seconds-scan["central_ut"].
-    if scan_age < 0 or scan_age > navigation_config["maximum_age"] { return false. }
-    if abs(terrain_heading_delta(compass_for_prograde(),scan["central_course"])) > 5 { return false. }
-    if not context:haskey("configuration") { return false. }
-    if context["configuration"] <> terrain_recovery_config_key(navigation_config) { return false. }
-    if abs(roll_for()) > navigation_config["recovery_defer_bank"] { return false. }
-    if brakes <> context["brakes"] or gear <> context["gear"] { return false. }
-    if abs(ship:mass-context["mass"]) > 0.01*max(1,context["mass"]) { return false. }
-    // The terrain footprint already reserves configured forward acceleration.
-    // Accept that bounded speed growth, but never a comparable loss of lift.
-    if ship:airspeed < context["speed"]-navigation_config["recovery_speed_drift"] or
-       ship:airspeed > context["speed"]+navigation_config["scan_acceleration"]*scan_age+
-           navigation_config["recovery_speed_drift"] or
-       ship:airspeed < context["sample_speed"] { return false. }
-    if abs(ship:altitude-context["altitude"]) > navigation_config["recovery_altitude_drift"] or
-       abs(ship:verticalspeed-context["vs"]) > navigation_config["recovery_vs_drift"] or
-       abs(roll_for()-context["bank"]) > navigation_config["recovery_bank_drift"] { return false. }
-    if bottom_height < context["bottom"]+min(context["vs"],navigation_config["climb_credit"])*scan_age-25 { return false. }
-    set scan["recovery_reason"] to "far_supported".
-    return true.
+// Seconds that remain before the escape must start. Only a pull-up clears the ground met before
+// the descent ends. Higher ground farther on can also be passed by turning away, which needs the
+// distance of the turn; protection waits for the later of the two.
+function envelope_terrain_time_left {
+    parameter scan, navigation_config, local_gravity.
+    local scan_age is max(0,time:seconds-scan["central_ut"]).
+    local turn_time is 999999.
+    if scan["recovery_conflict_time"] < 999999 {
+        local escape is scan["escape"].
+        set turn_time to scan["recovery_conflict_time"]-escape["response"]-navigation_config["rollout_seconds"]-
+            escape["speed"]/(local_gravity*tan(navigation_config["escape_bank"])).
+    }
+    if scan["safe_delay"] >= 0 { set turn_time to scan["safe_delay"]. }
+    return min(scan["near_delay"],turn_time)-scan_age.
 }
 
 // The glideslope data the central scan needs, only while flying the final.
@@ -472,6 +469,7 @@ function envelope_terrain_final_approach {
         "steep_distance",AVES["glideslope"]["preflare_start"]).
     if terminal_route:haskey("final_intercept_active") and terminal_route["final_intercept_active"] {
         approach:add("intercept",AVES["TerminalRoute"]).
+        approach:add("intercept_lookahead",terminal_route_debug["final_intercept_lookahead"]).
     }
     return approach.
 }
@@ -489,23 +487,41 @@ function envelope_terrain_glideslope_state {
     return "clear".
 }
 
-// The look-ahead holds the present sink all the way to the ground, as if the
-// aircraft never flared, so a normal final reads as a conflict until it is
-// captured. Flights 457, 473, 563 and 565 pulled up 600-1050 m high this way.
-// On or above the glideslope, with the terrain clear of it, there is nothing to
-// escape. The short-range clearance check is separate and unchanged.
-function envelope_terrain_final_descent_only {
+// The preflare ends its sink close to the ground on purpose. With the terrain
+// ahead clear, the route's own check that it can be flown decides there.
+// It must be fresh.
+function envelope_terrain_final_preflare_sound {
     parameter scan, terrain_config.
     if not scan["central_approach_clear"] { return false. }
-    if envelope_terrain_final_approach(terrain_config):length = 0 { return false. }
-    if ship:verticalspeed < envelope_terrain_final_sink_limit(terrain_config,AVES["TerminalRoute"]) { return false. }
-    return ship:altitude - calculate_glideslope_alt(terminal_route_geometry()["distance"]) >=
-        terrain_config["final_inhibit_min_glideslope_error"].
+    if time:seconds-scan["central_ut"] > terrain_config["Navigation"]["maximum_age"] { return false. }
+    if not (defined step and step = "TEAM" and defined terminal_route) { return false. }
+    if not terminal_route:haskey("preflare_sound") { return false. }
+    return terminal_route["phase"] = "final" and terminal_route["preflare_sound"] and
+        time:seconds-terminal_route["preflare_sound_ut"] <= AVES["TerminalRoute"]["PreflareSound"]["maximum_age"].
 }
 
-// Scan only at a fixed low rate and retain the result between scans.  The
-// predicted clearance includes descent during the look-ahead interval and a
-// response margin for the scan period plus the aircraft's pull-up delay.
+// Room a pull-up must keep above the ground. It shrinks close to the ground, and more on a
+// final that is on its glideslope over clear ground: the preflare starts there just after the
+// usual floor is reached. A half-second pull-up 77 m high then floated past the runway end
+// (simulator, final 154 m beside the centreline).
+function envelope_terrain_escape_floor {
+    parameter scan, terrain_config, height_above_ground.
+    local escape_config is terrain_config["Escape"].
+    local room is max(escape_config["minimum_floor"],min(escape_config["floor"],
+        escape_config["floor_fraction"]*height_above_ground)).
+    if scan["central_approach_clear"] and envelope_terrain_final_approach(terrain_config):length > 0 {
+        local final_distance is terminal_route_geometry()["distance"].
+        if ship:altitude-calculate_glideslope_alt(final_distance) >= terrain_config["final_inhibit_min_glideslope_error"] {
+            set room to min(room,escape_config["final_floor"]).
+        }
+    }
+    return room.
+}
+
+// Pull up only when waiting longer would make the ground unavoidable. Every scan
+// flies the escape over the terrain ahead, started now and after a few delays. The
+// result is the time left, and protection acts when that runs out. How far the
+// craft is below a glideslope, or how fast it sinks high up, is not a reason.
 function envelope_terrain_refresh {
     parameter envelope, terrain_config, dt.
 
@@ -524,31 +540,21 @@ function envelope_terrain_refresh {
         return.
     }
     local navigation_config is terrain_config["Navigation"].
-    // A planned departure starts below the cruise terrain margin. Preserve
-    // obstacle detection without labelling the checked runway itself a wall.
-    // Only this case edits the tuning, so only it needs a private copy.
-    if defined departure_route and (step = "ascent_alignment" or step = "rotate") {
-        if departure_route["valid"] {
-            set navigation_config to terrain_navigation_config(navigation_config).
-            set navigation_config["clearance"] to min(navigation_config["clearance"],
-                max(navigation_config["departure_min_clearance"],
-                    (ship:altitude-departure_runway_altitude)*0.5)).
-        }
-    }
     local scan is envelope["terrain_navigation"].
     local scan_now is time:seconds.
+    local escape_config is terrain_config["Escape"].
+    local local_gravity is ship:body:mu/(ship:body:radius+ship:altitude)^2.
     if scan["paths"]:length = 0 and scan_now >= scan["next_start"] {
         local horizontal_velocity is ship:velocity:surface-ship:up:vector*vdot(ship:velocity:surface,ship:up:vector).
-        local capability is lex("valid",false,"acceleration",0).
-        if scan["phase"] = "central" {
-            set capability to envelope_terrain_recovery_authority(navigation_config,terrain_config,
-                envelope["terrain_bounds"]:bottomalt,horizontal_velocity:mag).
-        }
+        local bottom_height is envelope["terrain_bounds"]:bottomalt.
+        local ground_height is ship:geoposition:terrainheight.
+        if ship:body:hasocean { set ground_height to max(ground_height,0). }
+        local escape_floor is envelope_terrain_escape_floor(scan,terrain_config,bottom_height-ground_height).
         terrain_scan_start(scan,ship:geoposition,compass_for_prograde(),horizontal_velocity:mag,
-            envelope["terrain_bounds"]:bottomalt,ship:verticalspeed,
-            ship:body:mu/(ship:body:radius+ship:altitude)^2,navigation_config,scan_now,roll_for(),capability["acceleration"],
-            envelope_terrain_final_approach(terrain_config)).
-        set scan["paths"][0]["recovery_context"] to capability.
+            bottom_height,ship:verticalspeed,local_gravity,navigation_config,scan_now,roll_for(),
+            terrain_escape_capability(ship:q*constant:atmtokpa,ship:mass,local_gravity,ship:velocity:surface:mag,
+                ship:verticalspeed,roll_for(),envelope_terrain_powered(escape_config,local_gravity),escape_config),
+            envelope_terrain_final_approach(terrain_config),escape_floor).
     }
     terrain_scan_advance(scan,navigation_config,scan_now).
     if glideslope_watch {
@@ -567,76 +573,44 @@ function envelope_terrain_refresh {
     }
     set envelope["terrain_inhibit_reason"] to "".
     set envelope["terrain_final_captured"] to false.
-    local long_threat is scan["central_margin"] < 0.
-    local descent_only is false.
-    if long_threat { set descent_only to envelope_terrain_final_descent_only(scan,terrain_config). }
-    if descent_only { set long_threat to false. }
-    local recovery_usable is envelope_terrain_recovery_usable(scan,navigation_config,envelope["terrain_bounds"]:bottomalt).
-    local remaining_delay is scan["safe_delay"]-max(0,scan_now-scan["central_ut"]).
-    local long_urgent is long_threat.
-    if recovery_usable {
-        set long_urgent to long_threat and remaining_delay <= navigation_config["recovery_reserve_seconds"].
+    // Nothing is known before the first scan is complete, a few updates after arming.
+    if scan["central_ut"] = -999999 {
+        set scan["trigger_reason"] to "not_scanned".
+        return.
     }
+    local time_left is envelope_terrain_time_left(scan,navigation_config,local_gravity).
+    set scan["time_left"] to time_left.
+    set envelope["terrain_required_clearance"] to scan["escape_floor"].
+    set envelope["terrain_worst_clearance"] to scan["recovery_margin"]+scan["escape_floor"].
+    local pull_up_works is scan["safe_delay"] >= 0.
+    local threat is time_left <= escape_config["reserve_seconds"].
     set scan["trigger_reason"] to "clear".
-    if descent_only { set scan["trigger_reason"] to "final_descent_only". }
-    if long_threat { set scan["trigger_reason"] to "future_conflict". }
-    if long_urgent {
-        set scan["trigger_reason"] to "recovery_margin".
-        if not recovery_usable { set scan["trigger_reason"] to "conservative_fallback". }
+    if threat {
+        set scan["trigger_reason"] to choose "last_pull_up" if pull_up_works else "last_turn".
+        if envelope["state"] <> "terrain_pullup" and envelope_terrain_final_preflare_sound(scan,terrain_config) {
+            set scan["trigger_reason"] to "final_preflare_sound".
+            set threat to false.
+        }
     }
     local escape_fresh is scan["escape_valid"] and scan_now-scan["completed_ut"] <= navigation_config["maximum_age"] and
         abs(terrain_heading_delta(compass_for_prograde(),scan["escape_snapshot_course"])) <= 5.
     if not escape_fresh { set scan["escape_valid"] to false. }
-    set scan["mode"] to "monitor".
-    if long_urgent or (envelope["state"] = "terrain_pullup" and long_threat) {
-        set scan["mode"] to "climb".
-        if escape_fresh { set scan["mode"] to "turn". }
-    }
-
-    if time:seconds >= envelope["terrain_next_scan"] {
-        local worst_clearance is 999999.
-        for seconds_ahead in terrain_config["lookahead_seconds"] {
-            set worst_clearance to min(worst_clearance,envelope_terrain_projected_clearance(seconds_ahead,envelope["terrain_bounds"])).
-        }
-        set envelope["terrain_worst_clearance"] to worst_clearance.
-        set envelope["terrain_next_scan"] to time:seconds + terrain_config["scan_interval"].
-    }
-
-    local vertical_closure_rate is max(-ship:verticalspeed,0).
-    local required_clearance is navigation_config["clearance"] +
-        vertical_closure_rate * (terrain_config["scan_interval"] + terrain_config["response_time"]).
-    set envelope["terrain_required_clearance"] to required_clearance.
-    if envelope["terrain_worst_clearance"] < required_clearance {
-        set scan["trigger_reason"] to "short_clearance".
-    }
-
 
     if envelope["state"] = "terrain_pullup" {
-        if scan["mode"] = "monitor" { set scan["mode"] to "climb". }
-        local recovery_vertical_safe is ship:verticalspeed >= terrain_config["recovery_min_climb_rate"].
-        // A successful lateral escape may finish level. Do not hold an
-        // aircraft in full-power recovery solely because it cannot climb.
-        if scan["escape_offset"] <> 0 and scan["central_margin"] >= terrain_config["release_margin"] and
-           ship:verticalspeed >= -0.5 { set recovery_vertical_safe to true. }
-        // A stable shallow descent can hand back to CSS when a fresh full
-        // corridor retains ample delay and clearance, including the far ridge.
-        local recovery_path_safe is recovery_usable and
-            remaining_delay >= navigation_config["recovery_release_seconds"] and
-            scan["recovery_margin"] >= terrain_config["release_margin"] and
-            abs(roll_for()) <= navigation_config["recovery_release_bank"] and
-            ship:verticalspeed >= -navigation_config["recovery_release_sink"].
-        if recovery_path_safe { set recovery_vertical_safe to true. }
-        if (not long_threat or recovery_path_safe) and
-           scan_now-scan["central_ut"] <= navigation_config["maximum_age"] and
-           abs(terrain_heading_delta(compass_for_prograde(),scan["central_course"])) <= 5 and
-           envelope["terrain_worst_clearance"] >= required_clearance + terrain_config["release_margin"] and
-           recovery_vertical_safe {
+        // A turn once begun is finished: its new course clears before the old one would.
+        set scan["mode"] to choose "turn" if escape_fresh and not pull_up_works else "climb".
+        // Hand back as soon as there is time again. Waiting for a climb threw heavy
+        // craft 250 m over the glideslope (flights 796, 797 and 800).
+        local sink_arrested is ship:verticalspeed >= -escape_config["release_sink"].
+        if time_left >= escape_config["release_seconds"] and
+           (sink_arrested or time_left >= escape_config["release_sinking_seconds"]) {
             set envelope["terrain_clear_timer"] to envelope["terrain_clear_timer"] + dt.
-            if envelope["terrain_clear_timer"] >= terrain_config["recovery_stable_time"] {
+            if envelope["terrain_clear_timer"] >= escape_config["release_stable_seconds"] {
                 set envelope["state"] to "normal".
                 set envelope["terrain_state"] to "normal".
                 set envelope["terrain_clear_timer"] to 0.
                 set envelope["restore_steering"] to true.
+                set scan["mode"] to "monitor".
             }
         } else {
             set envelope["terrain_clear_timer"] to 0.
@@ -644,15 +618,13 @@ function envelope_terrain_refresh {
         return.
     }
 
-    if long_urgent or envelope["terrain_worst_clearance"] < required_clearance {
-        if scan["mode"] = "monitor" {
-            set scan["mode"] to "climb".
-            if escape_fresh { set scan["mode"] to "turn". }
-        }
+    set scan["mode"] to "monitor".
+    if threat {
+        set scan["mode"] to choose "turn" if escape_fresh and not pull_up_works else "climb".
         set envelope["state"] to "terrain_pullup".
         set envelope["terrain_state"] to "pullup".
         set envelope["terrain_clear_timer"] to 0.
-    } else if long_threat or envelope["terrain_worst_clearance"] < required_clearance + terrain_config["warning_margin"] {
+    } else if time_left <= escape_config["caution_seconds"] {
         set envelope["terrain_state"] to "caution".
     } else {
         set envelope["terrain_state"] to "normal".
@@ -713,6 +685,27 @@ function vessel_monopropellant_amount {
         if resource:name = "MonoPropellant" { return resource:amount. }
     }
     return 0.
+}
+
+// The reaction wheels turn this craft at 2.4 deg/s. RCS held on all the time spent the 62 units left after
+// an XLR ascent on the first node turns (flight 830). It helps only with a large error, and in a coast only
+// when the wheels alone do not turn the craft. Used by the airless landing and by the ascent once in space.
+function vacuum_rcs {
+    parameter mission, pointing_error.
+    if pointing_error < 3 { rcs off. set mission["rcs_error_since"] to -1. return. }
+    if pointing_error < 10 { return. }
+    // Nothing turns on rails, so the error grows with the orbit while the turn rate reads zero. Counting that
+    // time switched RCS on in the coast and spent 17 units on the turn after the warp (flight 910).
+    if kuniverse:timewarp:mode = "RAILS" and kuniverse:timewarp:rate > 1 { set mission["rcs_error_since"] to -1. return. }
+    if mission["rcs_error_since"] < 0 { set mission["rcs_error_since"] to time:seconds. }
+    local coasting is mission["phase"]:contains("coast") or mission["phase"]:contains("review").
+    if not coasting or (time:seconds-mission["rcs_error_since"] > 30 and ship:angularvel:mag*constant:radtodeg < 0.3) {
+        if not rcs {
+            flight_log_event("vacuum_rcs_on","phase="+mission["phase"]+"|error="+round(pointing_error,1)+
+                "|turn_rate="+round(ship:angularvel:mag*constant:radtodeg,2)+"|mono="+round(vessel_monopropellant_amount(),1)).
+        }
+        rcs on.
+    }
 }
 
 function envelope_duna_aero_coast {
@@ -827,7 +820,9 @@ function envelope_refresh {
         set envelope["authority_timer"] to 0.
         set envelope["upset_timer"] to 0.
         set envelope["stable_timer"] to 0.
-        rcs off.
+        // Over the water the elevons alone hold only about 14 degrees (flight 940): thrusters help the nose up.
+        if contingency_phase = "ocean_ditch" and ship:airspeed < 115 { set envelope["rcs_assist"] to true. rcs on. }
+        else { rcs off. }
         envelope_terrain_reset(envelope,"inhibited","landing_controller",true).
         return.
     }
@@ -907,6 +902,12 @@ function envelope_refresh {
     // Atmospheric envelope interventions are unnecessary above the body's
     // atmosphere and must also remain disabled on airless bodies.
     if not ship:body:atm:exists or ship:altitude > ship:body:atm:height {
+        // Nothing below runs in space, so RCS that the protection switched on would stay on (flights 896, 906).
+        // An abort that does not end in orbit keeps it: a lone NERV pulls to one side harder than the wheels hold.
+        if envelope["rcs_assist"] and not (defined abort_state and abort_state["active"] and abort_state["mode"] <> "ato") {
+            rcs off.
+            flight_log_event("space_rcs_released","mono="+round(vessel_monopropellant_amount(),1)+"|altitude="+round(ship:altitude)).
+        }
         envelope_terrain_reset(envelope).
         set envelope["max_aoa"] to config_envelope["max_aoa_normal"].
         set envelope["max_bank"] to config_envelope["max_bank_normal"].
@@ -1168,7 +1169,12 @@ if not (dap:haskey("update")) {
             local rate_band is "low".
             if ship:altitude > AVES["TEAMAltitude"] { set rate_band to "high". }
             local pitch_rate is AVES["Pitch_rate"][rate_band].
-            local smooth_aoa is min(dap["envelope"]["max_aoa"],
+            local highest_aoa is dap["envelope"]["max_aoa"].
+            if aoa_state["base_pitch_override"] {
+                local team_limits is AVES["Envelope"]["TeamAttitude"].
+                set highest_aoa to highest_aoa-dap_team_fast_share(ship:airspeed,team_limits)*max(0,highest_aoa-team_limits["fast_incidence"]).
+            }
+            local smooth_aoa is min(highest_aoa,
                 changeRate(aoa_state["smooth_target_aoa"],aoa_state["target_aoa"],dap["dt"],pitch_rate)).
             local smooth_bank is max(-maximum_bank,min(maximum_bank,
                 changeRate(aoa_state["smooth_target_bank"],aoa_state["target_bank"],dap["dt"],AVES["Rotation_rate"][rate_band]))).
@@ -1180,6 +1186,15 @@ if not (dap:haskey("update")) {
             }
             set aoa_state["requested_base_pitch"] to requested_baseline.
             local smooth_baseline is dap_smooth_baseline(aoa_state["smooth_base_pitch"],requested_baseline,dap["dt"],pitch_rate).
+            // Only TEAM sets the override; the default baseline is prograde and
+            // adds nothing to the AoA. Keeping the limited value stops windup.
+            if aoa_state["base_pitch_override"] {
+                set smooth_baseline to dap_limit_team_baseline(smooth_baseline,smooth_aoa,smooth_bank,
+                    pitch_for_prograde(),ship:airspeed,AVES["Envelope"]["TeamAttitude"],aoa_state).
+                dap_log_team_limit(aoa_state,update_ut).
+            } else {
+                set aoa_state["limit_reason"] to "none".
+            }
             set aoa_state["smooth_base_pitch"] to smooth_baseline.
             aoa_bank_management(smooth_aoa,smooth_bank,smooth_baseline).
             set aoa_state["base_pitch"] to 0.
@@ -1409,6 +1424,18 @@ function rapiersoff{
 }
 function togglerapiermode{
     PARAMETER TGT_MODE IS "TOGGEL".
+    // Only the script chooses the mode. An engine that the craft file leaves on
+    // automatic goes to rocket mode by itself when its intake air runs short for
+    // a moment and back again when it flames out there: on the runway of flight
+    // 875 all four did so ten times a second until the spool wait timed out.
+    local automatic_engines is 0.
+    for rapiers_ in ship:partstitledpattern("R.A.P.I.E.R"){
+        if rapiers_:autoswitch {
+            set rapiers_:autoswitch to false.
+            set automatic_engines to automatic_engines+1.
+        }
+    }
+    if automatic_engines > 0 { flight_log_event("rapier_autoswitch_off","engines="+automatic_engines). }
     if TGT_MODE = "TOGGEL"{
         for rapiers_ in ship:partstitledpattern("R.A.P.I.E.R"){
             if not engine_blocked_by_abort("rapier",rapiers_,false) {

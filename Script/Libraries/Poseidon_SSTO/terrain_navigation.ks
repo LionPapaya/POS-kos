@@ -21,64 +21,67 @@ function terrain_departure_height_gain {
         (navigation_config["departure_gradient"]-navigation_config["departure_initial_gradient"])*effective_distance.
 }
 
-// Freeze recovery inputs as values, including delay-list contents. A live
-// configuration edit must not reuse clearance from the previous envelope.
-function terrain_recovery_config_key {
-    parameter navigation_config.
-    // One expression: this is compared on every update of a supported scan.
-    local config_key is navigation_config["response_seconds"]+"|"+navigation_config["recovery_climb_speed"]+
-        "|"+navigation_config["clearance"]+"|"+navigation_config["sample_spacing"]+
-        "|"+navigation_config["corridor_width"]+"|"+navigation_config["corridor_growth"]+
-        "|"+navigation_config["horizon_seconds"]+"|"+navigation_config["minimum_range"]+
-        "|"+navigation_config["maximum_range"]+"|"+navigation_config["scan_acceleration"]+
-        "|"+navigation_config["recovery_force_safety"]+"|"+navigation_config["recovery_max_acceleration"]+
-        "|"+navigation_config["recovery_sample_aoa"]+"|"+navigation_config["recovery_speed_fraction"]+
-        "|"+navigation_config["escape_margin"]+"|"+navigation_config["escape_bank"]+
-        "|"+navigation_config["prediction_bank"]+"|"+navigation_config["roll_hold_seconds"]+
-        "|"+navigation_config["rollout_seconds"]+"|"+navigation_config["climb_credit"]+
-        "|"+navigation_config["recovery_tail_seconds"].
-    for delay_seconds in navigation_config["recovery_delays"] { set config_key to config_key+"|"+delay_seconds. }
-    return config_key.
+// What a pull-up started now can do. The lift per kPa of dynamic pressure, the response and
+// the roll-out time are fitted to 55 recorded pull-ups (flights 604 to 800: 35 to 50 t, 126 to
+// 281 m/s, 17 to 132 m/s of sink, up to 59 degrees of bank). The height lost was never more
+// than 17 m above this model and mostly 50 to 100 m below it. No FAR query is needed.
+function terrain_escape_capability {
+    parameter pressure_kpa, craft_mass, local_gravity, path_speed, path_vs, bank_angle, powered, escape_config.
+    local pressure_blend is max(0,min(1,(pressure_kpa-escape_config["low_pressure"])/
+        (escape_config["high_pressure"]-escape_config["low_pressure"]))).
+    local lift_per_kpa is escape_config["low_pressure_lift"]+pressure_blend*
+        (escape_config["high_pressure_lift"]-escape_config["low_pressure_lift"]).
+    local level_fraction is sqrt(max(0,1-(path_vs/max(1,path_speed))^2)).
+    local net_acceleration is lift_per_kpa*pressure_kpa/max(0.001,craft_mass)*level_fraction-local_gravity.
+    local climb_speed is 0.
+    if powered { set climb_speed to min(escape_config["maximum_climb"],escape_config["climb_gradient"]*path_speed). }
+    return lex("valid",true,
+        "acceleration",max(escape_config["minimum_acceleration"],min(escape_config["maximum_acceleration"],net_acceleration)),
+        "response",escape_config["response_seconds"]+max(0,abs(bank_angle)-escape_config["free_bank"])/escape_config["roll_rate"],
+        "climb",climb_speed,"powered",powered,"pressure",pressure_kpa,"speed",path_speed,"vs",path_vs,"mass",craft_mass).
 }
 
-// Recovery is a bounded performance assumption supported by a live FAR sample,
-// never by commanded AoA alone. Absolute integration avoids station-size drift.
+// Height gained by a pull-up that starts after extra_delay. Until then the present sink goes on.
 function terrain_recovery_height_gain {
-    parameter elapsed_seconds, initial_vs, extra_delay, recovery_acceleration, navigation_config.
-    local delayed_seconds is navigation_config["response_seconds"]+extra_delay.
-    local initial_climb is min(initial_vs,navigation_config["climb_credit"]).
-    local active_seconds is max(0,elapsed_seconds-delayed_seconds).
-    local climb_limit is max(initial_climb,navigation_config["recovery_climb_speed"]).
-    local accelerating_seconds is min(active_seconds,
-        max(0,(climb_limit-initial_climb)/max(0.001,recovery_acceleration))).
-    return initial_climb*elapsed_seconds + recovery_acceleration*
+    parameter elapsed_seconds, initial_vs, extra_delay, escape.
+    local initial_climb is min(initial_vs,escape["climb"]).
+    local active_seconds is max(0,elapsed_seconds-escape["response"]-extra_delay).
+    local accelerating_seconds is min(active_seconds,(escape["climb"]-initial_climb)/escape["acceleration"]).
+    return initial_climb*elapsed_seconds + escape["acceleration"]*
         (0.5*accelerating_seconds^2+accelerating_seconds*(active_seconds-accelerating_seconds)).
 }
 
-// Signed lift in the sampled relative-wind frame. kN / tonnes = m/s^2.
-function terrain_recovery_acceleration {
-    parameter sampled_force, sample_velocity, vessel_top, craft_mass, local_gravity,
-        flight_path_fraction, navigation_config.
-    local wind_direction is sample_velocity:normalized.
-    local lift_axis is vessel_top-wind_direction*vdot(vessel_top,wind_direction).
-    if lift_axis:mag < 0.001 { return 0. }
-    local lift_force_kn is vdot(sampled_force,lift_axis:normalized).
-    local vertical_fraction is sqrt(max(0,1-flight_path_fraction^2))*cos(navigation_config["escape_bank"]).
-    local net_acceleration is lift_force_kn/max(0.001,craft_mass)*vertical_fraction-local_gravity.
-    return max(0,min(navigation_config["recovery_max_acceleration"],
-        net_acceleration*navigation_config["recovery_force_safety"])).
+// Seconds a pull-up can still be put off, from its margin at each tried delay. -1: too late
+// already. Over level ground the margin falls linearly with the delay, so this is exact there.
+function terrain_safe_delay {
+    parameter recovery_margins, recovery_delays.
+    if recovery_margins[0] < 0 { return -1. }
+    local delay_index is 1.
+    until delay_index >= recovery_delays:length {
+        if recovery_margins[delay_index] < 0 {
+            local last_margin is recovery_margins[delay_index-1].
+            return recovery_delays[delay_index-1]+(recovery_delays[delay_index]-recovery_delays[delay_index-1])*
+                last_margin/(last_margin-recovery_margins[delay_index]).
+        }
+        set delay_index to delay_index+1.
+    }
+    return recovery_delays[recovery_delays:length-1].
 }
 
 function terrain_path_create {
     parameter origin_point, initial_course, first_course, final_course,
         path_speed, bottom_height, path_vs, local_gravity, navigation_config,
-        departure_mode is false, initial_roll is 0, recovery_acceleration is 0.
+        departure_mode is false, initial_roll is 0, escape is lex("valid",false), escape_floor is 0.
     local path_range is min(navigation_config["maximum_range"],max(navigation_config["minimum_range"],
         path_speed*navigation_config["horizon_seconds"] +
         0.5*navigation_config["scan_acceleration"]*navigation_config["horizon_seconds"]^2)).
     if departure_mode { set path_range to navigation_config["departure_range"]. }
     local recovery_margins is list().
-    for recovery_delay in navigation_config["recovery_delays"] { recovery_margins:add(999999). }
+    local near_margins is list().
+    for recovery_delay in navigation_config["recovery_delays"] {
+        recovery_margins:add(999999).
+        near_margins:add(999999).
+    }
     return lex("point",origin_point,"origin",origin_point,"course",initial_course,
         "first_course",first_course,"final_course",final_course,
         "speed",max(path_speed,60),"bottom",bottom_height,"vs",path_vs,
@@ -87,9 +90,9 @@ function terrain_path_create {
         "conflict_time",999999,"threat_lat",0,"threat_lng",0,"threat_height",0,
         "approach",lex(),"intercept",false,"approach_blocked",false,"glideslope_clearance",999999,"glideslope_distance",0,
         "glideslope_threat_lat",0,"glideslope_threat_lng",0,"glideslope_threat_height",0,"done",false,"waypoints",list(),"next_waypoint",1000,
-        "recovery_acceleration",recovery_acceleration,"recovery_margins",recovery_margins,
-        "recovery_context",lex("valid",false),"recovery_threat_lat",0,"recovery_threat_lng",0,
-        "recovery_threat_height",0,"initial_speed",path_speed,
+        "escape",escape,"escape_floor",escape_floor,"recovery_margins",recovery_margins,"near_margins",near_margins,
+        "recovery_conflict_time",999999,"recovery_threat_lat",0,"recovery_threat_lng",0,
+        "recovery_threat_height",0,"last_height",-999999,"initial_speed",path_speed,
         "initial_bottom",bottom_height,"worst_distance",0,"worst_bottom",bottom_height,
         "worst_required_clearance",0,"required_gradient",0).
 }
@@ -126,7 +129,7 @@ function terrain_final_intercept {
     local along_track is distance*cos(bearing_error).
     return lex("along_track",along_track,"course",terminal_final_intercept_heading(path_course,approach["heading"],
         distance*sin(bearing_error),along_track,
-        normalized_heading_error(path_course,approach["heading"]),approach["intercept"])).
+        normalized_heading_error(path_course,approach["heading"]),approach["intercept"],approach["intercept_lookahead"])).
 }
 
 // Both corridor edges, left then right. Same solution as
@@ -184,14 +187,19 @@ function terrain_path_advance {
     if path_elapsed >= response_delay {
         local desired_course is terrain_path_state["first_course"].
         local heading_gain is navigation_config["escape_heading_gain"].
+        local bank_limit is navigation_config["prediction_bank"].
         if departure_mode {
             if path_distance >= navigation_config["departure_dogleg_distance"] { set desired_course to terrain_path_state["final_course"]. }
             set heading_gain to navigation_config["departure_heading_gain"].
-        } else if terrain_path_state["intercept"] { set desired_course to intercept_course. }
+        } else if terrain_path_state["intercept"] {
+            set desired_course to intercept_course.
+            // The intercept rolls out with its own planned bank.
+            set bank_limit to max(bank_limit,terrain_path_state["approach"]["intercept"]["final_intercept_bank"]).
+        }
         local course_error is terrain_heading_delta(desired_course,path_course).
         if course_error <> 0 {
             local turn_limit is terrain_path_state["gravity"]*
-                tan(min(navigation_config["prediction_bank"],abs(course_error)*heading_gain))/
+                tan(min(bank_limit,abs(course_error)*heading_gain))/
                 next_speed*constant:radtodeg*station_dt.
             set turn_angle to max(-turn_limit,min(turn_limit,course_error)).
         }
@@ -284,32 +292,46 @@ function terrain_path_advance {
             terrain_path_state["waypoints"]:add(path_point).
             set terrain_path_state["next_waypoint"] to terrain_path_state["next_waypoint"]+1000.
         }
-    } else if terrain_path_state["recovery_acceleration"] > 0 {
+    } else if terrain_path_state["escape"]["valid"] {
         // Every vertical candidate shares this station's footprint. Compare
-        // once with its highest terrain probe.
-        local recovery_acceleration is terrain_path_state["recovery_acceleration"].
+        // once with its highest terrain probe. Ground between two stations may
+        // stand higher than both: uneven ground asks for more room.
+        local escape is terrain_path_state["escape"].
         local recovery_margins is terrain_path_state["recovery_margins"].
-        local margin_base is terrain_path_state["initial_bottom"]-highest_probe_height-station_floor.
+        local near_margins is terrain_path_state["near_margins"].
+        local arrest_seconds is escape["response"]+max(0,-path_vs)/escape["acceleration"].
+        local last_height is terrain_path_state["last_height"].
+        if last_height = -999999 { set last_height to highest_probe_height. }
+        set terrain_path_state["last_height"] to highest_probe_height.
+        local margin_base is terrain_path_state["initial_bottom"]-highest_probe_height-terrain_path_state["escape_floor"]-
+            navigation_config["roughness_fraction"]*abs(highest_probe_height-last_height).
         local recovery_index is 0.
         for recovery_delay in navigation_config["recovery_delays"] {
-            // Include the interval's nadir even if descent arrest falls between
-            // terrain stations. Terrain sampling itself remains discrete.
-            // The recovery curve decreases to its nadir then increases. One
-            // clamped evaluation gives the exact interval minimum; do not
-            // integrate or reevaluate both endpoints for every candidate.
+            // The recovery curve falls to its lowest point, then rises. One
+            // clamped evaluation gives the minimum over the interval, also
+            // when the descent ends between two stations.
             local minimum_seconds is path_elapsed-station_dt.
             if path_vs < 0 {
                 set minimum_seconds to max(minimum_seconds,min(path_elapsed,
-                    response_seconds+recovery_delay-path_vs/recovery_acceleration)).
+                    arrest_seconds+recovery_delay)).
             }
             local recovery_margin is margin_base+terrain_recovery_height_gain(minimum_seconds,
-                path_vs,recovery_delay,recovery_acceleration,navigation_config).
+                path_vs,recovery_delay,escape).
+            // The ground met before the descent has ended. Only pulling up clears it, while
+            // higher ground farther on may still be passed by turning.
+            if path_elapsed-station_dt <= arrest_seconds+recovery_delay+navigation_config["near_tail_seconds"] and
+               recovery_margin < near_margins[recovery_index] {
+                set near_margins[recovery_index] to recovery_margin.
+            }
             if recovery_margin < recovery_margins[recovery_index] {
                 set recovery_margins[recovery_index] to recovery_margin.
                 if recovery_index = 0 {
                     set terrain_path_state["recovery_threat_lat"] to highest_probe_point:lat.
                     set terrain_path_state["recovery_threat_lng"] to highest_probe_point:lng.
                     set terrain_path_state["recovery_threat_height"] to highest_probe_height.
+                    if recovery_margin < 0 {
+                        set terrain_path_state["recovery_conflict_time"] to min(terrain_path_state["recovery_conflict_time"],path_elapsed).
+                    }
                 }
             }
             set recovery_index to recovery_index+1.
@@ -457,25 +479,31 @@ function terrain_scan_state {
         "glideslope_scanned",false,"glideslope_clearance",999999,"glideslope_distance",0,
         "glideslope_threat_lat",0,"glideslope_threat_lng",0,"glideslope_threat_height",0,
         "escape_course",0,"escape_offset",0,"escape_margin",-999999,
-        "recovery_context",lex("valid",false),"recovery_margin",-999999,"safe_delay",-1,
-        "recovery_acceleration",0,"recovery_reason","not_scanned",
+        "escape",lex("valid",false),"escape_floor",0,"recovery_margin",-999999,"safe_delay",-1,"near_delay",-1,
+        "recovery_conflict_time",999999,"time_left",999999,
         "recovery_threat_lat",0,"recovery_threat_lng",0,"recovery_threat_height",0,
         "escape_valid",false,"escape_snapshot_course",0,"snapshot_course",0,"mode","idle","next_start",0).
 }
 
 function terrain_scan_start {
     parameter scan, origin_point, track_course, path_speed, bottom_height, path_vs,
-        local_gravity, navigation_config, scan_ut, initial_roll is 0, recovery_acceleration is 0,
-        approach is lex().
+        local_gravity, navigation_config, scan_ut, initial_roll is 0, escape is lex("valid",false),
+        approach is lex(), escape_floor is 0.
     set scan["started_ut"] to scan_ut.
     set scan["snapshot_course"] to track_course.
     local candidate_offset is 0.
     if scan["phase"] = "candidate" {
         set candidate_offset to navigation_config["escape_offsets"][scan["candidate_index"]].
+        if escape["valid"] {
+            // Banked, part of the lift turns the craft instead of raising it.
+            set escape to escape:copy.
+            set escape["acceleration"] to escape["acceleration"]*navigation_config["turning_lift_fraction"].
+            set escape["climb"] to escape["climb"]*navigation_config["turning_lift_fraction"].
+        }
     }
     set scan["active_offset"] to candidate_offset.
     set scan["paths"] to list(terrain_path_create(origin_point,track_course,track_course+candidate_offset,
-        track_course+candidate_offset,path_speed,bottom_height,path_vs,local_gravity,navigation_config,false,initial_roll,recovery_acceleration)).
+        track_course+candidate_offset,path_speed,bottom_height,path_vs,local_gravity,navigation_config,false,initial_roll,escape,escape_floor)).
     set scan["paths"][0]["approach"] to approach.
     // Lateral escapes keep their own straight course.
     set scan["paths"][0]["intercept"] to scan["phase"] = "central" and approach:haskey("intercept").
@@ -508,35 +536,23 @@ function terrain_scan_advance {
         set scan["glideslope_threat_lng"] to active_path["glideslope_threat_lng"].
         set scan["glideslope_threat_height"] to active_path["glideslope_threat_height"].
         set scan["range"] to active_path["range"].
-        set scan["recovery_context"] to active_path["recovery_context"].
-        set scan["recovery_acceleration"] to active_path["recovery_acceleration"].
+        set scan["escape"] to active_path["escape"].
+        set scan["escape_floor"] to active_path["escape_floor"].
         set scan["recovery_margin"] to -999999.
         set scan["safe_delay"] to -1.
+        set scan["near_delay"] to -1.
+        set scan["recovery_conflict_time"] to active_path["recovery_conflict_time"].
         set scan["recovery_threat_lat"] to active_path["recovery_threat_lat"].
         set scan["recovery_threat_lng"] to active_path["recovery_threat_lng"].
         set scan["recovery_threat_height"] to active_path["recovery_threat_height"].
-        if active_path["recovery_acceleration"] > 0 {
+        if active_path["escape"]["valid"] {
             set scan["recovery_margin"] to active_path["recovery_margins"][0].
-            local delay_index is 0.
-            for recovery_delay in navigation_config["recovery_delays"] {
-                local arrest_seconds is navigation_config["response_seconds"]+recovery_delay+
-                    max(0,-active_path["vs"])/active_path["recovery_acceleration"].
-                // An unfinished recovery cannot authorize further delay. Keep
-                // scanning the complete corridor, past any first impact.
-                if active_path["recovery_margins"][delay_index] >= navigation_config["escape_margin"] and
-                   arrest_seconds+navigation_config["recovery_tail_seconds"] <= active_path["elapsed"] {
-                    set scan["safe_delay"] to recovery_delay.
-                }
-                set delay_index to delay_index+1.
-            }
+            set scan["safe_delay"] to terrain_safe_delay(active_path["recovery_margins"],navigation_config["recovery_delays"]).
+            set scan["near_delay"] to terrain_safe_delay(active_path["near_margins"],navigation_config["recovery_delays"]).
         }
-        // While a supported delayed recovery remains safe, prioritize fresh
-        // central terrain over unnecessary lateral searches. Otherwise the
-        // candidate interleave can age a valid descent scan into a fallback.
-        // Urgent/unsupported threats retain the existing lateral search.
-        if scan["central_margin"] < 0 and
-           (not active_path["recovery_context"]["valid"] or
-            scan["safe_delay"] <= navigation_config["recovery_reserve_seconds"]) {
+        // A way around is needed only when pulling up alone is, or soon will be, too late.
+        // Until then every scan refreshes the terrain ahead.
+        if scan["safe_delay"] <= navigation_config["lateral_search_seconds"] {
             set scan["phase"] to "candidate".
             // Recheck the selected side between central scans rather than
             // allowing a good escape to age while searching other headings.
@@ -551,19 +567,19 @@ function terrain_scan_advance {
             }
         }
     } else {
-        if scan["active_offset"] = scan["escape_offset"] and active_path["margin"] < navigation_config["escape_margin"] {
+        if scan["active_offset"] = scan["escape_offset"] and active_path["recovery_margins"][0] < 0 {
             set scan["escape_valid"] to false.
         }
         local old_fresh is scan["escape_valid"] and scan_ut-scan["completed_ut"] <= navigation_config["maximum_age"] and
             abs(terrain_heading_delta(scan["snapshot_course"],scan["escape_snapshot_course"])) <= 5.
         local candidate_cost is abs(scan["active_offset"]).
         if abs(scan["active_offset"]-scan["escape_offset"]) < 1 { set candidate_cost to candidate_cost-3. }
-        if active_path["margin"] >= navigation_config["escape_margin"] and
+        if active_path["recovery_margins"][0] >= 0 and
            (not old_fresh or candidate_cost < abs(scan["escape_offset"])) {
             set scan["escape_valid"] to true.
             set scan["escape_course"] to scan["snapshot_course"]+scan["active_offset"].
             set scan["escape_offset"] to scan["active_offset"].
-            set scan["escape_margin"] to active_path["margin"].
+            set scan["escape_margin"] to active_path["recovery_margins"][0].
             set scan["escape_snapshot_course"] to scan["snapshot_course"].
             set scan["completed_ut"] to scan["started_ut"].
         }

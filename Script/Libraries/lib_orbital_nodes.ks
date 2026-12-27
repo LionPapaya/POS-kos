@@ -70,6 +70,8 @@
 //--------------------------------------------------||
 @lazyGlobal off.          //                        ||
 global mode_error_message is "[ MODE ERROR ] : Invalid mode given. Mode used is: ".
+global pos_planner_reason is "".
+global pos_planner_quiet is false.
 // set config:ipu to 2000.   //                     ||  
 //==================================================||
 //**************************************************||
@@ -863,7 +865,9 @@ function raw_node {
 function null_mnv {
     local parameter errormsg is " ".
     local parameter print_error is true.
-    if print_error {
+    // POS: the maneuver windows show this reason; a live estimate stays out of the terminal.
+    set pos_planner_reason to errormsg.
+    if print_error and not pos_planner_quiet {
         print(errormsg).
     }
     return list(-1, 0, 0, 0).
@@ -2113,10 +2117,10 @@ function rcs_corrector {
     wait until vang(ship:facing:vector, ship:velocity:orbit) < 0.25.
     rcs on.
     if mode = "apoapsis" {
-        lock error to ship:obt:apoapsis - tgt_value.
-        print(error).
-        lock errorsign to error/abs(error).
-        lock errorMag to abs(error).
+        lock apsis_error to ship:obt:apoapsis - tgt_value.
+        print(apsis_error).
+        lock errorsign to apsis_error/abs(apsis_error).
+        lock errorMag to abs(apsis_error).
         lock rcs_t to max(0.1,min(1, (errorMag)/tgt_value)).
         until errorMag <= tolerance {
             set ship:control:fore to -errorsign*rcs_t.
@@ -2126,9 +2130,9 @@ function rcs_corrector {
         shut_down().
     }
     if mode = "periapsis" {
-        lock error to ship:obt:periapsis - tgt_value.
-        lock errorsign to error/abs(error).
-        lock errorMag to abs(error).
+        lock apsis_error to ship:obt:periapsis - tgt_value.
+        lock errorsign to apsis_error/abs(apsis_error).
+        lock errorMag to abs(apsis_error).
 
         lock rcs_t to max(0.1,min(1,(errorMag)/tgt_value)).
         until errorMag <= tolerance {

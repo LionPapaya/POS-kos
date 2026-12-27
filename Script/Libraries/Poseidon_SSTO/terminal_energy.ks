@@ -11,10 +11,10 @@
 // functions. Energies are energy heights in metres above the runway
 // (h + V^2/2g); losses are energy-height metres per ground metre flown.
 //
-// The tables in TerminalRoute:GlideEnergy are medians of Kerbin TEAM samples
-// from flights 417-543 (log schema 36-40). They are a planning model only;
-// the loss scale learned in flight corrects them, and the route and
-// airbrake are re-evaluated every update, so the plan is closed-loop.
+// The tables in TerminalRoute:GlideEnergy come from flights with normal lift
+// (docs/design/team-glide-energy.md). They are a planning model only; the
+// loss scale learned in flight corrects them, and the route and airbrake are
+// re-evaluated every update, so the plan is closed-loop.
 
 // Piecewise-linear interpolation, clamped at both ends. xs must increase.
 function glide_lerp {
@@ -61,12 +61,78 @@ function glide_inverse_lerp {
     return glide_lerp(ys,xs,y).
 }
 
-// Full-deploy airbrake drag area at this Mach number, in m^2. Fitted from
-// braked minus clean samples at matched AoA: about 6 m^2 subsonic and 13
-// m^2 supersonic for the four stock airbrakes at their 70 degree deploy.
+// Poseidon's lift and drag at this Mach number, as areas in m^2 (kN per kPa):
+//   lift area = lift_base+lift_slope*AoA
+//   drag area = drag_base+drag_aoa*AoA^2+brake_fraction*brake_area
+function glide_polar_at {
+    parameter mach_number, glide_config.
+    local position is glide_grid_find(glide_config["polar_mach"],mach_number).
+    return lex("drag_base",glide_grid_at(glide_config["polar_drag_base"],position),
+        "drag_aoa",glide_grid_at(glide_config["polar_drag_aoa"],position),
+        "lift_base",glide_grid_at(glide_config["polar_lift_base"],position),
+        "lift_slope",glide_grid_at(glide_config["polar_lift_slope"],position),
+        "brake_area",glide_grid_at(glide_config["brake_drag_area"],position)).
+}
+
+// Energy-height loss per metre of flight path at the AoA being flown.
+function glide_polar_loss {
+    parameter polar, angle_of_attack, brake_fraction, dynamic_pressure_kpa, mass_tonnes, gravity_value.
+    return (polar["drag_base"]+polar["drag_aoa"]*angle_of_attack^2+brake_fraction*polar["brake_area"])*
+        max(0,dynamic_pressure_kpa)/max(1,mass_tonnes*gravity_value).
+}
+
+// AoA whose lift carries the weight at this dynamic pressure. The lift curve
+// flattens near 14 degrees, so the result stops below that.
+function glide_level_aoa {
+    parameter polar, dynamic_pressure_kpa, mass_tonnes, gravity_value, glide_config.
+    local lift_area is mass_tonnes*gravity_value/max(0.1,dynamic_pressure_kpa).
+    return max(glide_config["level_aoa_min"],min(glide_config["level_aoa_max"],
+        (lift_area-polar["lift_base"])/max(0.1,polar["lift_slope"]))).
+}
+
+// Airspeed at which this AoA carries the weight, at the present density.
+function glide_speed_for_aoa {
+    parameter polar, angle_of_attack, airspeed_now, dynamic_pressure_kpa, mass_tonnes, gravity_value.
+    local lift_area is max(1,polar["lift_base"]+polar["lift_slope"]*angle_of_attack).
+    return airspeed_now*sqrt(mass_tonnes*gravity_value/lift_area/max(0.1,dynamic_pressure_kpa)).
+}
+
+// Speeds the glide protects. The fixed values hold near the ground; higher
+// up the same AoA needs more airspeed, so each rises with altitude and mass.
+function glide_protected_speeds {
+    parameter polar, airspeed_now, dynamic_pressure_kpa, mass_tonnes, gravity_value, glide_config.
+    if dynamic_pressure_kpa < 0.5 {
+        return lex("guard",glide_config["guard_speed"],"final_guard",glide_config["final_guard_speed"],
+            "brake_minimum",glide_config["brake_minimum_speed"],"thrust_floor",glide_config["thrust_floor_speed"]).
+    }
+    local speed_limit is glide_config["guard_speed_maximum"].
+    local guard_speed is max(glide_config["guard_speed"],min(speed_limit,
+        glide_speed_for_aoa(polar,glide_config["guard_speed_aoa"],airspeed_now,
+            dynamic_pressure_kpa,mass_tonnes,gravity_value))).
+    local floor_speed is max(glide_config["thrust_floor_speed"],min(speed_limit,
+        glide_speed_for_aoa(polar,glide_config["thrust_floor_aoa"],airspeed_now,
+            dynamic_pressure_kpa,mass_tonnes,gravity_value))).
+    local rise is guard_speed-glide_config["guard_speed"].
+    return lex("guard",guard_speed,"final_guard",glide_config["final_guard_speed"]+rise,
+        "brake_minimum",glide_config["brake_minimum_speed"]+rise,"thrust_floor",floor_speed).
+}
+
+// Sink that keeps the speed from falling: the glide's own loss, blended in
+// over the last metres per second above the guard speed, plus a dive in
+// proportion to the deficit. Without the loss term the guard settled at the
+// sink of an ordinary glide and never recovered the speed: flight 601 stayed
+// at 121 m/s for 12 km with 138 commanded.
+function glide_guard_sink {
+    parameter airspeed_now, guard_speed, predicted_loss, ground_speed, glide_config.
+    local blend is max(0,min(1,1+(guard_speed-airspeed_now)/glide_config["guard_blend"])).
+    return blend*max(0,predicted_loss)*max(0,ground_speed)+
+        glide_config["guard_gain"]*max(0,guard_speed-airspeed_now).
+}
+
+// Full-deploy airbrake drag area at this Mach number, in m^2.
 function glide_brake_drag_area {
     parameter mach_number, glide_config.
-    return glide_lerp(glide_config["brake_mach"],glide_config["brake_drag_area"],mach_number).
+    return glide_lerp(glide_config["polar_mach"],glide_config["brake_drag_area"],mach_number).
 }
 
 // Extra energy-height loss per ground metre with the airbrakes fully open:
@@ -257,7 +323,7 @@ function glide_natural_altitude {
 function glide_vertical_command {
     parameter altitude_above_runway, energy_height, nominal_energy, predicted_loss, ground_speed,
         mach_number, dynamic_pressure_kpa, altitude_floor, altitude_ceiling, glide_config,
-        airspeed_now is -1.
+        airspeed_now is -1, guard_speed is glide_config["guard_speed"].
     local reference_energy is min(energy_height,nominal_energy).
     local grid is glide_config["energy_grid"].
     local position is glide_grid_find(grid,reference_energy).
@@ -271,6 +337,12 @@ function glide_vertical_command {
     local feedback is (command_altitude-altitude_above_runway)/max(1,glide_config["altitude_time_constant"]).
     local descent_limit is max(glide_config["minimum_descent_limit"],
         min(glide_config["maximum_descent_limit"],ground_speed*tan(glide_config["descent_path_limit"]))).
+    // A subsonic glide path is as steep as its loss. A limit below that would
+    // command a path that bleeds speed.
+    if mach_number < glide_config["guard_mach"] {
+        set descent_limit to min(glide_config["maximum_descent_limit"],
+            max(descent_limit,ground_speed*max(0,predicted_loss)*glide_config["guard_path_margin"])).
+    }
     // Dynamic-pressure ceiling (OPS3 qbar limit): a supersonic dive toward
     // the range reference must not multiply q. The allowed descent fades to
     // level flight across the band below the limit.
@@ -284,10 +356,13 @@ function glide_vertical_command {
     // still bleeds speed. Below the guard speed, trade height for speed
     // instead of letting the speed fall to the thrust floor (flight 344).
     local guard_active is false.
-    if airspeed_now > 0 and airspeed_now < glide_config["guard_speed"] {
-        local guard_command is -glide_config["guard_gain"]*(glide_config["guard_speed"]-airspeed_now).
+    if airspeed_now > 0 and airspeed_now < guard_speed+glide_config["guard_blend"] and
+       mach_number < glide_config["guard_mach"] {
+        local guard_command is -glide_guard_sink(airspeed_now,guard_speed,predicted_loss,ground_speed,glide_config).
         if guard_command < command {
-            set command to max(-descent_limit,guard_command).
+            // Regaining speed takes a path steeper than the glide's own loss.
+            set command to max(-max(descent_limit,q_fraction*
+                ground_speed*(max(0,predicted_loss)+glide_config["guard_path_extra"])),guard_command).
             set guard_active to true.
         }
     }
@@ -302,20 +377,41 @@ function glide_vertical_command {
 // Sink command and absolute pitch for a straight circuit leg that is about to rise
 // above the glideslope. Weight 0 keeps the ordinary AoA law: well below the
 // glideslope, or banked, where the pitch must stay a lift command.
+// With follow_descent the commanded descent itself is flown this way at any
+// height: a low or slow glide must fly the AoA of its speed. The AoA law held
+// 13.6 degrees at 125 m/s there, a third more loss than at the guard speed
+// (flight 601).
 function glide_base_descent_command {
     parameter desired_vs, vertical_speed_now, altitude_now, profile_altitude, profile_gradient,
-        ground_speed, airspeed_now, bank_angle, glide_config.
+        ground_speed, airspeed_now, bank_angle, level_aoa, follow_descent, glide_config.
     local height_over is altitude_now-(profile_altitude-glide_config["base_capture_margin"]).
-    local weight is max(0,min(1,height_over/max(1,glide_config["base_capture_blend"])))*
-        max(0,min(1,(30-abs(bank_angle))/20)).
+    local bank_weight is max(0,min(1,(30-abs(bank_angle))/20)).
+    local capture_weight is max(0,min(1,height_over/max(1,glide_config["base_capture_blend"]))).
+    local weight is capture_weight*bank_weight.
     local capture_vs is -profile_gradient*ground_speed+
         (profile_altitude-glide_config["base_capture_offset"]-altitude_now)/max(1,glide_config["altitude_time_constant"]).
     local command is max(glide_config["base_capture_vs"],min(desired_vs,capture_vs)).
+    if follow_descent {
+        set weight to bank_weight.
+        set command to desired_vs+(command-desired_vs)*capture_weight.
+    }
     local speed_floor is max(80,airspeed_now).
-    local level_aoa is max(4,min(10,glide_config["level_aoa"]*(glide_config["level_aoa_speed"]/speed_floor)^2)).
     local pitch_command is arcsin(max(-0.5,min(0.5,command/speed_floor)))+level_aoa+
         max(-3,min(3,glide_config["base_pitch_gain"]*(command-vertical_speed_now))).
     return lex("weight",weight,"vertical_speed",command,"pitch",pitch_command,"level_aoa",level_aoa).
+}
+
+// Where an S-turn may start: far from the runway, before the circuit is committed to base. A base that
+// is still over energy may too: flight 740 reached the base fix with 24.7 km of excess, could not lose
+// it there (a hold needs 350 m/s or less) and joined final 14 km out at 18 km height. A few hundred metres
+// are not worth leaving the base leg for. One that has begun ends by the hysteresis below, not in the
+// moment the class falls to "high".
+function glide_s_turn_allowed {
+    parameter phase, energy_class, excess_energy, s_turn_active, glide_config.
+    if phase = "base" {
+        return s_turn_active or (energy_class = "over" and excess_energy >= glide_config["s_turn_base_excess"]).
+    }
+    return phase = "reposition" or phase = "downwind".
 }
 
 // S-turn hysteresis. Enter when the airbrake alone cannot dissipate the
@@ -383,8 +479,9 @@ function glide_replan_gate {
     return lex("accept",true,"pending_key","","pending_count",0,"reason","accepted","gain",gain).
 }
 
-// Learn one multiplier on the modelled loss from unpowered, nearly straight
-// samples. It absorbs AoA drag and model error in the current regime.
+// Learn one multiplier on the modelled loss from unpowered samples. The
+// modelled loss is the polar at the AoA, speed and airbrake really flown, so
+// the multiplier is model error, not the way the aircraft happened to fly.
 function glide_loss_scale_update {
     parameter previous_scale, measured_loss, predicted_loss, elapsed, eligible, glide_config.
     if not eligible or predicted_loss <= 0 or elapsed <= 0 { return previous_scale. }
@@ -392,6 +489,22 @@ function glide_loss_scale_update {
         min(glide_config["scale_maximum"],measured_loss/predicted_loss)).
     local weight is elapsed/(glide_config["scale_learning_time"]+elapsed).
     return previous_scale+(observed-previous_scale)*weight.
+}
+
+// Energy deficit that is still left to the glide before thrust answers it:
+// the model error over the distance to go, and near the runway a fixed part.
+function glide_assist_deadband {
+    parameter distance_to_go, glide_config.
+    return max(glide_config["assist_deadband_min"],glide_config["assist_deadband_fraction"]*max(0,distance_to_go)).
+}
+
+// Energy height needed now to glide this distance with the airbrakes closed
+// and arrive with target_energy.
+function glide_required_energy {
+    parameter range_table, target_energy, distance_to_go, loss_scale.
+    local base_range is glide_grid_at(range_table["clean"],glide_grid_find(range_table["energy"],target_energy)).
+    local table_energy is glide_line_energy(range_table,"clean",base_range,distance_to_go,loss_scale).
+    return max(target_energy,table_energy).
 }
 
 // Engines are an emergency lever. Request energy thrust only when even the

@@ -9,17 +9,45 @@ function undock_limit {
 
 function undock_port_is_docked {
     parameter port.
-    if port:hassuffix("haspartner") and port:haspartner { return true. }
-    // "Acquire" is the magnet-capture state before docking, not a docked port.
+    // Not HASPARTNER: KSP names a partner while the magnets pull ("Acquire"),
+    // before docking and after the release.
     return port:state:contains("Docked").
 }
 
-// First docked port on this vessel, or 0.
-function undock_find_docked_port {
-    for port in ship:dockingports {
-        if undock_port_is_docked(port) { return port. }
+// Every pair that holds this processor's own craft, as a list of
+// lex("port",own port,"partner",the port on the other side or 0,"name",the craft there). A joined vessel can hold
+// more than two craft, and a pair between two of the others is not ours to open.
+function undock_own_pairs {
+    local pairs is list().
+    local own is 0.
+    local others is list().
+    for half in ship:elements {
+        if docking_part_of(half,core:part:uid) { set own to half. } else { others:add(half). }
     }
-    return 0.
+    if own = 0 or others:length = 0 { return pairs. }
+    for port in own:dockingports {
+        if undock_port_is_docked(port) {
+            local other_name is choose others[0]:name if others:length = 1 else "unknown craft".
+            local partner_part is 0.
+            local internal is false.
+            if docking_has_partner(port) {
+                // Two ports of the same craft can hold each other.
+                set partner_part to port:partner.
+                set internal to docking_part_of(own,partner_part:uid).
+                for half in others { if docking_part_of(half,partner_part:uid) { set other_name to half:name. } }
+            }
+            if not internal { pairs:add(lex("port",port,"partner",partner_part,"name",other_name)). }
+        }
+    }
+    return pairs.
+}
+
+// The names of the pairs, for the choice in the window. Two craft can share a name.
+function undock_pair_names {
+    parameter pairs.
+    local names is list().
+    for pair in pairs { names:add((names:length+1)+"  "+pair["name"]+" at "+pair["port"]:title). }
+    return names.
 }
 
 // Prefer the inline Mk2 port, as the docking program does.

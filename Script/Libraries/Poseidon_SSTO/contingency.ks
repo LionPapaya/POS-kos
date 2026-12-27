@@ -11,9 +11,9 @@ function contingency_config {
         "maximum_relief",8,"maximum_search_seconds",8,
         "entry_timeout",1200,"emergency_search_seconds",1,"emergency_scan_range",6000,"emergency_replan_seconds",5,
         "emergency_aoa_rate",3,"emergency_land_max_aoa",15,"emergency_low_speed_aoa",10,
-        "ditch_clearance",3,"ditch_commit_height",15,"ditch_max_aoa",25,
+        "ditch_clearance",3,"ditch_hold_height",12,"ditch_release_speed",15,"ditch_brake_speed",110,"ditch_commit_height",15,"ditch_max_aoa",25,
         "water_approach_height",400,"water_flare_lead_seconds",10,"water_approach_max_aoa",25,
-        "water_approach_sink",2,"water_expected_settle_speed",110,
+        "water_approach_sink",2,"water_glide_sink",24,"water_flare_seconds",4,"water_expected_settle_speed",110,
         "sink_response_lead_seconds",3,
         "dump_lf_fraction",0.10,
         "ditch_height_gain",0.4,"ditch_aoa_gain",1.5,"ditch_aoa_rate",3,
@@ -96,11 +96,14 @@ function contingency_candidate {
 }
 
 function contingency_select {
-    parameter cfg, assist_height is 0.
+    // water_only: the pilot asked for a water landing, runways and land are no targets.
+    parameter cfg, assist_height is 0, water_only is false.
     local best is lex("selected",false,"score",999999999).
     local search_started is time:seconds.
+    local runway_keys is choose list() if water_only else location_constants["kerbin"]:keys.
+    local surface_kinds is choose list("ocean") if water_only else list("ocean","land").
     // Runways always outrank water and land, but must pass the energy gate.
-    for key_name in location_constants["kerbin"]:keys {
+    for key_name in runway_keys {
         if time:seconds-search_started >= cfg["maximum_search_seconds"] or
            ship:altitude-max(0,ship:geoposition:terrainheight) < cfg["minimum_search_clearance"] { return best. }
         if key_name:endswith("_start") and key_name:split("_runway_"):length > 1 {
@@ -127,7 +130,7 @@ function contingency_select {
     // Limit the geometric scan to the conservative available range.
     local scan_range is min(cfg["maximum_range"],max(1500,
         (clearance-cfg["capture_height"]+assist_height)*cfg["glide_ratio"]*(1-cfg["range_reserve"]))).
-    for kind in list("ocean","land") {
+    for kind in surface_kinds {
         for fraction in list(0.25,0.5,0.75) {
             for offset_deg in list(0,-15,15,-30,30,-60,60) {
                 if time:seconds-search_started >= cfg["maximum_search_seconds"] or
@@ -165,6 +168,12 @@ function contingency_degraded {
     }
 }
 
+// A glide without any engine, as commanded by the ditching program.
+function contingency_unpowered {
+    parameter state.
+    return state:haskey("unpowered") and state["unpowered"].
+}
+
 function contingency_release_reserve {
     parameter state, cfg, reason.
     if state["lf_reserve"] <= 0 { return. }
@@ -172,7 +181,8 @@ function contingency_release_reserve {
     set state["lf_reserve"] to 0.
     flight_log_event("contingency_reserve_released","reason="+reason+
         "|reserve="+state["released_lf_reserve"]+"|lf="+ship:liquidfuel).
-    if ship:status <> "LANDED" and ship:status <> "SPLASHED" and state["phase"] <> "ocean_ditch" {
+    if ship:status <> "LANDED" and ship:status <> "SPLASHED" and state["phase"] <> "ocean_ditch" and
+       not contingency_unpowered(state) {
         nervson().
     }
     set state["nerv_power"] to contingency_nerv_power(state,cfg).
@@ -373,8 +383,11 @@ function contingency_water_command {
     parameter bottom_height, speed_mps, vertical_mps, last_aoa, dt_seconds, power_usable, holding, cfg, vertical_accel is 0.
     local response_s is cfg["sink_response_lead_seconds"].
     local predicted_height is bottom_height+vertical_mps*response_s+0.5*vertical_accel*response_s^2.
-    local desired_vs is max(-cfg["water_approach_sink"],min(1,
-        (cfg["ditch_clearance"]-predicted_height)*cfg["ditch_height_gain"])).
+    // Without engines the speed only lasts for one flare: keep the sink of the glide, then flatten out in
+    // proportion to the height left. Levelling off at 400 m left flight 933 at 150 m with 105 m/s.
+    local height_error is cfg["ditch_clearance"]-predicted_height.
+    local desired_vs is max(-cfg["water_approach_sink"],min(1,height_error*cfg["ditch_height_gain"])).
+    if height_error < 0 and not power_usable and not holding { set desired_vs to max(-cfg["water_glide_sink"],height_error/cfg["water_flare_seconds"]). }
     local predicted_vs is vertical_mps+vertical_accel*cfg["sink_response_lead_seconds"].
     local rate is max(-cfg["ditch_aoa_rate"],min(cfg["ditch_aoa_rate"],
         (desired_vs-predicted_vs)*cfg["ditch_aoa_gain"])).
@@ -404,6 +417,28 @@ function contingency_water_command {
         "throttle",thrust_cmd,"brakes",drag_cmd,"clearance_target",cfg["ditch_clearance"],
         "predicted_height",predicted_height,
         "aoa_saturated",aoa_cmd >= aoa_limit).
+}
+
+// Hold above the water without thrust. LEVEL is the angle of attack that carries the weight: it follows the
+// speed at once and the measured lift slowly. Small corrections around it replace the full-rate steps of the
+// approach law, which swung up and down and dropped flight 939 onto the water at 111 m/s.
+function contingency_hold_aoa {
+    parameter hold, bottom_height, speed_mps, vertical_mps, vertical_accel, aoa_now, dt_seconds, cfg.
+    local dt is max(0,min(dt_seconds,0.3)).
+    set hold["level"] to hold["level"]*(hold["speed"]/max(30,speed_mps))^2.
+    set hold["speed"] to max(30,speed_mps).
+    if bottom_height > 0.3 {
+        local measured is max(2,aoa_now)*9.81/(9.81+max(-4,min(4,vertical_accel))).
+        set hold["level"] to hold["level"]+(measured-hold["level"])*dt/2.
+        // The attitude control stops a little short of its command.
+        set hold["short"] to hold["short"]+(max(-3,min(3,hold["aoa"]-aoa_now))-hold["short"])*dt/2.
+    }
+    set hold["level"] to max(2,min(cfg["ditch_max_aoa"],hold["level"])).
+    local desired_vs is max(-1.5,min(0.6,(cfg["ditch_hold_height"]-bottom_height)*0.25)).
+    local wanted is hold["level"]+hold["short"]+(desired_vs-vertical_mps)*0.7.
+    set hold["aoa"] to max(0,min(cfg["ditch_max_aoa"],
+        max(hold["aoa"]-4*dt,min(hold["aoa"]+4*dt,wanted)))).
+    return hold["aoa"].
 }
 
 function contingency_water_hold {
@@ -437,6 +472,26 @@ function contingency_water_hold {
     local command is contingency_water_command(ship:bounds:bottomalt,ship:airspeed,
         ship:verticalspeed,state["ditch_aoa"],time:seconds-state["ditch_last_ut"],
         state["nerv_power"]["usable"],holding,cfg,state["water_vertical_acceleration"]).
+    if holding {
+        if not state:haskey("water_hold") {
+            set state["water_hold"] to lex("level",max(2,calc_aoa()),"speed",ship:airspeed,"short",state["ditch_aoa"]-calc_aoa(),"aoa",state["ditch_aoa"]).
+        }
+        set command["aoa"] to contingency_hold_aoa(state["water_hold"],ship:bounds:bottomalt,ship:airspeed,ship:verticalspeed,
+            state["water_vertical_acceleration"],calc_aoa(),time:seconds-state["ditch_last_ut"],cfg).
+        // Opening and closing the airbrakes changes the lift each time: they stay shut until the nose cannot
+        // come up any further, then open once and stay open. The last speed must go quickly: the water breaks
+        // the craft above about 72 to 84 m/s (flights 940, 944 and 947: contact at
+        // 93, 89 and 87 m/s). 947 and 952: from 12 or 16 m it still
+        // tears off the engines at 85 m/s, 1 m/s too fast; the hull and the cabin stay whole.
+        if state["ditch_aoa"]-calc_aoa() > 1.5 and ship:airspeed < cfg["ditch_brake_speed"] and not state:haskey("water_settling") {
+            set state["water_settling"] to true.
+            flight_log_event("contingency_water_settling","speed="+ship:airspeed+"|bottom_height="+ship:bounds:bottomalt+
+                "|vs="+ship:verticalspeed+"|aoa="+calc_aoa()+"|target_aoa="+state["ditch_aoa"]).
+        }
+        set command["brakes"] to state:haskey("water_settling").
+        set command["clearance_target"] to cfg["ditch_hold_height"].
+        set state["water_level_aoa"] to state["water_hold"]["level"].
+    }
     set state["ditch_aoa"] to command["aoa"].
     set state["water_desired_vs"] to command["desired_vs"].
     set state["water_predicted_vs"] to command["predicted_vs"].
@@ -527,7 +582,7 @@ function contingency_emergency_update {
     set dap["aoa"]["target_aoa"] to command["aoa"].
     set dap["aoa"]["target_bank"] to bank_cmd.
     set dapthrottle to command["throttle"].
-    if command["brakes"] { brakes on. } else { brakes off. }
+    if heat_airbrake(command["brakes"]) { brakes on. } else { brakes off. }
     if ship:geoposition:terrainheight < 0 { gear off. } else if clearance < 500 { gear on. }
     set selected["distance_m"] to calcdistance_m(ship:geoposition,selected["start"]).
 }
@@ -980,7 +1035,7 @@ function contingency_update {
     }
     // Only healthy parts may be activated; failed engine IDs remain blocked.
     if ship:status <> "LANDED" and ship:status <> "SPLASHED" and state["phase"] <> "ocean_ditch" and
-       ship:liquidfuel > state["lf_reserve"] {
+       ship:liquidfuel > state["lf_reserve"] and not contingency_unpowered(state) {
         if state["orbit_eligible"] or cfg["activate_nervs_for_recovery"] { nervson(). }
     }
     if ship:liquidfuel <= state["lf_reserve"] { nervsoff(). }
@@ -996,6 +1051,12 @@ function contingency_update {
         state["nerv_power"]["acceleration"],state["nerv_power"]["dv"],cfg).
     if not state:haskey("started_ut") { set state["started_ut"] to time:seconds. }
     if ship:status = "SPLASHED" {
+        // The tail touches first at about 100 m/s and parts break in the water above some 70 m/s: hold the
+        // nose up while the water slows the tail. Letting go here broke the craft (flight 937).
+        if (state["phase"] = "ocean_ditch" or state["phase"] = "ocean_approach") and ship:groundspeed > cfg["ditch_release_speed"] {
+            contingency_water_hold(state,cfg).
+            return.
+        }
         contingency_finish(state,"ocean_contact",true).
         return.
     }
@@ -1074,7 +1135,7 @@ function contingency_update {
         set dap["aerostr"]["distance_pitch"] to 0.
         contingency_phase(state,"site_search").
         set dapthrottle to contingency_recovery_throttle(ship:airspeed,0,state["nerv_power"]["usable"],"site_search",cfg).
-        set state["target"] to contingency_select(cfg,state["assist_height"]).
+        set state["target"] to contingency_select(cfg,state["assist_height"],state:haskey("water_only") and state["water_only"]).
         if not state["target"]["selected"] {
             contingency_begin_emergency(state,cfg,"no_reachable_verified_corridor").
             contingency_emergency_update(state,cfg).
@@ -1180,7 +1241,9 @@ function contingency_update {
     }
     set dapthrottle to contingency_recovery_throttle(ship:airspeed,unpowered["margin"],
         state["nerv_power"]["usable"],state["phase"],cfg).
-    if ship:airspeed > cfg["landing_speed"]+30 and energy["margin"] > 250 { brakes on. }
+    if ship:airspeed > cfg["landing_speed"]+30 and energy["margin"] > 250 {
+        if heat_airbrake(true) { brakes on. } else { brakes off. }
+    }
     if selected["kind"] = "ocean" { gear off. } else if height_m < 500 { gear on. }
     set dap["aerostr"]["turn_pitch"] to pitch_cmd.
 }

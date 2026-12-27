@@ -286,7 +286,7 @@ function ascent_recovery_collect {
         "altitude",sample["altitude"],"apoapsis",sample["apoapsis"],"orbit_valid",sample["orbit_valid"],
         "periapsis_text","OPEN","runway_remaining",runway_remaining,"target_range",target_range,
         "stop_speed",AVES["Abort"]["RunwayStop"]["stop_speed"],"bank",roll_for(),
-        "bank_command",dap["aoa"]["target_bank"],
+        "bank_command",-dap["aoa"]["target_bank"],
         "reciprocal_error",abs(normalized_heading_error(departure_heading+180,compass_for_prograde())),
         "heading_tolerance",rtls_cfg["reciprocal_heading_tolerance"],"turn_speed",rtls_cfg["minimum_turn_speed"],
         "handoff_altitude",departure_altitude+rtls_cfg["handoff_minimum_altitude"],

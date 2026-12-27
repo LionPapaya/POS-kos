@@ -32,8 +32,8 @@ function pdi_run {
     if landing_target_mode <> "suborbital" and hasnode { print "PDI requires an empty maneuver plan. Existing nodes have been kept.". return. }
     if landing_target_mode = "suborbital" {
         print "POS4 armed: waiting for a suborbital trajectory before selecting a landing site.".
-        until pdi_is_suborbital { wait 1. }
-    }else if pdi_is_suborbital {
+        until pdi_is_suborbital() { wait 1. }
+    }else if pdi_is_suborbital() {
         print "Start PDI from a stable orbit clear of the terrain.". return.
     }
     local coordinates is lex("valid",true,"lat",0,"lng",0).
@@ -46,7 +46,6 @@ function pdi_run {
         }
     }
     if not coordinates["valid"] { print "PDI target cancelled or invalid.". return. }
-    local pdi_config is pdi_defaults().
     local site is latlng(coordinates["lat"],coordinates["lng"]).
     if landing_target_mode = "convenient" { set site to latlng(ship:geoposition:lat,ship:geoposition:lng). }
     local terrain_altitude is site:terrainheight.
@@ -66,41 +65,24 @@ function pdi_run {
     if not (defined rapier_mode) { global rapier_mode is "off". }
     flight_log_begin("vacuum_landing").
     rapiersoff(). nervson().
-    sas off. rcs on.
+    sas off. rcs off.
     dap:setup().
     set dapthrottle to 0.
     set dap["envelope"]["min_throttle"] to 0.
     set dap["vector"]["targetVector"] to ship:facing:vector.
     dap:set_vector_auto().
     wait 0.
-    local nerv_engines is ship:partstitledpattern("LV-N").
-    local fuel_parts is list().
-    for part in ship:parts {
-        local contains_fuel is false.
-        for resource in part:resources { if resource:name = "LiquidFuel" { set contains_fuel to true. } }
-        if contains_fuel { fuel_parts:add(part). }
-    }
-    local gui_ is pos_gui_new(500,20).
-    pos_gui_title(gui_,"POSEIDON POWERED DESCENT").
-    local display is gui_:addlabel("Preparing Poseidon PDI").
-    set display:style:wordwrap to true.
-    pos_gui_label_style(display,13).
+    local mission is pdi_mission_new(site,terrain_altitude,target_landing_heading,landing_target_mode,"Preparing Poseidon PDI").
+    local pdi_config is mission["config"].
+    local nerv_engines is mission["engines"].
+    local display is mission["display"].
+    local data is mission["telemetry"].
     set PDI_PLANNING_DISPLAY to display.
     set PDI_PLANNING_STATUS_ACTIVE to true.
     set PDI_PLANNING_NEXT_CONSOLE_TIME to -1.
-    local cancel is gui_:addbutton("Abort PDI / release controls").
-    set cancel:style:margin:top to 6.
-    local data is lex().
-    for field in POS_LOG_PDI_FIELDS { data:add(field,0). }
-    local mission is lex("config",pdi_config,"site",site,"altitude",terrain_altitude,"heading",target_landing_heading,"target_mode",landing_target_mode,
-        "engines",nerv_engines,"fuel_parts",fuel_parts,"vehicle",pdi_vehicle_snapshot(nerv_engines,fuel_parts,pdi_config),
-        "bounds",ship:bounds,"running",true,"cancel",false,"diverted",false,"flip_committed",false,
-        "phase","vacuum_plan","reason","planning","solver_reason","not_started","guidance_state","not_started","telemetry",data,
-        "distance",0,"clearance",0,"desired_vs",0,"stopping_distance",0,"pitch_target",90,
-        "ground_commit_logged",false,
-        "last_solution_ut",time:seconds,"command",lex(),"next_display",0,"gui",gui_,"display",display).
-    set cancel:onclick to { set mission["cancel"] to true. }.
-    gui_:show().
+    // Flight-test hook: inert unless 0:/POS_engine_faults.txt exists. Here its times count from the PDI ignition.
+    if defined engine_fault_test { unset engine_fault_test. }
+    engine_fault_test_load().
     pdi_planning_status("setup","checking NERV capability and landing target").
     flight_log_set_vacuum_target(site,terrain_altitude,target_landing_heading).
     if landing_target_mode = "suborbital" {

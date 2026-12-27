@@ -21,6 +21,13 @@ function pdi_defaults {
         "position_tolerance",15,"velocity_tolerance",0.6,
         "time_tolerance",0.5,"steering_tolerance",2,"convergence_passes",2,
         "guidance_interval",0.5,"live_iterations",3,
+        // Quadratic law, tried first: burn times as multiples of distance over speed; the plan may use
+        // this share of the thrust and may not push the craft down more steeply than the elevation (degrees).
+        // Closer than the hold time (s) the aim point stays that far ahead, which holds the arrival state.
+        "quadratic_times",list(1.5,1.6,1.7,1.8,1.9,2,2.1,2.25,2.4,2.6,2.8,3.05,3.3,3.6,4),
+        "quadratic_planned_throttle",0.9,
+        "quadratic_minimum_elevation",-25,"quadratic_hold",10,"quadratic_steps",40,
+        "quadratic_check_interval",2,"quadratic_timeout",90,"quadratic_pointing_limit",30,
         // A finite de-orbit burn is not an impulse.  This tighter terminal
         // residual keeps the measured PDI state inside the live corrector's
         // capture region without reintroducing the old long low-throttle tail.
@@ -33,7 +40,12 @@ function pdi_defaults {
         "live_position_tolerance",250,"live_velocity_tolerance",2,
         "live_terrain_samples",16,
         "handover_altitude",500,"handover_altitude_margin",25,"handover_speed",30,"handover_distance",200,
-        "handover_horizontal_speed",2,"handover_alignment_error",8,
+        "handover_horizontal_speed",2,"handover_drift_gravity",1.6,"handover_alignment_error",8,
+        // Emergency brake: below the first drift it goes down, below the second
+        // it may hand over. The tilt limit holds only on the way down.
+        "emergency_descent_drift",100,"emergency_handover_drift",20,"emergency_reserve_share",0.35,
+        "emergency_maximum_sink",100,"emergency_maximum_climb",20,"emergency_maximum_tilt",70,
+        "emergency_aligned_error",5,
         "handover_vertical_speed",-3,"terrain_margin",100,"hull_margin",25,
         "reserve_delta_v",180,"deorbit_depth",2500,"node_lead_time",600,
         "node_time_iterations",10,"ignition_candidates",5,"plane_tolerance",0.5,
@@ -43,12 +55,15 @@ function pdi_defaults {
         "node_completion_dv",0.3,"node_terminal_time",2,
         "maximum_plane_burn_fraction",0.08,"maximum_node_burn_fraction",0.08,
         "maximum_translation_speed",25,"maximum_lateral_acceleration",2,
-        "maximum_terminal_tilt",25,"maximum_terminal_descent_speed",3,"terminal_velocity_gain",0.7,
+        "maximum_terminal_tilt",25,"maximum_terminal_descent_speed",3,"terminal_descent_rate",0.05,"fastest_terminal_descent_speed",15,"terminal_velocity_gain",0.7,
+        "terminal_turn_rate",1.5,"terminal_response_share",0.6,
+        // The nose follows about 1.5 s late. Quicker than this the craft rocks by 15 degrees (flight 838).
+        "fastest_terminal_response",0.12,
         "terminal_alignment_full_thrust",5,"terminal_alignment_thrust_cutoff",90,
         // Once lateral precision is no longer worth a prolonged hover, fly a
         // controlled final descent.  The separate ground-commit threshold
         // below still determines when engines are cut for pitch-over.
-        "final_descent_clearance",15,"ground_commit_clearance",2,"ground_commit_descent_speed",2,
+        "final_descent_clearance",15,"contact_drift",3,"drift_clearance",20,"idle_throttle",0.005,"contact_clearance",0.3,"resting_time",10,"ground_commit_clearance",2,"ground_commit_descent_speed",2,
         "ground_commit_max_vertical_speed",2.8,"ground_commit_min_vertical_speed",0.5,
         "ground_commit_max_horizontal_speed",3.5,"ground_commit_max_distance",200,
         "ground_commit_max_angular_rate",4,
@@ -150,6 +165,32 @@ function pdi_target_at {
     local trajectory_position is pdi_rotate(pdi_target["r"],V(0,0,1),angle).
     local vel is pdi_cross(V(0,0,pdi_target["omega"]),trajectory_position) + trajectory_position:normalized*pdi_target["vs"].
     return lex("r",trajectory_position,"v",vel).
+}
+
+// Seconds from this state to the next periapsis of its orbit; -1 on an escape path.
+function pdi_time_to_periapsis {
+    parameter position_now, velocity_now, mu.
+    local axis is 1/(2/position_now:mag-velocity_now:sqrmagnitude/mu).
+    if axis <= 0 { return -1. }
+    local out_part is vdot(position_now,velocity_now)/sqrt(mu*axis).
+    local near_part is 1-position_now:mag/axis.
+    local eccentricity is sqrt(out_part^2+near_part^2).
+    local eccentric_angle is arctan2(out_part,near_part).
+    local mean_angle is eccentric_angle*constant:degtorad-eccentricity*sin(eccentric_angle).
+    if mean_angle > 0 { set mean_angle to mean_angle-2*constant:pi. }
+    return -mean_angle*sqrt(axis^3/mu).
+}
+
+// Seconds until this orbit comes down through the radius; the periapsis time if it stays above, -1 on an escape path.
+function pdi_time_to_radius {
+    parameter position_now, velocity_now, radius, mu.
+    local fall_time is pdi_time_to_periapsis(position_now,velocity_now,mu).
+    if fall_time < 0 { return -1. }
+    local axis is 1/(2/position_now:mag-velocity_now:sqrmagnitude/mu).
+    local eccentricity is sqrt((vdot(position_now,velocity_now)^2)/(mu*axis)+(1-position_now:mag/axis)^2).
+    if eccentricity < 0.000001 or radius <= axis*(1-eccentricity) { return fall_time. }
+    local angle is arccos(pdi_clamp((1-radius/axis)/eccentricity,-1,1)).
+    return fall_time-(angle*constant:degtorad-eccentricity*sin(angle))*sqrt(axis^3/mu).
 }
 
 function pdi_coast {
@@ -359,6 +400,103 @@ function pdi_solve {
     }
     if not internal["converged"] and internal["valid"] { set internal["reason"] to "iteration_limit". }
     return internal.
+}
+
+// Quadratic descent: the total acceleration changes linearly with time so that position and velocity are
+// both right at the arrival. There is an answer from any state, and any later state just gives a new one.
+// UPFG has one constant throttle for the whole burn; from 17 km over Minmus it found a solution only from a
+// few of the ignition times and none after the deorbit burn (flights 692, 695, 704).
+function pdi_quadratic_acceleration {
+    parameter state, pdi_target, tgo, mu.
+    local arrival is pdi_target_at(pdi_target,state["ut"]+tgo).
+    return (arrival["r"]-state["r"]-state["v"]*tgo)*6/tgo^2-(arrival["v"]-state["v"])*2/tgo-pdi_gravity(state["r"],mu).
+}
+
+// Flies the law to its end with the thrust there is. Peak throttle above 1 means it cannot be flown.
+// It leaves the hold time out: with steps shorter than that, the hold showed up as a thrust peak of 0.2 that
+// is not there, and moved the arrival on Ike four times (flight 838).
+function pdi_quadratic_flight {
+    parameter state, pdi_target, vehicle, tgo, pdi_config.
+    local steps is pdi_config["quadratic_steps"].
+    local dt is tgo/steps.
+    local now is lex("r",state["r"],"v",state["v"],"mass",state["mass"],"ut",state["ut"]).
+    local result is lex("valid",false,"reason","fuel_reserve","path",list(lex("t",0,"r",now["r"],"v",now["v"])),
+        "peak",0,"elevation",90,"lowest",state["r"]:mag).
+    local i is 0.
+    until i >= steps {
+        local wanted is pdi_quadratic_acceleration(now,pdi_target,tgo-i*dt,vehicle["mu"]).
+        local throttle_set is wanted:mag*now["mass"]/vehicle["thrust"].
+        set result["peak"] to max(result["peak"],throttle_set).
+        if throttle_set > 0.03 {
+            set result["elevation"] to min(result["elevation"],90-vang(wanted,now["r"])).
+        }
+        set throttle_set to min(1,throttle_set).
+        local thrust_accel is V(0,0,0).
+        if wanted:mag > 0.000001 { set thrust_accel to wanted:normalized*vehicle["thrust"]*throttle_set/now["mass"]. }
+        local mid_r is now["r"]+now["v"]*dt/2.
+        local accel is thrust_accel+pdi_gravity(mid_r,vehicle["mu"]).
+        set now["r"] to now["r"]+now["v"]*dt+accel*dt^2/2.
+        set now["v"] to now["v"]+accel*dt.
+        set now["mass"] to now["mass"]-vehicle["thrust"]*throttle_set/vehicle["ve"]*dt.
+        set now["ut"] to now["ut"]+dt.
+        set result["lowest"] to min(result["lowest"],now["r"]:mag).
+        result["path"]:add(lex("t",(i+1)*dt,"r",now["r"],"v",now["v"])).
+        set i to i+1.
+    }
+    if now["mass"] < vehicle["reserve_mass"] { return result. }
+    local arrival is pdi_target_at(pdi_target,now["ut"]).
+    set result["valid"] to true.
+    set result["reason"] to "predicted".
+    result:add("r",now["r"]).
+    result:add("v",now["v"]).
+    result:add("mass",now["mass"]).
+    result:add("position_error",(now["r"]-arrival["r"]):mag).
+    result:add("velocity_error",(now["v"]-arrival["v"]):mag).
+    return result.
+}
+
+// Shortest burn time that the engines can fly without going below the arrival height: a longer one costs more
+// fuel. Steps of a third of the time cost 250 m/s too much on the Mun (flight 840). The result has the fields of pdi_solve and "law".
+function pdi_quadratic_solve {
+    parameter state, pdi_target, vehicle, pdi_config.
+    local best is pdi_seed(state,pdi_target,vehicle,pdi_config).
+    best:add("law","quadratic").
+    set best["valid"] to false.
+    set best["reason"] to "quadratic_infeasible".
+    if vehicle["thrust"] <= 0 { return best. }
+    if state["v"]:mag < 1 { return best. }
+    local straight_time is (pdi_target_at(pdi_target,state["ut"])["r"]-state["r"]):mag/state["v"]:mag.
+    local lowest_allowed is pdi_target["r"]:mag-100.
+    for factor in pdi_config["quadratic_times"] { if not best["valid"] {
+        local tgo is pdi_clamp(straight_time*factor,pdi_config["quadratic_hold"]*2,pdi_config["maximum_tgo"]).
+        set best["iterations"] to best["iterations"]+1.
+        local flight is pdi_quadratic_flight(state,pdi_target,vehicle,tgo,pdi_config).
+        if flight["valid"] and flight["peak"] <= pdi_config["quadratic_planned_throttle"] and
+            flight["elevation"] >= pdi_config["quadratic_minimum_elevation"] and
+            flight["position_error"] < 100 and flight["velocity_error"] < 10 and flight["lowest"] >= lowest_allowed {
+            local wanted is pdi_quadratic_acceleration(state,pdi_target,tgo,vehicle["mu"]).
+            set best["valid"] to true.
+            set best["converged"] to true.
+            set best["reason"] to "converged".
+            set best["tgo"] to tgo.
+            set best["steering"] to wanted:normalized.
+            set best["lambda"] to wanted:normalized.
+            set best["throttle"] to wanted:mag*state["mass"]/vehicle["thrust"].
+            set best["command_throttle"] to flight["peak"].
+            set best["position_error"] to flight["position_error"].
+            set best["velocity_error"] to flight["velocity_error"].
+            set best["prediction"] to flight.
+        }
+    } }
+    return best.
+}
+
+// Quadratic law first, UPFG where the thrust is too small for it.
+function pdi_descent_solve {
+    parameter state, pdi_target, vehicle, pdi_config.
+    local solution is pdi_quadratic_solve(state,pdi_target,vehicle,pdi_config).
+    if solution["valid"] { return solution. }
+    return pdi_solve(state,pdi_target,vehicle,pdi_config).
 }
 
 function pdi_command_predict {

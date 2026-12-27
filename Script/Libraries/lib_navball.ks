@@ -16,6 +16,26 @@ function calc_aoa {
     return vang(ship:velocity:surface,ship:facing:vector).
 }
 
+// Acceleration of the craft in m/s2, the same vector as ship:sensors:acc.
+// Reading that suffix on a craft without an accelerometer stops the script, and
+// the cargo and XLR Poseidons have none. They get the change of orbital velocity
+// between calls instead, over at least 0.1 s. The first call returns zero.
+function craft_acceleration {
+    if ship:partsnamed("sensorAccelerometer"):length > 0 { return ship:sensors:acc. }
+    if not (defined CRAFT_ACCELERATION_STATE) {
+        global CRAFT_ACCELERATION_STATE is lex("ut",-1,"velocity",v(0,0,0),"value",v(0,0,0)).
+    }
+    local sample_age is time:seconds - CRAFT_ACCELERATION_STATE["ut"].
+    if sample_age >= 0 and sample_age < 0.1 { return CRAFT_ACCELERATION_STATE["value"]. }
+    // After a pause or a reload the old velocity says nothing about now.
+    if sample_age > 0 and sample_age < 10 {
+        set CRAFT_ACCELERATION_STATE["value"] to (ship:velocity:orbit - CRAFT_ACCELERATION_STATE["velocity"]) / sample_age.
+    }
+    set CRAFT_ACCELERATION_STATE["velocity"] to ship:velocity:orbit.
+    set CRAFT_ACCELERATION_STATE["ut"] to time:seconds.
+    return CRAFT_ACCELERATION_STATE["value"].
+}
+
 function pitch_for_prograde {
   return 90 - vang(ship:up:vector,ship:velocity:surface:normalized).
 }

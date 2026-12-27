@@ -170,6 +170,8 @@ function atm_powered_init {
         atm_land:add("rotation_assist", false).
         atm_land:add("high_energy_brake_deferred", false).
         atm_land:add("saved_roll_control_range", -1).
+        atm_land:add("saved_pitchts", -1).
+        atm_land:add("saved_yawts", -1).
         atm_land:add("force_ut", time:seconds).
         atm_land:add("force_applied", 0).
         atm_land:add("thrust_available", 0).
@@ -183,6 +185,31 @@ function atm_powered_init {
         atm_land:add("resurvey_done", false).
         atm_land:add("resurvey_next_ut", -1).
         atm_land:add("survey_floor", 0).
+        // Automatic pad: bleed speed in the air down to flip_speed above
+        // energy_floor, survey the final pad, then flip and land (flights 175-176).
+        atm_land:add("flip_speed", 195).
+        // Commit-to-stop distance of the assisted flip from level flight, as k * v^2: 12.5 km
+        // from 240 m/s (flights 283-291), 9.0-9.5 km from 195 m/s with RAPIER braking (flight
+        // 297). 0.30 (a longer NERV-only stop) gave 238-607 oxidizer in flights 317-321: the
+        // longer brake left more time for the nose to swing out after the flip.
+        atm_land:add("flip_stop_k", 0.235).
+        atm_land:add("dive_speed", 330).
+        atm_land:add("assisted_flip", false).
+        // Hand-flown landings (flights 556, 591, 593) rolled inverted and pitched the
+        // nose down and under to the retro attitude on the NERVs alone, so the lift
+        // pulled the craft down instead of zooming it up, and used 4.4 t.
+        atm_land:add("split_s", false).
+        atm_land:add("yaw_flip", false).
+        atm_land:add("yaw_latched", false).
+        atm_land:add("swing_started", false).
+        atm_land:add("flip_end_ut", -1).
+        // Flight 591 (hand flown): level at ~3.8 km above the ground, bled 450 to 310 m/s in 64 s
+        // at 5 deg AoA with no sink, then flipped. Dive to level_alt, hold it, and commit
+        // when the pad is one flip-and-stop away; energy_floor is only the safety limit.
+        atm_land:add("energy_floor", 3000).
+        atm_land:add("level_alt", 3800).
+        atm_land:add("commit_speed", 280).
+        atm_land:add("resurvey_locked", false).
         atm_land:add("stop_range", 0).
         atm_land:add("rapier_braking", false).
         atm_land:add("rapier_switch_ut", 0).
@@ -242,8 +269,11 @@ function atm_powered_finished {
     }
     if failure_reason <> "" { set reason to failure_reason. }
     set recovery_result to lex("complete", true, "success", on_pad and ship:status = "LANDED" and failure_reason = "", "reason", reason).
+    // distance is to the strip threshold; the Duna aim point is about 30 m past it.
+    local pad_detail is "".
+    if atm_land:haskey("pad") { set pad_detail to "|pad_distance=" + round(calcdistance_m(ship:geoposition, atm_land["pad"]), 1). }
     flight_log_event("landing_outcome", "success=" + recovery_result["success"] + "|reason=" + reason +
-        "|distance=" + round(distance_m, 1) + "|method=powered" + damage_detail).
+        "|distance=" + round(distance_m, 1) + pad_detail + "|method=powered" + damage_detail).
     if defined reentry_preserve_propulsion and reentry_preserve_propulsion and defined abort_state {
         set abort_state["active"] to false.
         set abort_state["result"] to lex("success", recovery_result["success"], "reason", reason).
@@ -401,13 +431,19 @@ function atm_duna_stop_range {
 // approach moving toward the pad while there is room to stop.
 function atm_duna_thrust_command {
     parameter pad_offset, horizontal_velocity, local_up, clearance, vertical_speed, gravity, thrust_accel, settling.
-    parameter off_site is false, fixed_runway is false.
+    parameter off_site is false, fixed_runway is false, steady_nose is false.
     local pad_range is pad_offset:mag.
     // The CPU's radar altitude at first tail contact was about 22 m in 556.
     local height_to_contact is max(0, clearance - 22).
     local speed_cap is 130.
     local tilt_limit is 82.
     if off_site { set tilt_limit to 55. }
+    // Past 70 degrees the nose is near horizontal, tail-first flight is unstable and
+    // the thrust gate drops out, so the suicide burn never lights (flights 180-181).
+    if steady_nose { set tilt_limit to min(tilt_limit, 76). }
+    // Slow and above the ground: keep the nose near vertical so the arrest does not
+    // wait for a 70 degree swing while the alignment gate holds the engines off (flight 188).
+    if steady_nose and horizontal_velocity:mag < 70 { set tilt_limit to min(tilt_limit, 55). }
     // Flight 625 accelerated back toward the pad just above terrain after
     // stopping horizontally, consuming the oxidizer needed for the flare.
     if fixed_runway and not off_site {
@@ -419,7 +455,22 @@ function atm_duna_thrust_command {
         set tilt_limit to 12.
     }
     local lateral_braking is min(4, 0.25 * thrust_accel).
+    // Flights 232-240 reached the pad at AGL 20 m still doing 10-30 m/s and landed 50-400 m
+    // past it. Brake gently over the last 1.5 km and let the descent wait for the translation.
+    if pad_range < 1500 and not off_site { set lateral_braking to min(lateral_braking, 2.5). }
+    // High up, brake on what the NERVs give beside 0.7 g of support (about 1.6 m/s^2): it costs
+    // no oxidizer. Braking harder stopped the craft 4 km short of the pad on a 390 kN RAPIER
+    // burst, and the craft reached 1.3 km still doing 70-80 m/s toward the pad (flights 302-306).
+    if steady_nose and not off_site and not settling and height_to_contact > 1200 {
+        set lateral_braking to min(lateral_braking, 1.6).
+    }
     local target_speed is min(speed_cap, min(sqrt(2 * lateral_braking * pad_range), pad_range / 3)).
+    // High above the pad, translate no faster than the descent allows: the sqrt law crossed
+    // the pad three times at 7 km (1.2, 0.6 and 0.5 km past it, flight 300), with a nose swing
+    // and a RAPIER burst on every pass.
+    if steady_nose and not off_site and not settling {
+        set target_speed to min(target_speed, pad_range / max(3, height_to_contact / 150) + 2).
+    }
     if settling { set target_speed to min(target_speed, max(0.8, (clearance - 22) / 5)). }
     local target_velocity is v(0,0,0).
     if pad_range > 0.01 { set target_velocity to pad_offset:normalized * target_speed. }
@@ -447,6 +498,10 @@ function atm_duna_thrust_command {
             local translation_seconds is pad_range / max(1,target_speed) + 3.
             set target_sink to min(target_sink, max(1.8, height_to_contact / translation_seconds)).
         }
+    } else if not off_site and not fixed_runway and pad_range > 6 and pad_range < 500 and height_to_contact < 200 {
+        // A wider window (3 km, 600 m) hovered for 140 s and drifted 1.4 km past the pad (flight 258).
+        local translation_seconds is pad_range / max(1,target_speed) + 3.
+        set target_sink to min(target_sink, max(1.8, height_to_contact / translation_seconds)).
     }
     local vertical_floor is 0.15.
     if not settling { set vertical_floor to gravity * 0.7. }
@@ -480,8 +535,18 @@ function atm_duna_set_phase {
         "|ox=" + round(ship:oxidizer,1)).
 }
 
+function atm_duna_restore_steering_ts {
+    if not (defined atm_land) { return. }
+    if atm_land:haskey("saved_pitchts") and atm_land["saved_pitchts"] > 0 {
+        set steeringmanager:pitchts to atm_land["saved_pitchts"].
+        set steeringmanager:yawts to atm_land["saved_yawts"].
+        set atm_land["saved_pitchts"] to -1.
+    }
+}
+
 function atm_duna_restore_roll_control {
     if not (defined atm_land) { return. }
+    atm_duna_restore_steering_ts().
     if not atm_land:haskey("saved_roll_control_range") or atm_land["saved_roll_control_range"] < 0 { return. }
     set steeringmanager:rollcontrolanglerange to atm_land["saved_roll_control_range"].
     set atm_land["saved_roll_control_range"] to -1.
@@ -509,6 +574,10 @@ function atm_duna_apply_thrust {
     if atm_land["phase"] = "settle" and target_vs < 0 and ship:verticalspeed >= target_vs - 0.8 {
         set assist_threshold to 1.25 * nerv_max.
     }
+    // Flights 283 and 284 ran the RAPIERs at 4% for 115 s while the brake held the NERVs'
+    // 117-150 kN at altitude: about 1.2 oxidizer units/s for a 30 kN surplus. Let the NERVs
+    // carry small demands alone in the high brake; the RAPIERs join when the demand is real.
+    if atm_land["phase"] = "brake" and atm_land["assisted_flip"] and alt:radar > 600 { set assist_threshold to assist_threshold * 1.3. }
     local use_rapier is requested_force > assist_threshold.
     // In the flare the two switch levels straddle what the NERVs deliver, so
     // the RAPIERs cycle, which saves oxidizer. Hold each state for a second so
@@ -535,7 +604,38 @@ function atm_duna_apply_thrust {
     }
     set atm_land["thrust_available"] to deliverable_force.
     set dapthrottle to 0.
-    if deliverable_force > 1 { set dapthrottle to min(1, max(0, requested_force / deliverable_force)). }
+    // A NERV exploded after 140-170 s at full thrust in one landing (flights 315 and 320; 319
+    // survived 103 s). On Duna they run at 94% at most: the RAPIERs take the rest.
+    local nerv_cap is 1.
+    if atm_land["duna_profile"] { set nerv_cap to 0.94. }
+    if use_rapier and atm_land["duna_profile"] and requested_force > nerv_max + 5 {
+        // One throttle for all engines ran the NERVs (LF only, Isp 800) at the same
+        // low fraction as the RAPIERs (oxidizer, Isp 305) and the oxidizer ran out
+        // before the last arrest in flights 177-183. Hold the NERVs at their limit and
+        // give the RAPIERs only what is left.
+        local pressure is max(0.000001, ship:body:atm:altitudepressure(ship:altitude)).
+        local rapier_capacity is 0.
+        for item in atm_land["engines"] {
+            if item["rapier"] { set rapier_capacity to rapier_capacity + item["engine"]:maxthrustat(pressure) * item["limit"] / 100. }
+        }
+        local rapier_fraction is max(0, min(1, (requested_force - nerv_cap * nerv_max) / max(1, rapier_capacity))).
+        for item in atm_land["engines"] {
+            if item["rapier"] { set item["engine"]:thrustlimit to item["limit"] * rapier_fraction. }
+            else { set item["engine"]:thrustlimit to item["limit"] * nerv_cap. }
+        }
+        set dapthrottle to 1.
+        return min(1, requested_force / max(1, deliverable_force)).
+    }
+    // The shared throttle belongs to the full limits. AVAILABLETHRUST above still has those of the split
+    // tick before: with them the first tick after a split gave up to the full thrust of all engines.
+    atm_powered_restore_limits().
+    local full_force is 0.
+    for item in atm_land["engines"] {
+        if use_rapier or not item["rapier"] { set full_force to full_force + item["engine"]:maxthrust * item["limit"] / 100. }
+    }
+    set atm_land["thrust_available"] to full_force.
+    if full_force > 1 { set dapthrottle to min(1, max(0, requested_force / full_force)). }
+    if not use_rapier { set dapthrottle to min(nerv_cap, dapthrottle). }
     return dapthrottle.
 }
 
@@ -556,20 +656,58 @@ function atm_duna_keep_surveying {
 // does not account for the braking burn. Survey near the powered stopping
 // point, shortly before committing to pitch-up.
 function atm_duna_refresh_auto_pad {
-    parameter brake_gate, horizontal_speed, sink_speed, stop_range.
-    if not (defined duna_auto_site_selected and duna_auto_site_selected) or atm_land["resurvey_done"] or
+    parameter brake_gate, horizontal_speed, sink_speed, stop_range, energy_pass is false.
+    if not (defined duna_auto_site_selected and duna_auto_site_selected) or
         time:seconds < atm_land["resurvey_next_ut"] { return. }
+    // The energy pass keeps re-planning the pad as the descent goes on, until the
+    // craft is a few seconds from the energy floor.
+    if atm_land["resurvey_done"] and (not energy_pass or atm_land["resurvey_locked"]) { return. }
     local radar_clearance is atm_duna_ground_clearance().
     local gate_margin is radar_clearance - brake_gate.
-    if gate_margin > max(1000, sink_speed * 15) or gate_margin < max(350, sink_speed * 4) { return. }
+    if not energy_pass and (gate_margin > max(1000, sink_speed * 15) or gate_margin < max(350, sink_speed * 4)) { return. }
     set atm_land["survey_floor"] to brake_gate + max(150, sink_speed * 2).
     set atm_land["resurvey_next_ut"] to time:seconds + 3.
+    if energy_pass { set atm_land["resurvey_next_ut"] to time:seconds + 5. }
     local inbound_heading is compass_for_prograde().
     local coast_seconds is min(14, gate_margin / max(15, sink_speed)).
     local stop_distance is stop_range + horizontal_speed * coast_seconds.
+    if energy_pass {
+        // The craft sinks to the energy floor and commits there. Flights 220-222 predicted the
+        // sink on the flare law (-40 m/s at the floor), but the craft never flared: AoA stays
+        // near 12 deg at Mach 1.8 and it arrives sinking 100-150 m/s, so the pad was planned 8-11
+        // km too far. Predict from the measured sink, easing 1.1 m/s^2 (flights 221, 222).
+        set atm_land["survey_floor"] to atm_land["energy_floor"].
+        // The commit height rises 25 m per m/s of sink above 125 (flights 235-236 committed
+        // at 3 km sinking 170 m/s and had 0-130 m left after the flip).
+        local height_left is max(0, radar_clearance - atm_land["energy_floor"]).
+        local sink_now is max(30, sink_speed).
+        local glide_s is 0.
+        until height_left - 40 * max(0, sink_now - 125) <= 0 or glide_s > 300 {
+            set height_left to height_left - sink_now * 2.
+            set sink_now to max(30, sink_now - 2.2).
+            set glide_s to glide_s + 2.
+        }
+        // Measured speed loss in the glide: 446 to 383 m/s in 52 s.
+        local commit_speed is max(atm_land["flip_speed"], horizontal_speed - 1.2 * glide_s).
+        // The assisted flip stopped 390-418 m/s in 10-14 km (flights 204, 205, 210); from the floor commit
+        // at 393 m/s it took 16.4-18.7 km, 17.8 on average (flights 226-232).
+        set stop_distance to 0.5 * (horizontal_speed + commit_speed) * 0.97 * glide_s + 0.11 * commit_speed^2 + 600.
+        if radar_clearance < atm_land["level_alt"] + 1000 and horizontal_speed < atm_land["dive_speed"] {
+            // Level at level_alt the craft no longer sinks to the floor: it bleeds to flip_speed
+            // on drag, 0.9 m/s^2 at 220 m/s and scaling with v^2 (flight 297: 244 to 198 in 51 s),
+            // which covers 53.8 km * ln(v / flip_speed). The planned pad sat 12 km short and the
+            // craft flew back 6 km on the RAPIERs (flight 297).
+            local bleed_m is 53800 * ln(max(1, horizontal_speed / atm_land["flip_speed"])).
+            set stop_distance to bleed_m + atm_land["flip_stop_k"] * atm_land["flip_speed"]^2.
+            if horizontal_speed < atm_land["flip_speed"] + 12 { set atm_land["resurvey_locked"] to true. }
+        } else if glide_s <= 6 { set atm_land["resurvey_locked"] to true. }
+    }
     local footprint is get_geoposition_along_heading(ship:geoposition,inbound_heading,stop_distance).
     local drift_m is calcdistance_m(atm_land["pad"],footprint).
-    local survey is landing_duna_survey_impact(footprint,inbound_heading,radar_clearance,atm_duna_keep_surveying@).
+    // Rank the energy-pass pads by planned range: one nearer than the stop overshoots (flight 228).
+    local target_range is -1.
+    if energy_pass { set target_range to stop_distance. }
+    local survey is landing_duna_survey_impact(footprint,inbound_heading,radar_clearance,atm_duna_keep_surveying@,energy_pass,target_range).
     if not survey["valid"] or not atm_duna_keep_surveying() {
         flight_log_event("duna_auto_resurvey","result=no_replacement|drift_m="+round(drift_m)+
             "|gate_margin_m="+round(gate_margin)+"|surveyed="+survey["surveyed"]).
@@ -584,7 +722,9 @@ function atm_duna_refresh_auto_pad {
     set runway_end to strip["end"].
     set runway_heading to heading_between(runway_start,runway_end).
     set runway_altitude to strip["elevation"].
-    set atm_land["pad"] to strip["touchdown"].
+    // Aim at the middle of the 60 m strip: the threshold is 18 m behind the pad point, and
+    // flights 245-250 ended 10 m before to 95 m past the pad point (two on the strip).
+    set atm_land["pad"] to get_geoposition_along_heading(strip["touchdown"], strip["heading"], 12).
     set atm_land["pad_altitude"] to strip["elevation"].
     set atm_land["strip_length"] to strip["length"].
     set atm_land["pad_half_width"] to strip["half_width"].
@@ -639,7 +779,11 @@ function atm_duna_update {
     local stop_range is atm_duna_stop_range(horizontal_speed,thrust_accel).
     set atm_land["stop_range"] to stop_range.
     local pad_range is calcdistance_m(ship:geoposition,pad).
-    local pad_outside_capture is pad_range > max(5000, stop_range + 2 * clearance).
+    // Flight 233 gave up on a pad 6 km away with 470 oxidizer left and stopped short; allow a
+    // powered cruise to the pad while the oxidizer lasts.
+    local cruise_allowance is 0.
+    if automatic_pad and ship:oxidizer > 300 { set cruise_allowance to 3500. }
+    local pad_outside_capture is pad_range > max(5000, stop_range + 2 * clearance) + cruise_allowance.
     if atm_land["phase"] <> "glide" and pad_outside_capture {
         set clearance to atm_duna_ground_clearance().
     }
@@ -771,8 +915,32 @@ function atm_duna_update {
     // the pad still out of reach, keep gliding and bleed speed, down to a hard
     // floor where the burn has to start regardless.
     local out_of_reach is pad_along > stop_range.
-    if atm_land["phase"] = "glide" and (defer_braking or
-        (not capture_gate and clearance > hard_floor and (clearance > gate or out_of_reach))) {
+    // Flipping at 430-520 m/s tumbles for 60-140 s and covers 0.17 v^2 of ground
+    // (flights 152-176, one crash), while a flip near 250 m/s aligns in 17 s.
+    // Bleed the speed nose-first first, then pick the pad and flip.
+    // Keep gliding while the craft is fast, has no final pad yet, or the pad is
+    // still beyond the stop distance (the survey leaves a margin, and the stop
+    // distance falls with speed), and commit once the pad is within the stop.
+    // Flight 228 committed early when the pad was within the stop range (5.7 km up, sinking
+    // 198 m/s): the flip used 5 km of height and touched down at 77 m/s. Flights 226-227 flipped
+    // at the floor (3 km, sinking 125 m/s) and stopped on the pad. Always glide to the floor.
+    local commit_height is atm_land["energy_floor"] + 40 * max(0, -vertical_speed - 125).
+    // Flip once the pad comes within the flip's stop, even above flip_speed: waiting for the
+    // speed let the craft overfly a short pad (flight 297).
+    local flip_reach is atm_land["flip_stop_k"] * horizontal_speed^2.
+    // Until the pad is within reach, measure the commit floor over the ground below. A pad
+    // planned 36 km out sat 800 m higher, and the floor measured against it forced the flip
+    // at 320 m/s (flight 299).
+    local floor_clearance is clearance.
+    if automatic_pad and atm_land["resurvey_done"] and pad_along > flip_reach {
+        set floor_clearance to atm_duna_ground_clearance().
+    }
+    local bleed_energy is automatic_pad and atm_land["phase"] = "glide" and floor_clearance > commit_height and
+        (not atm_land["resurvey_done"] or horizontal_speed > atm_land["flip_speed"] and
+        (pad_along > flip_reach or horizontal_speed > atm_land["flip_speed"] + 50)).
+    local energy_done is automatic_pad and atm_land["resurvey_done"] and not bleed_energy.
+    if atm_land["phase"] = "glide" and (defer_braking or bleed_energy or
+        (not capture_gate and not energy_done and clearance > hard_floor and (clearance > gate or out_of_reach))) {
         if defer_braking and not atm_land["high_energy_brake_deferred"] and
             (clearance <= gate or pad_along > 0 and pad_along <= 1.4 * stop_range and clearance <= gate + 1600) {
             set atm_land["high_energy_brake_deferred"] to true.
@@ -784,6 +952,10 @@ function atm_duna_update {
         rcs off.
         set dap["str_mode"] to "aoa".
         set dap["aoa"]["target_aoa"] to 22.
+        // The surveyed pad already sits one tumble distance ahead. Above about
+        // 16 deg the glide skips and climbs over the pad (flight 175 flew 97 km
+        // past it), so wait for the gate at an angle that keeps descending.
+        if automatic_pad { set dap["aoa"]["target_aoa"] to 13. }
         set dap["aoa"]["target_bank"] to 0.
         local hold_energy is false.
         if not automatic_pad or atm_land["resurvey_done"] {
@@ -801,7 +973,35 @@ function atm_duna_update {
             set dap["aoa"]["target_bank"] to max(-30,min(30,-arctan(lateral_accel / gravity))).
         }
         local glide_target_vs is 0.
-        if clearance <= gate and not defer_braking {
+        if bleed_energy {
+            // Flare toward the energy floor at 3 m/s^2 and hold an angle below the
+            // one that skips (about 16 deg at q 0.02), so the craft sheds speed
+            // with drag and keeps its height.
+            // End the flare still sinking 40 m/s: a level entry to the flip zoom-climbed
+            // 2.7 km and burned the oxidizer hovering (flight 177).
+            local level_err is clearance - atm_land["level_alt"].
+            if level_err > 0 { set glide_target_vs to -(3 + min(170, sqrt(4 * level_err))). }
+            else { set glide_target_vs to min(12, -3 - 0.02 * level_err). }
+            // The last 2.5 km above the floor fly wings level: a flip that starts from the
+            // 85 deg dive bank rolled inverted and never raised the nose (flight 207).
+            if horizontal_speed > atm_land["dive_speed"] and clearance > atm_land["level_alt"] + 5000 {
+                // Fast: the tumbles of flights 152-176 shed 3 m/s^2 for no oxidizer, a
+                // nose-first glide only 1.3. Fly a high angle of attack and vary the
+                // bank to hold the sink law (lift sideways, not up), alternating sides.
+                local sink_error is vertical_speed - glide_target_vs.
+                local bank_side is 1.
+                if mod(floor(time:seconds / 25), 2) = 1 { set bank_side to -1. }
+                set dap["aoa"]["target_aoa"] to 24.
+                set dap["aoa"]["target_bank"] to bank_side * max(30, min(85, 60 + 0.5 * sink_error)).
+            } else {
+                // Below the dive the nose-first glide has to end in a real sink: at 0.08 it
+                // levelled out at 2.5 km and the stop then fell from there (flights 187-192).
+                // Level flight needed 0.2/q degrees at q 0.03-0.05 in flight 591 (5 deg at 0.05). Above 16 deg
+                // the craft departs (flight 224: 18 deg went to 100 deg in 6 s), so cap the command at 15.
+                set dap["aoa"]["target_aoa"] to max(3, min(15, 0.18 / max(0.012, ship:q) + 0.15 * (glide_target_vs - vertical_speed))).
+            }
+            brakes on.
+        } else if clearance <= gate and not defer_braking {
             // Below the gate and still out of range: maximum drag to bleed speed.
             set dap["aoa"]["target_aoa"] to 30.
             brakes on.
@@ -822,18 +1022,42 @@ function atm_duna_update {
         set Lastest_status to "Duna: aerodynamic deceleration".
         flight_log_duna_sample(atm_land, clearance, pad_offset:mag, gate, glide_target_vs, 0, 0,
             -1, dap["aoa"]["target_aoa"], pad_along, pad_cross).
-        if automatic_pad { atm_duna_refresh_auto_pad(gate,horizontal_speed,max(0,-vertical_speed),stop_range). }
+        if automatic_pad {
+            if bleed_energy {
+                if horizontal_speed < 700 {
+                    atm_duna_refresh_auto_pad(gate,horizontal_speed,max(0,-vertical_speed),stop_range,true).
+                }
+            } else { atm_duna_refresh_auto_pad(gate,horizontal_speed,max(0,-vertical_speed),stop_range). }
+        }
         return false.
     }
     local facing_up is vdot(ship:facing:vector, local_up).
     if atm_land["phase"] = "glide" or atm_land["phase"] = "pitch_prep" {
         if horizontal_speed > 5 { set atm_land["turn_roof"] to horizontal_velocity:normalized * -1. }
+        set atm_land["yaw_latched"] to false.
+        set atm_land["swing_started"] to false.
         set atm_land["pitch_target"] to max(0,min(20,pitch_for())).
-        if not automatic_pad {
+        // Flights 150-172 flipped in 17 s with the progressive pitch and thrust
+        // assist of the fixed-runway path. The plain retro command took 40-70 s
+        // from the same 230-260 m/s (flights 177-180), so the energy-bleed commit uses it too.
+        if automatic_pad and atm_land["resurvey_done"] and horizontal_speed < 700 {
+            set atm_land["assisted_flip"] to true.
+        }
+        if not automatic_pad or atm_land["assisted_flip"] {
             // Prioritize the thrust axis while the target is far from the
             // current attitude. Flight 626 spent 98 s reaching braking attitude.
             set atm_land["saved_roll_control_range"] to steeringmanager:rollcontrolanglerange.
             set steeringmanager:rollcontrolanglerange to 20.
+            if atm_land["yaw_flip"] and atm_land["saved_pitchts"] < 0 {
+                // Stiffer pitch hold against the sideslip pitch-up (flights 275-279).
+                set atm_land["saved_pitchts"] to steeringmanager:pitchts.
+                set atm_land["saved_yawts"] to steeringmanager:yawts.
+                set steeringmanager:pitchts to 0.6.
+                set steeringmanager:yawts to 0.6.
+                // Sideslip rolls the craft 40 deg and the 20 deg roll range left it free to
+                // do so (flight 280): the yaw turn needs the roll axis held.
+                set steeringmanager:rollcontrolanglerange to 180.
+            }
         }
         local brake_reason is "braking_height".
         if capture_gate { set brake_reason to "pad_stop_range". }
@@ -841,12 +1065,29 @@ function atm_duna_update {
         flight_log_event("duna_brake_commit","pad_along_m="+round(pad_along)+"|pad_cross_m="+round(pad_cross)+
             "|stop_range_m="+round(stop_range)+"|clearance_m="+round(clearance)+"|gate_m="+round(gate)+
             "|groundspeed="+round(horizontal_speed,1)+"|vertical_speed="+round(vertical_speed,1)+
-            "|roll_control_range="+steeringmanager:rollcontrolanglerange+"|high_energy="+high_energy_approach).
+            "|roll_control_range="+steeringmanager:rollcontrolanglerange+"|high_energy="+high_energy_approach+
+            "|commit_height_m="+round(commit_height)+"|pad_clearance_m="+round(atm_duna_ground_clearance())+
+            "|flip_reach_m="+round(flip_reach)).
         set atm_land["pitch_up_start_ut"] to time:seconds.
         atm_duna_set_phase("pitch_up", brake_reason).
     }
-    if atm_land["phase"] = "pitch_up" and facing_up >= 0.6 and
-        (automatic_pad or atm_land["pitch_target"] >= 90) {
+    local assisted_flip is not automatic_pad or atm_land["assisted_flip"].
+    local split_flip is automatic_pad and atm_land["assisted_flip"] and atm_land["split_s"].
+    local flip_goal is 90.
+    local flip_facing is 0.6.
+    if split_flip { set flip_goal to 205. set flip_facing to 0.3. }
+    // Yaw turn-around: swing the nose to the retrograde heading at a modest pitch and stay
+    // upright. The pitch-over-the-top flip zoomed the level-flight commit 8 km up (flights
+    // 270 and 272) and tumbled the craft tail-first in the stop (flights 266, 268).
+    local yaw_flip is automatic_pad and atm_land["assisted_flip"] and atm_land["yaw_flip"] and not split_flip.
+    local retro_flat is vxcl(local_up, atm_land["turn_roof"]):normalized.
+    local facing_retro is vdot(ship:facing:vector, retro_flat).
+    if yaw_flip { set flip_goal to 14. set flip_facing to 0.15. }
+    local flip_done is facing_up >= flip_facing and (not assisted_flip or atm_land["pitch_target"] >= flip_goal - 5).
+    if yaw_flip { set flip_done to atm_land["yaw_latched"] and facing_retro >= 0.7. }
+    if atm_land["phase"] = "pitch_up" and flip_done {
+        set atm_land["flip_end_ut"] to time:seconds.
+        atm_duna_restore_steering_ts().
         atm_duna_set_phase("brake", "upward_thrust_available").
     }
     if atm_land["phase"] = "brake" and horizontal_speed < 12 and clearance < 160 {
@@ -866,7 +1107,7 @@ function atm_duna_update {
         }
     }
     local command is atm_duna_thrust_command(translation_target, horizontal_velocity, local_up, clearance,
-        vertical_speed, gravity, thrust_accel, atm_land["phase"] = "settle", pad_outside_capture, not automatic_pad).
+        vertical_speed, gravity, thrust_accel, atm_land["phase"] = "settle", pad_outside_capture, not automatic_pad, assisted_flip and automatic_pad).
     local thrust_vector is command["acceleration"].
     if atm_land["phase"] = "pitch_up" { set thrust_vector to local_up * vdot(thrust_vector,local_up). }
     local thrust_direction is thrust_vector:normalized.
@@ -876,18 +1117,61 @@ function atm_duna_update {
     if atm_land["phase"] = "settle" {
         set roof_reference to heading(runway_heading, 0):vector * -1.
     }
+    if split_flip and atm_land["phase"] = "brake" and atm_land["flip_end_ut"] > 0 {
+        // The split-S ends upright with the roof up and forward. Turn it to the landing
+        // roll reference slowly instead of asking for the roll at once.
+        local inbound_ref is vxcl(local_up,-atm_land["turn_roof"]):normalized.
+        local roof_end is local_up * (-cos(flip_goal)) + inbound_ref * (-sin(flip_goal)).
+        local roof_blend is max(0, min(1, (time:seconds - atm_land["flip_end_ut"]) / 20)).
+        set roof_reference to (roof_end * (1 - roof_blend) + atm_land["turn_roof"] * roof_blend):normalized.
+    }
+    if yaw_flip and atm_land["phase"] = "brake" { set roof_reference to local_up. }
     if abs(vdot(thrust_direction,roof_reference)) > 0.999 { set roof_reference to local_up. }
     set dap["str_mode"] to "vector".
     local attitude_command is lookdirup(thrust_direction, roof_reference).
     local pitch_up_command is -1.
-    if atm_land["phase"] = "pitch_up" and not automatic_pad {
+    if atm_land["phase"] = "pitch_up" and assisted_flip {
         // Flight 621 tumbled after an immediate upright command from a
         // banked glide. Roll onto the pitch plane while pitching progressively.
-        set atm_land["pitch_target"] to changeRate(atm_land["pitch_target"],90,min(0.1,max(0,dap["dt"])),9).
+        local flip_rate is 9.
+        if split_flip or yaw_flip { set flip_rate to 14. }
+        set atm_land["pitch_target"] to changeRate(atm_land["pitch_target"],flip_goal,min(0.1,max(0,dap["dt"])),flip_rate).
         set pitch_up_command to atm_land["pitch_target"].
         local inbound_vector is vxcl(local_up,-atm_land["turn_roof"]):normalized.
-        set attitude_command to lookdirup(inbound_vector*cos(pitch_up_command)+local_up*sin(pitch_up_command),
-            local_up*cos(pitch_up_command)-inbound_vector*sin(pitch_up_command)).
+        if yaw_flip {
+            // Knife-edge turn: roll onto the side, then swing the nose round the horizon with the
+            // elevators. It is the over-the-top flip rotated about the flight path, so the lift
+            // acts sideways and cannot zoom the craft (flights 270-283 climbed 4-8 km). Yaw
+            // alone stalled at 75 deg of sideslip with the nose pitching up (flights 275-282).
+            local lat_probe is angleaxis(10, local_up) * inbound_vector.
+            local lateral is vxcl(inbound_vector, lat_probe - inbound_vector):normalized.
+            local face_flat is vxcl(local_up, ship:facing:vector):normalized.
+            local swing_now is arctan2(vdot(face_flat, lateral), vdot(face_flat, inbound_vector)).
+            if swing_now >= 120 { set atm_land["yaw_latched"] to true. }
+            local swing_target is 0.
+            if vdot(ship:facing:topvector, lateral) > 0.85 { set atm_land["swing_started"] to true. }
+            if atm_land["swing_started"] { set swing_target to min(180, max(60, swing_now + 90)). }
+            if atm_land["yaw_latched"] { set swing_target to 180. }
+            // Roll onto the side at 30 deg/s: a step command overshot to 146 deg (flight 286).
+            local roll_cmd is min(90, 30 * max(0, time:seconds - atm_land["pitch_up_start_ut"])).
+            local roll_roof is (local_up*cos(roll_cmd) + lateral*sin(roll_cmd)):normalized.
+            local nose_flat is inbound_vector*cos(swing_target) + lateral*sin(swing_target).
+            local swing_tangent is lateral*cos(swing_target) - inbound_vector*sin(swing_target).
+            set pitch_up_command to swing_target.
+            if atm_land["yaw_latched"] {
+                set attitude_command to lookdirup(nose_flat*cos(14)+local_up*sin(14), local_up).
+            } else {
+                if atm_land["swing_started"] { set attitude_command to lookdirup(nose_flat*cos(3)+local_up*sin(3), swing_tangent). }
+                else { set attitude_command to lookdirup(nose_flat*cos(3)+local_up*sin(3), roll_roof). }
+            }
+        } else if split_flip {
+            // Inverted pull: the nose goes down and under the flight path, ahead of the lift.
+            set attitude_command to lookdirup(inbound_vector*cos(pitch_up_command)-local_up*sin(pitch_up_command),
+                -(local_up*cos(pitch_up_command)+inbound_vector*sin(pitch_up_command))).
+        } else {
+            set attitude_command to lookdirup(inbound_vector*cos(pitch_up_command)+local_up*sin(pitch_up_command),
+                local_up*cos(pitch_up_command)-inbound_vector*sin(pitch_up_command)).
+        }
     }
     set dap["vector"]["targetVector"] to attitude_command.
     local alignment_error is vang(ship:facing:vector, thrust_direction).
@@ -896,7 +1180,13 @@ function atm_duna_update {
     atm_duna_rcs_update(steering_error).
     // Support the descent while the nose has upward authority, even between
     // attitude targets. The alignment factor adds horizontal braking smoothly.
-    local alignment_scale is max(0, min(1, (45 - alignment_error) / 25)).
+    // Flights 266 and 268: after the flip the nose swings 40-60 deg around the thrust axis,
+    // so the 20-45 deg gate pulsed the engines 0/417 kN and left the craft without gimbal
+    // authority for 15-25 s. The automatic flow keeps the engines on through the swing.
+    local align_zero is 45.
+    local align_span is 25.
+    if automatic_pad and atm_land["assisted_flip"] { set align_zero to 75. set align_span to 30. }
+    local alignment_scale is max(0, min(1, (align_zero - alignment_error) / align_span)).
     local requested_force is ship:mass * thrust_vector:mag * alignment_scale.
     if facing_up > 0.30 and vertical_speed < command["target_vs"] {
         local upward_force is ship:mass * vdot(thrust_vector,local_up) / facing_up.
@@ -911,7 +1201,24 @@ function atm_duna_update {
     // Keep it through the brake transition until the nose is near the thrust
     // axis: without thrust, the trim returns the nose to the flight path.
     local rotation_assist is false.
-    if not automatic_pad and facing_up >= 0.17 and horizontal_speed > 40 {
+    // The nose has fallen out of the brake attitude. Without thrust there is no gimbal authority,
+    // and the speed floor and the nose-up gate kept the engines off: flight 318 fell 25 s nose
+    // down (pitch -55) to a 100 m/s sink and then spent 250 oxidizer arresting it.
+    local nose_recovery is assisted_flip and automatic_pad and atm_land["phase"] = "brake" and
+        facing_up < 0.5 and facing_up > -0.9 and alignment_error > 50.
+    // The thrust assist finishes the flip. Re-firing it at 40-100 m/s only burned
+    // oxidizer on 417 kN bursts (flights 187-189), so the stop leaves it to the gimbals.
+    local assist_floor is 40.
+    if atm_land["assisted_flip"] { set assist_floor to 110. }
+    if split_flip and atm_land["phase"] = "pitch_up" and atm_land["pitch_target"] >= 100 {
+        set rotation_assist to true.
+    } else if yaw_flip and atm_land["phase"] = "pitch_up" {
+        // Half way round (nose past the side): fire for gimbal authority and braking, but
+        // never add climb to a level-flight commit.
+        set rotation_assist to facing_retro > 0 and facing_up >= 0.1 and horizontal_speed > assist_floor and vertical_speed < 5.
+    } else if nose_recovery {
+        set rotation_assist to true.
+    } else if assisted_flip and facing_up >= 0.17 and horizontal_speed > assist_floor {
         if atm_land["phase"] = "pitch_up" {
             set rotation_assist to atm_land["pitch_target"] >= 90 and facing_up < 0.6.
         } else if atm_land["phase"] = "brake" {
@@ -920,8 +1227,26 @@ function atm_duna_update {
     }
     if rotation_assist {
         // Flight 579 completed the flip at 54% throttle; more only adds climb.
-        set requested_force to max(requested_force, 0.5 * landing_powered_axial).
+        // The RAPIERs gimbal and the NERVs do not: fire them once the flip is half over
+        // for control authority (the pilot's hand-flown approaches did the same).
+        if split_flip { set requested_force to max(requested_force, 0.6 * landing_powered_axial). }
+        else if yaw_flip and atm_land["phase"] = "pitch_up" { set requested_force to max(requested_force, 0.3 * landing_powered_axial). }
+        // A third of the axial thrust in the brake (flights 317-321) left too little gimbal
+        // authority: the nose swung 100-125 deg off the thrust axis at 4 km and the sink grew to 90 m/s.
+        else { set requested_force to max(requested_force, 0.5 * landing_powered_axial). }
+        // A flip from level flight has no sink to absorb the assist: flights 270 and 272
+        // zoomed 8 km up on 417 kN at 30-50 deg pitch. Keep the vertical component at the weight.
+        if vertical_speed > -30 and not split_flip {
+            // Holding the vertical component at the weight left nothing to stop the zoom: flight
+            // 300 climbed at +40-70 m/s for 60 s on 360-400 kN bursts, 270 oxidizer. While climbing,
+            // let gravity take the climb back.
+            local climb_share is max(0.35, min(1, 1 - vertical_speed / 50)).
+            set requested_force to min(requested_force, climb_share * ship:mass * gravity / max(0.25, facing_up)).
+        }
     }
+    // The engines sit below the centre of mass: thrust before the nose is half way round
+    // pitched the yaw turn up to 58 deg and unwound it (flight 275).
+    if yaw_flip and atm_land["phase"] = "pitch_up" and not rotation_assist { set requested_force to 0. }
     if rotation_assist <> atm_land["rotation_assist"] {
         set atm_land["rotation_assist"] to rotation_assist.
         local assist_elapsed is -1.
@@ -932,10 +1257,26 @@ function atm_duna_update {
             "|fpa="+round(arctan2(vertical_speed,max(1,horizontal_speed)),1)+"|agl="+round(clearance)+
             "|gs="+round(horizontal_speed,1)+"|vs="+round(vertical_speed,1)+"|force_kn="+round(requested_force,1)).
     }
+    // From half way round the NERVs stay at full thrust until landing: they cost no
+    // oxidizer, and below the weight they cannot climb the craft.
+    if split_flip and (atm_land["phase"] = "brake" or atm_land["phase"] = "settle" or
+        atm_land["phase"] = "pitch_up" and atm_land["pitch_target"] >= 90) {
+        set requested_force to max(requested_force, 112).
+    }
+    // The NERVs cost no oxidizer and cannot lift the craft alone; run them whenever the nose
+    // has a braking component so the stop does not coast between RAPIER bursts.
+    if automatic_pad and atm_land["assisted_flip"] and atm_land["phase"] = "brake" and alignment_error < 75 and vertical_speed < -3 {
+        // Not the full 117 kN: a NERV held at 99% for 110 s exploded during the arrest (flight 315).
+        set requested_force to max(requested_force, 110).
+    }
     local force_dt is min(0.25,max(0,time:seconds - atm_land["force_ut"])).
     set atm_land["force_ut"] to time:seconds.
     set atm_land["force_applied"] to changeRate(atm_land["force_applied"],requested_force,force_dt,landing_powered_axial * 1.5).
-    if facing_up <= 0.10 { set atm_land["force_applied"] to 0. }
+    // The split-S points the nose down and under for most of the turn, so the
+    // nose-up gate would hold the NERV assist off until the flip is over (the
+    // engines lit late). Let it through once the nose has swung past the side.
+    local split_assist_open is split_flip and atm_land["phase"] = "pitch_up" and atm_land["pitch_target"] >= 90.
+    if facing_up <= 0.10 and not split_assist_open and not nose_recovery { set atm_land["force_applied"] to 0. }
     local applied_fraction is atm_duna_apply_thrust(atm_land["force_applied"], command["target_vs"]).
     set Lastest_status to "Duna: " + atm_land["phase"] + " | AGL " + round(clearance) +
         " | GS " + round(horizontal_speed) + " | pad " + round(pad_range) + " m".

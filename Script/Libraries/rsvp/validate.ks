@@ -11,10 +11,15 @@ local delegates is lex(
     "search_duration", list("default", validate_scalar(4)),
     "search_interval", list("default", validate_scalar(5)),
     "max_time_of_flight", list("default", validate_scalar(6)),
-    "final_orbit_periapsis", list(100000, validate_scalar(7)),
+    "final_orbit_periapsis", list("default", validate_scalar(7)),
     "final_orbit_type", list("circular", validate_list(8, list("circular", "elliptical", "none"))),
     "final_orbit_orientation", list("prograde", validate_list(9, list("prograde", "polar", "retrograde"))),
-    "cleanup_maneuver_nodes", list(true, validate_boolean(10))
+    "cleanup_maneuver_nodes", list(true, validate_boolean(10)),
+    // false: the search ignores the arrival burn (aerobraking, flyby)
+    "count_arrival", list(true, validate_boolean(11)),
+    // Called during the search with the fraction done and a text for the pilot.
+    // The search stops when it returns true.
+    "progress", list("none", validate_delegate(12))
 ).
 
 // Collect valid options into "settings" and error messages into "problems".
@@ -160,6 +165,11 @@ local function validate_options {
         problem(303, "Option " + to_string(found) + " not recognised").
     }
 
+    // Nothing below works without a destination.
+    if not destination:istype("body") and not destination:istype("vessel") {
+        return.
+    }
+
     // For each setting use either provided option or sensible default.
     for key in delegates:keys {
         local default_value is delegates[key][0].
@@ -167,6 +177,9 @@ local function validate_options {
 
         if options:haskey(key) {
             validate_option(key, options[key], setting, problem).
+        }
+        else if key = "final_orbit_periapsis" {
+            setting(key, choose rsvp:default_periapsis(destination) if destination:istype("body") else 0).
         }
         else {
             setting(key, default_value).
@@ -185,6 +198,21 @@ local function validate_boolean {
         }
         else {
             problem(code, "Option '" + key + "' is '" + value + "', expected boolean").
+        }
+    }.
+}
+
+local function validate_delegate {
+    parameter code.
+
+    return {
+        parameter key, value, setting, problem.
+
+        if value:istype("delegate") {
+            setting(key, value).
+        }
+        else {
+            problem(code, "Option '" + key + "' is '" + value + "', expected delegate").
         }
     }.
 }

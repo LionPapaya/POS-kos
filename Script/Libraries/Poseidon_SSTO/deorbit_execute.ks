@@ -1,5 +1,7 @@
 // Caller loads lib_vacstr, selects NERV, and grants exclusive control ownership.
-// No staging or engine selection. Bounded coast warp only after alignment. Failed nodes remain available for review.
+// No staging or engine selection. The coast is the shared pos_node_coast; the
+// admission checks, guards and burn here are the deorbit's own. Failed nodes
+// remain available for review.
 function deorbit_execute_mode {
     if not (defined Reentry_mode) { return "unknown". }
     if Reentry_mode = "auto" { return "auto". }
@@ -18,6 +20,16 @@ function deorbit_execute_guard {
     if sample["burning"] and sample["stalled"] > 5 { return "no_progress". }
     if sample["burning"] and sample["unpowered"] > 2 { return "lost_thrust". }
     return "".
+}
+
+// Every way the pilot or another program can take the deorbit away.
+function deorbit_execute_cancelled {
+    parameter initial_step.
+    if defined abort_flag { if abort_flag { return true. } }
+    if defined running { if not running { return true. } }
+    if defined step { if step <> initial_step { return true. } }
+    if defined dap { if dap["dap_mode"] <> "auto" { return true. } }
+    return false.
 }
 
 function deorbit_execute {
@@ -47,8 +59,8 @@ function deorbit_execute {
     set reason to "".
     if ship:availablethrust <= 0 or ship_isp() <= 0 { set reason to "no_thrust". }
     if reason = "" {
-        // half_burn_time uses maxThrust; correct for selected/thrust-limited engines.
-        set half_time to half_burn_time(maneuver)*ship:maxthrust/ship:availablethrust.
+        // half_burn_time uses maxThrust; these are the lit, thrust-limited engines.
+        set half_time to calculate_burn_time(remaining_dv/2,ship_isp(),ship:availablethrust).
         set duration to calculate_burn_time(remaining_dv,ship_isp(),ship:availablethrust).
         // First failed admission sticks. A later fuel check must not hide it.
         if reason = "" and (duration <= 0 or duration > 600) { set reason to "invalid_duration". }
@@ -61,27 +73,55 @@ function deorbit_execute {
         }
     }
     local evidence is lex("phase","aligning","next_sample",0,"remaining_dv",remaining_dv,"burn_seen",false).
-    local next_ui_ut is 0.
+    local next_ui_real is 0.
     local burning is false.
     local burn_started is -1.
     local progress_ut is time:seconds.
     local best_dv is remaining_dv.
     local powered_ut is time:seconds.
     local burn_command is 0.
-    local deadline is maneuver:eta+duration*2+30.
+    // Room for one engine of two and a reduced throttle.
+    local deadline is maneuver:eta+duration*5+60.
+    local thrust_seen is ship:availablethrust.
     flight_log_event("deorbit_execute_start","dv="+remaining_dv+"|half_burn_s="+half_time+"|duration_s="+duration+"|mode="+deorbit_execute_mode()).
+    // UI work never owns flight controls. Keep orbital waiting visible.
+    local refresh_ui is {
+        if defined Lastest_status {
+            set Lastest_status to "Deorbit ETA "+round(maneuver:eta,1)+" s; remaining "+round(remaining_dv,1)+" m/s".
+        }
+        update_readouts().
+        update_reentry_gui().
+        flight_log_tick("reentry","Deorbit",evidence["phase"]).
+        // Real time: under warp a game second passes in every loop.
+        set next_ui_real to kuniverse:realtime+1.
+    }.
     if reason = "" {
-        sas off.
-        lock steering to steering_vector.
+        local coast_guard is {
+            return deorbit_execute_guard(lex("cancelled",deorbit_execute_cancelled(initial_step),"owned",true,"edited",false,
+                "available",ship:availablethrust,"fuel",ship:liquidfuel,"elapsed",time:seconds-started_ut,
+                "deadline",deadline,"burning",false,"stalled",0,"unpowered",0)).
+        }.
+        local coast_tick is {
+            parameter coast_phase, pointing_error.
+            flight_log_maneuver_observe(maneuver,half_time,evidence,true).
+            if kuniverse:realtime >= next_ui_real { refresh_ui:call(). }
+        }.
+        local coast is pos_node_coast(maneuver,half_time,lex("guard",coast_guard,"tick",coast_tick,
+            "burn_s",duration,"title","Deorbit burn")).
+        set reason to coast["reason"].
+        if reason = "pilot_abort" { set reason to "cancelled". }
+        if coast["ok"] {
+            set burning to true.
+            set burn_started to time:seconds.
+            set progress_ut to time:seconds.
+            set powered_ut to time:seconds.
+            lock steering to steering_vector.
+        }
     }
     until reason <> "" {
         set owned to false.
         if hasnode { set owned to nextnode = maneuver. }
-        local cancelled is false.
-        if defined abort_flag { if abort_flag { set cancelled to true. } }
-        if defined running { if not running { set cancelled to true. } }
-        if defined step { if step <> initial_step { set cancelled to true. } }
-        if defined dap { if dap["dap_mode"] <> "auto" { set cancelled to true. } }
+        local cancelled is deorbit_execute_cancelled(initial_step).
         local edited is false.
         if owned {
             set edited to abs(maneuver:time-node_ut) > 0.01 or abs(maneuver:prograde-node_prograde) > 0.01 or
@@ -97,46 +137,18 @@ function deorbit_execute {
             else {
                 local alignment_error is vang(ship:facing:vector,maneuver:deltav).
                 set burn_command to 0.
-                local coast_warp is 0.
-                local ignition_eta is maneuver:eta-half_time.
-                if not burning and alignment_error < 2 {
-                    if ignition_eta > 180 { set coast_warp to 1. }
-                    if ignition_eta > 400 { set coast_warp to 2. }
-                    if ignition_eta > 1000 { set coast_warp to 3. }
-                    if ignition_eta > 3000 { set coast_warp to 4. }
-                    if ignition_eta > 20000 { set coast_warp to 5. }
-                }
-                if warp <> coast_warp { set warp to coast_warp. }
-                if not burning and maneuver:eta <= half_time {
-                    if alignment_error > 2 { set reason to "not_aligned". }
-                    else {
-                        set burning to true.
-                        set burn_started to time:seconds.
-                        set progress_ut to time:seconds.
-                        set powered_ut to time:seconds.
-                    }
-                }
-                if burning {
-                    if alignment_error > 10 { set reason to "alignment_lost". }
-                    else { set burn_command to min(1,remaining_dv*ship:mass/ship:availablethrust/0.5). }
-                    if remaining_dv < best_dv-0.05 { set best_dv to remaining_dv. set progress_ut to time:seconds. }
-                    if ship:thrust > ship:availablethrust*burn_command*0.1 { set powered_ut to time:seconds. }
-                    if time:seconds-burn_started > duration*2+10 { set reason to "burn_timeout". }
-                    set evidence["burn_seen"] to true.
-                }
+                if warp > 0 { set warp to 0. }
+                if alignment_error > 10 { set reason to "alignment_lost". }
+                else { set burn_command to min(1,remaining_dv*ship:mass/ship:availablethrust/0.5)*pos_node_thrust_share(alignment_error). }
+                set thrust_seen to pos_node_watch_thrust(thrust_seen,remaining_dv).
+                if remaining_dv < best_dv-0.05 { set best_dv to remaining_dv. set progress_ut to time:seconds. }
+                if ship:thrust > ship:availablethrust*burn_command*0.1 { set powered_ut to time:seconds. }
+                if time:seconds-burn_started > duration*5+40 { set reason to "burn_timeout". }
+                set evidence["burn_seen"] to true.
                 if reason = "" { lock throttle to burn_command. }
             }
             flight_log_maneuver_observe(maneuver,half_time,evidence,true).
-            // UI work never owns flight controls. Keep orbital waiting visible.
-            if time:seconds >= next_ui_ut {
-                if defined Lastest_status {
-                    set Lastest_status to "Deorbit ETA "+round(maneuver:eta,1)+" s; remaining "+round(remaining_dv,1)+" m/s".
-                }
-                update_readouts().
-                update_reentry_gui().
-                flight_log_tick("reentry","Deorbit",evidence["phase"]).
-                set next_ui_ut to time:seconds+1.
-            }
+            if kuniverse:realtime >= next_ui_real { refresh_ui:call(). }
         }
         if reason = "" { wait 0.05. }
     }

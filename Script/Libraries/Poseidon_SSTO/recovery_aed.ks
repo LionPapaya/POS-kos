@@ -1,7 +1,9 @@
 // AED prediction and screening services. The flight executive stays in Orbit Main.
 // These functions never issue steering, engine, logger or warp commands.
 function recovery_aed_config {
-    return lex("capture_speed",330,"maximum_capture_speed",350,
+    // Airbrakes opened at 1890 m/s, 30 km up, burned off within ten seconds and the craft tumbled (flight 894). At 1600 m/s,
+    // 18 km up, it took two seconds and the craft broke up (898). At 1300 m/s that low the heating is that of 881, which kept them.
+    return lex("capture_speed",330,"maximum_capture_speed",350,"airbrake_maximum_speed",1300,
         "minimum_capture_height",2500,"maximum_capture_height",12000,
         "capture_fraction",0.6,"capture_altitude_tolerance",700,
         "capture_distance",6000,"capture_heading",20,"capture_bank",15,
@@ -101,7 +103,7 @@ function recovery_aed_powered_command {
     }
     // Brakes shed excess energy without commanding a lofting 20-degree AoA.
     local brake_value is dynamic_pressure > 0.1 and
-        speed_value > config_AED["maximum_capture_speed"] and clearance > config_AED["minimum_clearance"] and
+        speed_value > config_AED["maximum_capture_speed"] and speed_value < config_AED["airbrake_maximum_speed"] and clearance > config_AED["minimum_clearance"] and
         (clearance > config_AED["minimum_capture_height"]+config_AED["minimum_clearance"] or
          sink_value >= -config_AED["capture_sink"]).
     local throttle_value is max(0,min(1,(config_AED["capture_speed"]-speed_value)/config_AED["powered_speed_band"])).

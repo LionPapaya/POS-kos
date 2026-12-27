@@ -7,6 +7,7 @@ RUNONCEPATH("0:/Libraries/Poseidon_SSTO/craft_Poseidon_SSTO.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/control.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/contingency.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/flight_log.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/heat.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/entry_guid.ks").
 RUNONCEPATH("0:/Libraries/lib_vacstr.ks").
@@ -98,6 +99,13 @@ function reentry_ground_complete {
     return contact = "LANDED" and ground_speed < 1.
 }
 
+// Afloat never becomes LANDED. A skip or a wing in the water at speed does not
+// count: the craft must lie in the water for a while.
+function reentry_water_complete {
+    parameter contact, ground_speed, afloat_s.
+    return contact = "SPLASHED" and ground_speed < 5 and afloat_s >= 5.
+}
+
 // Powered arrivals hand over from entry directly to their landing profile.
 function reentry_begin_terminal_phase {
     if defined landing_method and landing_method = "powered" {
@@ -130,6 +138,11 @@ if not SHIP:BODY:atm:exists {
     print "For an airless body run 0:/Poseidon_SSTO/Poseidon_SSTO_Vacuum_Landing.ks.".
 }else{
 flight_log_begin("reentry").
+heat_start().
+heat_entry_mass_check().
+// Flight-test hook: inert unless 0:/POS_engine_faults.txt exists. Here its times count from the entry interface.
+local entry_fault_origin is -1.
+if not(reentry_preserve_propulsion) { engine_fault_test_load(). }
 if not(defined recovery_result) {
     global recovery_result is lex("complete",false,"success",false,"reason","running").
 }else{
@@ -165,6 +178,8 @@ global basice_reentry_guidance is false.
 global entry_attitude_initialized is false.
 global entry_rejected_runways is lexicon().
 global deorbit_scan_active is false.
+global deorbit_low_fuel is false.
+global entry_trim_done is false.
 global reentry_selected_site_locked is false.
 // Kerbin may still search for a better runway until the deorbit burn locks
 // the site. Other bodies keep the site selected in the return GUI.
@@ -179,6 +194,7 @@ global landing_wheel_heading is 0.
 global landing_wheel_steering is false.
 global landing_roll_settling is false.
 global landing_contact_time is -1.
+global landing_water_since is -1.
 global landing_committed_once is false.
 global landing_preflare_brakes is false.
 global entry_reference_time is -1.
@@ -208,7 +224,15 @@ global team_handoff_transition_active is false.
 global team_handoff_transition_start is 0.
 global team_handoff_start_aoa is 0.
 global team_handoff_start_bank is 0.
-if not reentry_preserve_propulsion { dap:setup(). }
+if not reentry_preserve_propulsion {
+    dap:setup().
+    // An ascent ends with the DAP off, and the main menu may leave it off or in CSS. Starting this
+    // program asks it to fly: without this the deorbit counted as cancelled (flight 803).
+    if dap["dap_mode"] <> "auto" {
+        flight_log_event("entry_dap_armed","previous="+dap["dap_mode"]).
+        set dap["dap_mode"] to "auto".
+    }
+}
 if reentry_preserve_propulsion and step = "TEAM" {
     set team_handoff_start_aoa to dap["aoa"]["smooth_target_aoa"].
     set team_handoff_start_bank to dap["aoa"]["smooth_target_bank"].
@@ -259,11 +283,24 @@ until running = false{
     }
     // A failed escape can still touch down on the landing run. Reclaim
     // rollout before DAP/GPWS applies another powered flight command.
-    if landing_committed_once and dap["dap_mode"] = "auto" and step <> "end" and
+    // The first approach can be rejected before any landing was committed, so
+    // a go-around counts too: its climbout throttle would hold on the ground.
+    if (landing_committed_once or (step = "TEAM" and defined terminal_route and terminal_route["phase"] = "go_around")) and
+       dap["dap_mode"] = "auto" and step <> "end" and
        (landing_ground_contact_seen or ship:status = "LANDED" or ship:status = "SPLASHED") {
         if step <> "landing" {
             flight_log_event("landing_contact_after_escape","from="+step+
+                "|phase="+terminal_route["phase"]+"|reason="+terminal_route["go_around_reason"]+
+                "|committed="+landing_committed_once+"|status="+ship:status+
+                "|runway_height="+round(ship:altitude-runway_altitude,1)+
+                "|cross_track="+round(terminal_route["geometry"]["cross_track"],1)+
+                "|throttle_from="+round(dapthrottle,2)+"|throttle_to=0"+
                 "|vertical_speed="+round(ship:verticalspeed,2)+"|airspeed="+round(ship:airspeed,1)).
+        }
+        if not landing_committed_once {
+            // The landing handoff never ran: do its latch and its valve cutoff here.
+            set landing_committed_once to true.
+            abort_set_fuel_dump(false).
         }
         set step to "landing".
         if defined terminal_airbrake_actuator { glide_airbrake_restore_full(terminal_airbrake_actuator). }
@@ -273,6 +310,15 @@ until running = false{
         set terminal_route_debug["landing_pullup_active"] to false.
         set dapthrottle to 0.
         brakes on.
+    }
+    // After the landing the bay belongs to the pilot again.
+    if step <> "end" and ship:status <> "LANDED" and ship:status <> "SPLASHED" {
+        cargo_bays_close(step).
+        // In orbit the panels keep their sun until the deorbit burn is done.
+        if step <> "Deorbit" or ship:altitude < ship:body:atm:height+10000 { deployables_fold("return"). }
+        fuel_feed_update(step).
+        // The other bodies size their approach speed themselves (landing_speed_scale).
+        if body_breathable() { elevon_limit_update(AVES["TerminalRoute"]["ElevonLimit"]). }
     }
     update_readouts().
     if entry_attitude_initialized and step:startswith("reentry_") {
@@ -663,7 +709,8 @@ until running = false{
                     "|distance="+round(team_target_distance,1)+"|closest_distance="+round(entry_team_closest_distance,1)+
                     "|altitude="+round(ship:altitude,1)+"|target_altitude="+round(Team_interface["target_altitude"],1)+
                     "|airspeed="+round(ship:airspeed,1)+"|vertical_speed="+round(ship:verticalspeed,2)+
-                    "|start_aoa="+round(team_handoff_start_aoa,2)+"|start_bank="+round(team_handoff_start_bank,2)).
+                    "|start_aoa="+round(team_handoff_start_aoa,2)+"|start_bank="+round(team_handoff_start_bank,2)+
+                    "|root_ahead_m="+round(vdot(ship:rootpart:position,ship:facing:vector),3)).
                 set entry_display_prediction_path to entry_display_empty_path("team_handoff").
                 reentry_begin_terminal_phase().
             }
@@ -888,7 +935,7 @@ until running = false{
         local desired_vs is landing_config["approach_vertical_speed"].
         local landing_corridor_floor is -999.
         local preflare_command is lex("runway_flare_vs",landing_config["touchdown_vertical_speed"],
-            "touchdown_aim",0,"touchdown_time",0,"safe_sink",0).
+            "touchdown_aim",0,"touchdown_time",0,"safe_sink",0,"flare_acceleration",0).
         if not landing_ground_contact_seen and ship:status = "FLYING" {
             if landing_preflare_active and not landing_flare_started and
                alt_ovr_runway > landing_config["flare_start_altitude"] {
@@ -970,7 +1017,8 @@ until running = false{
                     "|target_vertical_speed="+round(desired_vs,2)+
                     "|touchdown_aim="+round(preflare_command["touchdown_aim"],1)+
                     "|touchdown_time="+round(preflare_command["touchdown_time"],2)+
-                    "|safe_sink="+round(preflare_command["safe_sink"],2)).
+                    "|safe_sink="+round(preflare_command["safe_sink"],2)+
+                    "|flare_acceleration="+round(preflare_command["flare_acceleration"],2)).
             }
             set flare_fraction to max(terminal_route_debug["landing_flare_fraction"],flare_command["fraction"]).
         }
@@ -1120,6 +1168,31 @@ until running = false{
         set terminal_route_debug["brake_reason"] to brake_reason.
         set terminal_route_debug["airbrake"] to landing_brake_command.
         if landing_brake_command { brakes on. } else { brakes off. }
+        if ship:status = "SPLASHED" {
+            if landing_water_since < 0 {
+                set landing_water_since to time:seconds.
+                flight_log_event("landing_water_contact","ground_speed="+round(ship:groundspeed,1)+
+                    "|vertical_speed="+round(ship:verticalspeed,2)+
+                    "|along_track="+round(terminal_route_debug["along_track"],1)+
+                    "|cross_track="+round(terminal_route_debug["cross_track"],1)+"|throttle="+round(dapthrottle,2)).
+            }
+            local afloat_s is time:seconds-landing_water_since.
+            if reentry_water_complete(ship:status,ship:groundspeed,afloat_s) {
+                set recovery_result to lex("complete",true,"success",false,"reason","water_landing").
+                flight_log_event("landing_outcome","success=False|reason=water_landing|along_track="+
+                    round(terminal_route_debug["along_track"],1)+
+                    "|cross_track="+round(terminal_route_debug["cross_track"],1)+
+                    "|height="+round(alt_ovr_runway,1)+"|afloat_s="+round(afloat_s,1)+
+                    "|ground_speed="+round(ship:groundspeed,1)).
+                if reentry_preserve_propulsion {
+                    set abort_state["active"] to false.
+                    set abort_state["result"] to lex("success",false,"reason","water_landing").
+                    flight_log_event("recovery_outcome","mode="+abort_state["mode"]+"|success=False|reason=water_landing").
+                }
+                set step to "end".
+                log_status("Runway landing failed: in the water").
+            }
+        } else { set landing_water_since to -1. }
         // A momentary stall or a bounce can have near-zero airspeed while
         // still airborne.  Only wheel contact is a valid terminal condition.
         if reentry_ground_complete(ship:status,ship:groundspeed) {
@@ -1244,7 +1317,7 @@ until running = false{
             entry_nominal_energy_height(ship:altitude,ship:airspeed),
             entry_display_range_remaining
         ).
-    }
+    } else { return_display_work(). }
     if reentry_preserve_propulsion and abort_state["mode"] <> "contingency_abort" and
        abort_state["phase"] <> step {
         flight_log_event("recovery_phase","mode="+abort_state["mode"]+
@@ -1252,6 +1325,12 @@ until running = false{
         set abort_state["phase"] to step.
         set abort_state["phase_entered"] to time:seconds.
     }
+    if not reentry_preserve_propulsion {
+        if entry_fault_origin < 0 and ship:altitude < ship:body:atm:height { set entry_fault_origin to time:seconds. }
+        engine_fault_test_tick(entry_fault_origin).
+        engine_fault_test_mark().
+    }
+    heat_update().
     flight_log_tick("reentry",step,substep).
     wait 0.
 }

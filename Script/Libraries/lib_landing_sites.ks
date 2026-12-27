@@ -798,7 +798,11 @@ function landing_duna_brake_gate {
 // 19.6 km against a 19.0 km prediction, so this is a usable model.
 function landing_duna_stop_distance {
     parameter horizontal_speed, thrust_accel.
-    return horizontal_speed * landing_duna_turn_seconds() + horizontal_speed^2 / (2 * max(1, 0.50 * thrust_accel)).
+    local thrust_model is horizontal_speed * landing_duna_turn_seconds() + horizontal_speed^2 / (2 * max(1, 0.50 * thrust_accel)).
+    // Above about 230 m/s the flip does not finish before the craft tumbles
+    // and the tumble sets the distance. Flights 150-173 measured 10 km from 238 m/s,
+    // 26 km from 383 m/s and 42-47 km from 522 m/s, a steady 0.17 x speed squared.
+    return max(thrust_model, 0.172 * horizontal_speed^2).
 }
 
 // Where the braking burn will start, and so where a pad has to be. The commit
@@ -864,6 +868,9 @@ function landing_duna_survey_impact {
                 local range_error is craft_range - target_m.
                 if range_error < 0 { set score to landing_strip_score(strip) - 0.3 * range_error. }
                 else { set score to landing_strip_score(strip) + 0.1 * range_error. }
+                // Sideways offset costs a translation burn at the end: flights 229-230 started
+                // the stop 1.1 km off the line and spent 600-670 oxidizer.
+                set score to score + 0.3 * abs(candidate["cross"]).
             }
             if score < best["score"] {
                 set best to lex("valid",true,"surveyed",best["surveyed"],"score",score,

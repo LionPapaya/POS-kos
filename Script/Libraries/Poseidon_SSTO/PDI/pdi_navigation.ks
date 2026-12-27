@@ -48,13 +48,13 @@ function pdi_future_state {
 
 function pdi_node_raw_state {
     parameter maneuver, ut.
-    // POSITIONAT(SHIP,ut) deliberately ignores maneuver nodes.  Start at the
-    // node's unburned state, apply its displayed delta-v, then propagate the
+    // VELOCITYAT(SHIP,ut) at the node's own time already holds its delta-v.  Start
+    // just before the node, apply the displayed delta-v, then propagate the
     // resulting two-body arc.  This keeps deorbit targeting tied to exactly
     // the node the pilot reviews in the map.
     if ut < maneuver:time { return lex("valid",false,"reason","before_maneuver"). }
     local node_position is positionat(ship,maneuver:time)-ship:body:position.
-    local vel is velocityat(ship,maneuver:time):orbit+maneuver:deltav.
+    local vel is velocityat(ship,maneuver:time-0.01):orbit+maneuver:deltav.
     local duration is ut-maneuver:time.
     local steps is max(12,min(120,floor(duration/30)+1)).
     local propagated is pdi_coast(node_position,vel,duration,ship:body:mu,steps).
@@ -301,16 +301,25 @@ function pdi_trim_periapsis {
 
 function pdi_node_radius_crossing {
     parameter maneuver, radius.
-    // Node:orbit supplies the patched periapsis time.  Bracket only the
-    // descending leg from the burn to that periapsis, then refine using the
-    // actual node delta-v above.
+    // Bracket only the descending leg from the burn to the periapsis, then refine
+    // using the actual node delta-v above. The periapsis time comes from the state
+    // after the burn: around Gilly NODE:ORBIT:ETA did not bracket it (flight 846).
     local left_ut is maneuver:time+0.1.
-    local right_ut is time:seconds+maneuver:orbit:eta:periapsis.
-    if right_ut <= left_ut { return -1. }
+    local burnt_state is pdi_node_raw_state(maneuver,left_ut).
+    if not burnt_state["valid"] { return -1. }
+    local fall_time is pdi_time_to_periapsis(burnt_state["r"],burnt_state["v"],ship:body:mu).
+    if fall_time <= 0 { return -1. }
+    local right_ut is left_ut+fall_time.
     pdi_planning_status("intercept","finding the descending landing-altitude crossing").
     local left_state is pdi_node_raw_state(maneuver,left_ut).
     local right_state is pdi_node_raw_state(maneuver,right_ut).
-    if not left_state["valid"] or not right_state["valid"] or left_state["r"]:mag <= radius or right_state["r"]:mag > radius { return -1. }
+    if not left_state["valid"] or not right_state["valid"] or left_state["r"]:mag <= radius or right_state["r"]:mag > radius {
+        flight_log_event("pdi_intercept_missing","radius="+round(radius)+"|start="+round(left_state["r"]:mag)+
+            "|lowest="+round(right_state["r"]:mag)+"|fall_time="+round(fall_time,1)+
+            "|node_eta="+round(maneuver:time-time:seconds,1)+"|orbit_eta="+round(maneuver:orbit:eta:periapsis,1)+
+            "|node_periapsis="+round(maneuver:orbit:periapsis)).
+        return -1.
+    }
     local iteration is 0.
     until iteration >= 26 or right_ut-left_ut < 0.02 {
         local mid_ut is (left_ut+right_ut)/2.
@@ -338,14 +347,17 @@ function pdi_find_ignition {
     parameter landing_target, vehicle, pdi_config, maneuver, earliest_ut, impact_ut, planned_mass.
     local impact_state is pdi_node_state(maneuver,impact_ut,planned_mass).
     local guess is pdi_burn_guess(impact_state,vehicle).
-    local lower_ut is max(earliest_ut,impact_ut-2*guess).
-    local upper_ut is impact_ut-max(20,0.3*guess).
+    // On a very small moon (Gilly, 17 m/s) two burn times before the ground is already below the hand-over height.
+    local handover_time is pdi_config["handover_altitude"]/max(1,impact_state["v"]:mag).
+    local lower_ut is max(earliest_ut,impact_ut-max(2*guess,8*handover_time)).
+    local upper_ut is impact_ut-max(max(20,0.3*guess),2*handover_time).
     local best is lex("valid",false,"reason","no_feasible_powered_descent","score",1e9,"attempts",0).
     if upper_ut <= lower_ut { return best. }
     // Evaluate every configured starting point.  A candidate that converges
     // first is not necessarily the best one: retain all validated candidates
     // and rank them by arrival accuracy, clearance, throttle and burn time.
-    local candidate_fractions is list(0.6,0.45,0.75,0.3,0.9).
+    // The quadratic law wants to start earlier than the shortest burn.
+    local candidate_fractions is list(0.6,0.45,0.75,0.3,0.1).
     local candidate_count is min(pdi_config["ignition_candidates"],candidate_fractions:length).
     local i is 0.
     pdi_planning_status("ignition","trying up to "+candidate_count+" nearby powered-descent candidates").
@@ -354,12 +366,16 @@ function pdi_find_ignition {
         pdi_planning_status("ignition","candidate "+(i+1)+"/"+candidate_count+"; solving powered descent").
         wait 0.
         local state is pdi_node_state(maneuver,ignition_ut,planned_mass).
-        local solve is pdi_solve(state,landing_target,vehicle,pdi_config).
+        local solve is pdi_descent_solve(state,landing_target,vehicle,pdi_config).
+        local quadratic is solve:haskey("law").
         set best["attempts"] to i+1.
         if solve["valid"] and solve["converged"] and solve["command_throttle"] <= 0.98 {
             pdi_planning_status("ignition","candidate "+(i+1)+"/"+candidate_count+" converged; validating terrain and arrival").
             // Validate at finer resolution before accepting a plan.
-            local prediction is pdi_predict_powered(state,vehicle,solve["tgo"],solve["command_throttle"],solve["lambda"],solve["lambda_dot"],solve["jol"],pdi_config["predictor_steps"]*3).
+            local prediction is solve["prediction"].
+            if not quadratic {
+                set prediction to pdi_predict_powered(state,vehicle,solve["tgo"],solve["command_throttle"],solve["lambda"],solve["lambda_dot"],solve["jol"],pdi_config["predictor_steps"]*3).
+            }
             local arrival is pdi_target_at(landing_target,ignition_ut+solve["tgo"]).
             local position_error is (prediction["r"]-arrival["r"]):mag.
             local velocity_error is (prediction["v"]-arrival["v"]):mag.
@@ -373,10 +389,16 @@ function pdi_find_ignition {
                 set j to j+1.
             }
             set clearance to min(clearance,pdi_path_clearance(coast_path,earliest_ut,pdi_config)).
-            if clearance >= pdi_config["terrain_margin"] and position_error < 100 and velocity_error < 2 {
+            // The quadratic law keeps correcting; its coarse prediction ends a few m/s off.
+            if clearance >= pdi_config["terrain_margin"] and position_error < 100 and (quadratic or velocity_error < 2) {
                 // Lower is better.  Clearance is a safety margin, while the
                 // remaining terms prefer an accurate, efficient arrival.
-                local score is position_error/100+velocity_error/2+solve["command_throttle"]+
+                local arrival_score is position_error/100+velocity_error/2.
+                if quadratic { set arrival_score to (state["mass"]-prediction["mass"])/state["mass"]*10-10. }
+                // Its plan has the thrust to spare already; UPFG has one throttle that must stay low.
+                local throttle_score is solve["command_throttle"].
+                if quadratic { set throttle_score to 0. }
+                local score is arrival_score+throttle_score+
                     max(0,pdi_config["terrain_margin"]*2-clearance)/max(1,pdi_config["terrain_margin"])+
                     solve["tgo"]/max(1,guess)*0.1.
                 flight_log_event("pdi_ignition_candidate","index="+(i+1)+"|valid=true|converged=true|score="+score+
@@ -384,7 +406,7 @@ function pdi_find_ignition {
                     "|throttle="+solve["command_throttle"]+"|ignition_ut="+ignition_ut).
                 if not best["valid"] or score < best["score"] {
                     set best to lex("valid",true,"reason","powered_descent_ready","score",score,"ignition_ut",ignition_ut,
-                        "arrival_ut",ignition_ut+solve["tgo"],"solution",solve,"clearance",clearance,
+                        "arrival_ut",ignition_ut+solve["tgo"],"impact_ut",impact_ut,"solution",solve,"clearance",clearance,
                         "position_error",position_error,"velocity_error",velocity_error,"state",state,"attempts",i+1).
                     pdi_planning_status("ignition","candidate "+(i+1)+"/"+candidate_count+" is current best; continuing evaluation").
                 }else{

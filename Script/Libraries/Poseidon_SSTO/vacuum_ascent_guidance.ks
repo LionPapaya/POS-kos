@@ -39,6 +39,35 @@ function vacuum_ascent_liftoff_pitch_ready {
     return measured_nose_up_pitch >= max(0,required_liftoff_pitch).
 }
 
+// What lifts a craft whose nose is still low: "nerv", "rapiers" or "" (stay down).
+function vacuum_ascent_shallow_thrust {
+    parameter nerv_vertical_twr, both_vertical_twr, oxidizer_left, ascent_config.
+    if nerv_vertical_twr >= ascent_config["shallow_liftoff_twr"] { return "nerv". }
+    if both_vertical_twr >= ascent_config["shallow_rapier_twr"] and
+       oxidizer_left >= ascent_config["shallow_rapier_oxidizer"] { return "rapiers". }
+    return "".
+}
+
+// Reason to turn those RAPIERs off after the liftoff, or "". On NERVs alone the craft first loses climb speed, until
+// the nose is up at the pitch where they hold the weight; the climb must last that long at the present turn rate.
+function vacuum_ascent_shallow_release {
+    parameter nerv_twr, nose_up_pitch, turn_rate, vertical_speed, gravity, oxidizer_left, ascent_config.
+    if oxidizer_left < 1 { return "oxidizer_gone". }
+    if turn_rate >= ascent_config["shallow_release_turn_rate"] { return "turning_fast". }
+    local balance_pitch is arcsin(min(1,ascent_config["shallow_release_twr"]/max(0.001,nerv_twr))).
+    local turn_time is max(0,balance_pitch-nose_up_pitch)/max(ascent_config["shallow_turn_rate"],turn_rate).
+    local mean_share is vacuum_ascent_vertical_twr(nerv_twr,(nose_up_pitch+balance_pitch)/2).
+    local speed_loss is gravity*turn_time*max(0,1-mean_share).
+    if vertical_speed >= ascent_config["shallow_release_climb"]+speed_loss { return "climb_lasts". }
+    return "".
+}
+
+// NERV thrust against the weight, counting only its upward share at this pitch.
+function vacuum_ascent_vertical_twr {
+    parameter nerv_twr, nose_up_pitch.
+    return nerv_twr*sin(max(0,min(90,nose_up_pitch))).
+}
+
 function vacuum_ascent_circular_speed {
     parameter orbit_radius, body_gravitational_parameter.
     if orbit_radius <= 0 or body_gravitational_parameter <= 0 { return 0. }
@@ -52,6 +81,15 @@ function vacuum_ascent_periapsis_per_dv {
     local circular is vacuum_ascent_circular_speed(orbit_radius,body_gravitational_parameter).
     if circular <= 0 { return 0. }
     return 4*orbit_radius/circular.
+}
+
+function vacuum_ascent_cutoff_throttle {
+    // Full thrust moves the apoapsis over Gilly by 13 km per second, so the cut came 500 m late
+    // (flight 874). Throttle back when less than a second is left. On the larger moons that is the
+    // last moment only. At 5 % the engines still added 160 m after the cut (flight 880).
+    parameter apoapsis_left, semimajor_axis, orbital_speed, gravity_parameter, full_acceleration.
+    local apoapsis_rate is 4*semimajor_axis^2*orbital_speed*full_acceleration/max(1,gravity_parameter).
+    return max(0.01,min(1,apoapsis_left/max(1,apoapsis_rate))).
 }
 
 // Remaining node delta-v at which the circularization may stop: what is left

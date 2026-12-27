@@ -1,16 +1,25 @@
 // Recovery-orbit mathematics and reused orbit/return services.
 // The prediction functions below have no controls, logger, or vessel reads.
 function recovery_orbit_config {
-    return lex("target_ap",100000,"safe_clearance",10000,"reserve_fraction",0.1,
+    local cfg is lex("target_ap",100000,"safe_clearance",10000,"reserve_fraction",0.1,
         "timeout",480,"progress_seconds",30,"minimum_gain",100,
         "assist_min_acceleration",0.5,"alignment",5,"pitch_rate",3,"pullup_aoa",15,"minimum_acceleration",0.2,
         "loss_allowance",200,"prediction_tick",2,"prediction_steps",240,
         "single_rapier_ato",false,"minimum_escape_height",35000,
         "minimum_escape_horizontal_speed",1600,"deorbit_pe",35000,
         "insert_complete_dv",2,"insert_complete_clearance",5000,
-        "return_timeout",900,"return_alignment",5,"minimum_return_clearance",1000,
+        "return_timeout",900,"return_coast_margin",120,"return_lost_seconds",60,"return_alignment",5,"minimum_return_clearance",1000,
         "edr_minimum_runway_m",2000,"edr_reach_ratio",3,"edr_min_reach_fraction",0.35,"edr_reach_margin",0.85,
         "edr_crossrange_fraction",0.3,"edr_ideal_fraction",0.55).
+    if body_is_kerbin() { return cfg. }
+    // The same margins above another atmosphere, and the same share of the orbital speed.
+    local scale is ship:body:atm:height/70000.
+    set cfg["target_ap"] to ship:body:atm:height+30000.
+    set cfg["minimum_escape_height"] to cfg["minimum_escape_height"]*scale.
+    set cfg["deorbit_pe"] to cfg["deorbit_pe"]*scale.
+    set cfg["minimum_escape_horizontal_speed"] to cfg["minimum_escape_horizontal_speed"]*
+        sqrt(ship:body:mu/(ship:body:radius+ship:body:atm:height))/2296.
+    return cfg.
 }
 
 // Rails warp rate for the coast to an insertion burn. Pure arithmetic.

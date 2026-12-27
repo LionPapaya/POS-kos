@@ -245,8 +245,27 @@ function deorbit_reason_rank {
     if why = "no_inbound_interface" { return 1. }
     return 0.
 }
+// Where the entry has to end: on the extended centreline, and beside it when the craft does not arrive
+// along it (define_TEAM_interface, lib_navigation.ks). For an arrival across and against the landing
+// direction that point lies UPSTREAM behind the runway and 100 km to the side.
+function deorbit_team_point {
+    parameter target_r, landing_direction, entry_r, upstream, body_radius.
+    local target_up is target_r:normalized.
+    local landing is vxcl(target_up,landing_direction):normalized.
+    local upstream_angle is upstream/body_radius*constant:radtodeg.
+    local centre_up is target_up*cos(upstream_angle)-landing*sin(upstream_angle).
+    local course is landing*cos(upstream_angle)+target_up*sin(upstream_angle).
+    local inbound is -vxcl(centre_up,entry_r):normalized.
+    local right_side is vcrs(centre_up,course).
+    local approach_error is arctan2(vdot(inbound,right_side),vdot(inbound,course)).
+    local side_angle is team_interface_lateral_offset(approach_error,0)/body_radius*constant:radtodeg.
+    return lex("approach_error",approach_error,
+        "position",(centre_up*cos(side_angle)+right_side*sin(side_angle))*body_radius).
+}
+// RANGE_AHEAD: how far before the runway the scored point lies on a straight-in approach. The limits count to the runway.
 function deorbit_score {
-    parameter arc, target_r, body_radius, cfg.
+    parameter arc, target_r, body_radius, cfg, range_ahead is 0.
+    set arc["fuel_only"] to false.
     if not arc["valid"] { return arc. }
     set arc["crossrange_m"] to arcsin(max(-1,min(1,vdot(target_r:normalized,arc["orbit_normal"]))))*constant:degtorad*body_radius.
     local projected_target is target_r-arc["orbit_normal"]*vdot(target_r,arc["orbit_normal"]).
@@ -254,11 +273,13 @@ function deorbit_score {
         set arc["valid"] to false. set arc["reason"] to "target_outside_orbital_plane". return arc.
     }
     local entry_unit is arc["entry_r"]:normalized.
-    set arc["range_m"] to arctan2(vdot(vcrs(entry_unit,projected_target:normalized),arc["orbit_normal"]),vdot(entry_unit,projected_target:normalized))*constant:degtorad*body_radius.
+    set arc["range_m"] to arctan2(vdot(vcrs(entry_unit,projected_target:normalized),arc["orbit_normal"]),vdot(entry_unit,projected_target:normalized))*constant:degtorad*body_radius+range_ahead.
     if abs(arc["crossrange_m"]) > cfg["max_crossrange"] { set arc["valid"] to false. set arc["reason"] to "target_outside_orbital_plane". }
     if arc["range_m"] < cfg["min_range"] or arc["range_m"] > cfg["max_range"] { set arc["valid"] to false. set arc["reason"] to "outside_entry_envelope". }
+    // With more fuel for the burn this pass would do: see reentry_deorbit_use_reserve.
+    set arc["fuel_only"] to arc["valid"] and arc["delta_v"] > cfg["available_dv"] and arc["delta_v"] <= cfg["max_dv"].
     if arc["delta_v"] > min(cfg["max_dv"],cfg["available_dv"]) { set arc["valid"] to false. set arc["reason"] to "dv_or_fuel_limit". }
-    if arc["coast_time"] > cfg["max_entry_time"] or arc["entry_angle"] < cfg["min_entry_angle"] or arc["entry_angle"] > cfg["max_entry_angle"] { set arc["valid"] to false. set arc["reason"] to "entry_energy_or_time_limit". }
+    if arc["coast_time"] > cfg["max_entry_time"] or arc["entry_angle"] < cfg["min_entry_angle"] or arc["entry_angle"] > cfg["max_entry_angle"] { set arc["valid"] to false. set arc["fuel_only"] to false. set arc["reason"] to "entry_energy_or_time_limit". }
     return arc.
 }
 function deorbit_begin {
@@ -287,8 +308,19 @@ function deorbit_begin {
         "step_seconds",max(1,period_seconds/max(12,cfg["samples_per_orbit"])),
         "target_r",target_site:position-ship:body:position,"spin_axis",spin_axis,
         "spin_rate",spin_rate,"best_cost",1e30,
-        "sample_count",0,"feasible_count",0,"opposed_count",0,"last_rejection","","coarse_range_m",-1,
+        "sample_count",0,"feasible_count",0,"opposed_count",0,"fuel_only_count",0,"last_rejection","","coarse_range_m",-1,
         "max_feasible_range_m",-1).
+}
+// The same search once more with the runway itself as the target, under the same
+// limits. For when no usable pass leads to the point beside the approach.
+function deorbit_runway_search {
+    parameter scan_state.
+    scan_state["cfg"]:remove("team_upstream").
+    set scan_state["fuel_only_count"] to 0.
+    set scan_state["next_ut"] to time:seconds+scan_state["cfg"]["lead_time"].
+    set scan_state["search_start_ut"] to scan_state["next_ut"].
+    set scan_state["done"] to scan_state["next_ut"] > scan_state["end_ut"].
+    return scan_state.
 }
 // One candidate per call. Caller must yield between calls at standard IPU.
 function deorbit_step {
@@ -299,16 +331,37 @@ function deorbit_step {
     local burn_ut is scan_state["next_ut"].
     local burn_r is positionat(ship,burn_ut)-ship:body:position.
     local planned_pe is deorbit_periapsis_for_height(burn_r:mag-ship:body:radius) + scan_state["periapsis_adjustment"].
+    local burn_v is velocityat(ship,burn_ut):orbit.
     local arc is deorbit_arc(ship:body:mu,burn_r,
-        velocityat(ship,burn_ut):orbit,ship:body:radius+planned_pe,ship:body:radius+cfg["interface_altitude"]).
+        burn_v,ship:body:radius+planned_pe,ship:body:radius+cfg["interface_altitude"]).
     if arc["valid"] {
         set arc["planned_periapsis"] to planned_pe.
         set arc["node_ut"] to burn_ut.
         set arc["entry_ut"] to burn_ut+arc["coast_time"].
         local target_at_entry is deorbit_rotate(scan_state["target_r"],scan_state["spin_axis"],
             scan_state["spin_rate"]*(arc["entry_ut"]-scan_state["epoch"])*constant:radtodeg).
-        set arc to deorbit_score(arc,target_at_entry,ship:body:radius,cfg).
-        if arc["valid"] and cfg:haskey("runway_direction") {
+        local range_ahead is 0.
+        if cfg:haskey("team_upstream") {
+            // A target behind the runway and 100 km to the side needs another pass than the runway does:
+            // flight 760 was planned to the runway and its entry never had a solution.
+            // The entry chooses the side of that point from where the craft is when it starts, higher up.
+            local start_arc is deorbit_arc(ship:body:mu,burn_r,
+                burn_v,ship:body:radius+planned_pe,ship:body:radius+cfg["team_start_altitude"]).
+            if not start_arc["valid"] { set start_arc to arc. }
+            local start_turn is scan_state["spin_rate"]*(burn_ut+start_arc["coast_time"]-scan_state["epoch"])*constant:radtodeg.
+            local team_point is deorbit_team_point(deorbit_rotate(scan_state["target_r"],scan_state["spin_axis"],start_turn),
+                deorbit_rotate(cfg["landing_direction"],scan_state["spin_axis"],start_turn),
+                start_arc["entry_r"],cfg["team_upstream"],ship:body:radius).
+            arc:add("runway_heading_error",team_point["approach_error"]).
+            arc:add("team_point",abs(team_point["approach_error"]) > 90 and not team_interface_overflies(team_point["approach_error"])).
+            if arc["team_point"] {
+                set target_at_entry to deorbit_rotate(team_point["position"],scan_state["spin_axis"],
+                    scan_state["spin_rate"]*(arc["coast_time"]-start_arc["coast_time"])*constant:radtodeg).
+                set range_ahead to cfg["team_upstream"].
+            }
+        }
+        set arc to deorbit_score(arc,target_at_entry,ship:body:radius,cfg,range_ahead).
+        if (arc["valid"] or arc["fuel_only"]) and cfg:haskey("runway_direction") {
             local runway_at_entry is deorbit_rotate(cfg["runway_direction"],scan_state["spin_axis"],
                 scan_state["spin_rate"]*(arc["entry_ut"]-scan_state["epoch"])*constant:radtodeg).
             local target_up is target_at_entry:normalized.
@@ -318,10 +371,12 @@ function deorbit_step {
             arc:add("runway_heading_error",runway_error).
             if runway_error >= 90 {
                 set arc["valid"] to false.
+                set arc["fuel_only"] to false.
                 set arc["reason"] to "opposed_runway_approach".
                 set scan_state["opposed_count"] to scan_state["opposed_count"]+1.
             }
         }
+        if arc["fuel_only"] { set scan_state["fuel_only_count"] to scan_state["fuel_only_count"]+1. }
         if not arc["valid"] { set scan_state["last_rejection"] to arc["reason"]. }
         else {
             set scan_state["feasible_count"] to scan_state["feasible_count"]+1.
@@ -363,6 +418,10 @@ function deorbit_step {
             set scan_state["end_ut"] to min(scan_state["max_end_ut"],scan_state["end_ut"]+scan_state["window_extension_s"]).
             set scan_state["window_extensions"] to scan_state["window_extensions"]+1.
             set scan_state["done"] to false.
+        } else if not scan_state["result"]["valid"] and scan_state["fuel_only_count"] = 0 and cfg:haskey("team_upstream") {
+            // No pass leads there: take one that leads to the runway, as for a straight-in approach.
+            // Passes that only lack fuel are the caller's decision (reentry_deorbit_update).
+            set scan_state to deorbit_runway_search(scan_state).
         } else if not scan_state["result"]["valid"] and scan_state["try_deeper_arc"] {
             // A different coast duration changes where each burn meets the
             // rotating runway, without relaxing the approach limits.

@@ -378,6 +378,7 @@ function ascent_display_select_view {
 
 function create_assent_gui {
     RUNONCEPATH("0:/Libraries/Poseidon_SSTO/ascent_recovery_gui.ks").
+    if defined assent_gui { assent_gui:dispose(). } // the window of an earlier ascent may still be open
     global assent_gui is gui(680).
     pos_gui_window_style(assent_gui,680).
     // Flight content grows downward after setup; start near the top so the
@@ -829,6 +830,12 @@ function ascent_display_update_takeoff {
             set ascent_display_hero_note:text to "V1 tick capped at VR; measured callout speed is retained".
         }
     }
+}
+
+function ascent_display_close {
+    parameter close_reason.
+    if defined assent_gui { assent_gui:hide(). }
+    flight_log_event("ascent_display_closed","reason="+close_reason).
 }
 
 function update_assent_gui {

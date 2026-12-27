@@ -1,16 +1,22 @@
+// The vessel to dock with, for a caller that has it. 0 = the target selected in KSP.
+// DOCKING_CANCELLED is asked every tick. DOCKING_PORTS: lex("own",port,"goal",port) when
+// the caller has chosen them already.
+parameter docking_request is 0, docking_cancelled is { return false. }, docking_ports is lex().
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_style.ks").
 // Poseidon_SSTO_Docking.ks
 // Short-range rendezvous and docking assistant.  The target vessel must first
 // be selected in KSP.  Start in space, within 1 km and below 5 m/s relative
 // speed.  The program then selects a compatible port on that vessel.
+// POS_DOCKING_RESULT is "docked" when the two craft are one vessel at the end.
 //
 // The translation controller deliberately starts at a stand-off point on the
 // target port axis.  It will not command final closure until lateral alignment
 // and relative speed are both small.
 
 set CONFIG:IPU to 2000.
-RUNONCEPATH("0:/Libraries/lib_input_terminal.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/flight_log.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/docking_port.ks").
+global POS_DOCKING_RESULT is "running".
 
 local docking_running is true.
 local docking_paused is false.
@@ -142,7 +148,13 @@ function docking_has_usable_rcs {
 
 function docking_is_docked {
     parameter port.
-    return port:haspartner or port:state:contains("Docked").
+    // Not HASPARTNER: KSP names the partner as soon as the magnets pull.
+    return port:state:contains("Docked").
+}
+
+function docking_is_captured {
+    parameter port.
+    return port:state:contains("Acquire").
 }
 
 function docking_vessel_radius {
@@ -212,34 +224,44 @@ function docking_port_label {
 
 function docking_choose_port {
     parameter ports, prompt.
-    clearScreen.
-    print prompt.
-    print "".
-    local i is 0.
-    for port in ports {
-        print docking_port_label(port,i).
-        set i to i + 1.
+    local choice_gui is pos_gui_new(440,40).
+    pos_gui_title(choice_gui,prompt,14).
+    local port_labels is list().
+    for port in ports { port_labels:add(docking_port_label(port,port_labels:length+1)). }
+    local port_menu is pos_gui_popup(choice_gui,port_labels,410).
+    local decision is "".
+    local choice_buttons is pos_gui_buttons(choice_gui,"Use this port","Cancel").
+    set choice_buttons["primary"]:onclick to { set decision to "use". }.
+    set choice_buttons["secondary"]:onclick to { set decision to "cancel". }.
+    choice_gui:show().
+    until decision <> "" {
+        if docking_cancelled:call() { set decision to "cancel". }
+        wait 0.
     }
-    print "".
-    print "Enter port number: ".
-    local selected is round(terminal_input_number(19,i + 3,3," 0")).
-    if selected < 0 or selected >= ports:length {
-        return -1.
-    }
+    local selected is choose port_menu:index if decision = "use" else -1.
+    choice_gui:dispose().
     return selected.
 }
 
+// NODE_TYPE: the size of the target port the pilot selected, "" without one.
 function docking_select_own_port {
+    parameter node_type.
+    docking_open_ports(node_type).
+    if docking_ports:haskey("own") {
+        if docking_port_usable(docking_ports["own"]) { return docking_ports["own"]. }
+        print "The chosen docking port did not open.".
+        return 0.
+    }
     local ready_ports is list().
     for port in ship:dockingports {
-        if port:state = "Ready" or port:state = "PreAttached" {
+        if docking_port_usable(port) and (node_type = "" or port:nodetype = node_type) {
             ready_ports:add(port).
         }
     }
 
     if ready_ports:length = 0 {
         print "No ready docking port found on this vessel.".
-        print "Open the Mk2 inline docking port and try again.".
+        print "The docking port did not open. Open it and try again.".
         return 0.
     }
 
@@ -284,7 +306,7 @@ function docking_select_target_port {
     }
     local candidates is list().
     for port in target_vessel:dockingports {
-        if (port:state = "Ready" or port:state = "PreAttached")
+        if (docking_port_usable(port))
             and port:targetable and port:nodetype = own_port:nodetype {
             candidates:add(port).
         }
@@ -319,7 +341,7 @@ function docking_release_controls {
     if docking_control_gui <> 0 {
         docking_control_gui:hide().
     }
-    docking_original_control_part:controlfrom().
+    if docking_original_control_part:ship = ship { docking_original_control_part:controlfrom(). }
     if docking_original_rcs { RCS ON. } else { RCS OFF. }
     if docking_original_sas { SAS ON. } else { SAS OFF. }
 }
@@ -350,6 +372,7 @@ function docking_create_control_gui {
 }
 
 function docking_read_keys {
+    if docking_cancelled:call() { docking_abort(). }
     if terminal:input:haschar {
         local key is terminal:input:getchar():tostring():toupper.
         if key = "Q" {
@@ -362,79 +385,123 @@ function docking_read_keys {
     }
 }
 
+// Stop next to the other craft. The hull keeps its attitude; SAS holds it.
+function docking_brake {
+    docking_apply_translation(docking_target_vessel:velocity:orbit-ship:velocity:orbit).
+}
+
+// Stop, then get the port of the other craft opened. The pilot can abort all the time.
+function docking_first_contact {
+    RCS ON.
+    wait 0.
+    if not docking_has_usable_rcs() {
+        set docking_result to "no enabled, fueled translation RCS is available".
+        return.
+    }
+    docking_create_control_gui().
+    docking_prepare_rcs().
+    // Full physics out to the 1 km this program starts from; KSP stops at 200 m.
+    set docking_physics_limits to docking_extend_physics(docking_target_vessel).
+    local start_speed is (ship:velocity:orbit-docking_target_vessel:velocity:orbit):mag.
+    local start_distance is docking_target_vessel:position:mag.
+    SAS ON.
+    // Stop before waiting for the port: an answer can take a minute and a half.
+    local brake_end_ut is time:seconds+60.
+    until docking_stopped() or time:seconds > brake_end_ut
+        or (ship:velocity:orbit-docking_target_vessel:velocity:orbit):mag < 0.08 {
+        docking_brake().
+        wait 0.
+    }
+    flight_log_event("docking_brake","from_mps="+round(start_speed,2)+"|from_m="+round(start_distance,1)+
+        "|speed="+round((ship:velocity:orbit-docking_target_vessel:velocity:orbit):mag,3)+
+        "|range="+round(docking_target_vessel:position:mag,1)).
+    local port_open is false.
+    if docking_running {
+        set port_open to docking_ask_for_port(docking_target_vessel,90,docking_brake@,docking_stopped@,
+            docking_request:istype("Vessel"),docking_own_port:nodetype).
+    }
+    docking_zero_translation().
+    if docking_stopped() { return. }
+    if not port_open {
+        set docking_result to "the other craft did not answer with an open port".
+        return.
+    }
+    set docking_target_port to docking_select_target_port(docking_target_vessel,docking_own_port,
+        choose docking_ports["goal"] if docking_ports:haskey("goal") else docking_selected_target).
+    if docking_target_port = 0 { set docking_result to "no open port on the target". }
+}
+
+function docking_stopped {
+    docking_read_keys().
+    return not docking_running.
+}
+
 clearScreen.
-flight_log_begin("docking").
+if not docking_request:istype("Vessel") { flight_log_begin("docking"). }
 print "POS Docking".
 print "Select the target vessel in KSP before starting this program.".
 print "Start in space within 1 km and below 5 m/s relative speed.".
 print "Use the docking-control window to pause or abort.".
 print "".
 
-set docking_own_port to docking_select_own_port().
 local docking_selected_target is 0.
-if hastarget { set docking_selected_target to target. }
-if docking_own_port <> 0 {
-    set docking_target_vessel to docking_get_target_vessel(docking_selected_target).
-    if docking_target_vessel = 0 {
-        print "No target vessel selected. Docking cancelled.".
-    } else if docking_target_vessel = ship {
-        print "The target must be another vessel. Docking cancelled.".
-    } else {
-        set docking_target_port to docking_select_target_port(
-            docking_target_vessel,docking_own_port,docking_selected_target
-        ).
+local docking_physics_limits is list().
+if docking_request:istype("Vessel") { set docking_selected_target to docking_request. }
+else if hastarget { set docking_selected_target to target. }
+set docking_target_vessel to docking_get_target_vessel(docking_selected_target).
+// Everything that can refuse the docking comes before the first cover, thruster or limit is touched.
+if docking_target_vessel = 0 { set docking_result to "no target vessel selected". }
+else if docking_target_vessel = ship { set docking_result to "the target must be another vessel". }
+else if ship:body:atm:exists and ship:altitude <= ship:body:atm:height { set docking_result to "start outside the atmosphere". }
+else if docking_target_vessel:position:mag > 1000 { set docking_result to "target is farther than 1 km". }
+else if (ship:velocity:orbit-docking_target_vessel:velocity:orbit):mag >= 5 { set docking_result to "relative speed is 5 m/s or greater". }
+else {
+    local docking_size is choose docking_selected_target:nodetype if docking_selected_target:istype("DockingPort") else "".
+    if docking_ports:haskey("own") { set docking_size to docking_ports["own"]:nodetype. }
+    set docking_own_port to docking_select_own_port(docking_size).
+    if docking_own_port = 0 { set docking_result to "no own port is ready". }
+    else {
+        local pair_possible is false.
+        for port in docking_target_vessel:dockingports { if port:nodetype = docking_own_port:nodetype { set pair_possible to true. } }
+        if not pair_possible { set docking_result to "the target has no port of size "+docking_own_port:nodetype. }
+        else { docking_first_contact(). }
     }
 }
+if docking_target_port = 0 { print "Docking cancelled: "+docking_result+".". }
 
 if docking_own_port <> 0 and docking_target_port <> 0 {
-    local initial_target_distance is
-        (docking_target_vessel:position - ship:position):mag.
-    local initial_relative_speed is
-        (ship:velocity:orbit - docking_target_vessel:velocity:orbit):mag.
-    local docking_in_space is true.
-    if ship:body:atm:exists and ship:altitude <= ship:body:atm:height {
-        set docking_in_space to false.
+    set docking_target_radius to docking_vessel_radius(docking_target_vessel).
+    set docking_own_radius to docking_vessel_radius(ship).
+    set docking_keepout_radius to docking_target_radius + docking_own_radius + 8.
+    set docking_route_radius to docking_keepout_radius + max(15,docking_own_radius * 0.5).
+    set docking_route_standoff to max(30,docking_own_radius + 15).
+    local initial_route_goal is docking_target_port:nodeposition
+        + docking_target_port:portfacing:vector:normalized * docking_route_standoff.
+    local initial_goal_radius is
+        (initial_route_goal - docking_target_vessel:position):mag.
+    if initial_goal_radius < docking_route_radius + 5 {
+        set docking_route_standoff to docking_route_standoff
+            + docking_route_radius + 5 - initial_goal_radius.
     }
-    if not docking_in_space {
-        set docking_result to "start outside the atmosphere".
-        print "Docking cancelled: Poseidon is still inside the atmosphere.".
-    } else if initial_target_distance > 1000 {
-        set docking_result to "target is farther than 1 km".
-        print "Docking cancelled: target is " + round(initial_target_distance) + " m away.".
-    } else if initial_relative_speed >= 5 {
-        set docking_result to "relative speed is 5 m/s or greater".
-        print "Docking cancelled: relative speed is " + round(initial_relative_speed,2) + " m/s.".
-    } else {
-        set docking_target_radius to docking_vessel_radius(docking_target_vessel).
-        set docking_own_radius to docking_vessel_radius(ship).
-        set docking_keepout_radius to docking_target_radius + docking_own_radius + 8.
-        set docking_route_radius to docking_keepout_radius + max(15,docking_own_radius * 0.5).
-        set docking_route_standoff to max(30,docking_own_radius + 15).
-        local initial_route_goal is docking_target_port:nodeposition
-            + docking_target_port:portfacing:vector:normalized * docking_route_standoff.
-        local initial_goal_radius is
-            (initial_route_goal - docking_target_vessel:position):mag.
-        if initial_goal_radius < docking_route_radius + 5 {
-            set docking_route_standoff to docking_route_standoff
-                + docking_route_radius + 5 - initial_goal_radius.
-        }
-        set docking_phase to "velocity match".
-        set docking_result to "running".
-    }
+    set docking_phase to "velocity match".
+    set docking_result to "running".
 }
 
 if docking_result = "running" {
     docking_own_port:controlfrom().
-    set target to docking_target_port.
+    if kuniverse:activevessel = ship { set target to docking_target_port. }
     SAS OFF.
-    docking_prepare_rcs().
-    RCS ON.
+    // Fixed turn between the hull and the wanted attitude, see docking_hull_frame.
     wait 0.
-    if not docking_has_usable_rcs() {
-        set docking_result to "no enabled, fueled translation RCS is available".
-        set docking_running to false.
-    }
-    docking_create_control_gui().
+    local docking_hull_offset is docking_hull_frame(ship,docking_own_port,1):inverse*ship:facing.
+    local docking_attitude is ship:facing.
+    lock steering to docking_attitude.
+    local capture_retries is 0.
+    // The turn swings nose, tail and port around the centre of mass: only beyond the keep-out radius.
+    local turned is false.
+    local turn_best_error is 1e9.
+    local turn_best_ut is time:seconds.
+    local turn_with_rcs is false.
 
     local previous_port_delta is
         docking_target_port:nodeposition - docking_own_port:nodeposition.
@@ -463,12 +530,10 @@ if docking_result = "running" {
             or not docking_target_vessel:unpacked {
             set docking_result to "target vessel left full physics range".
             set docking_running to false.
-        } else if docking_own_port:state <> "Ready"
-            and docking_own_port:state <> "PreAttached" {
+        } else if not docking_port_usable(docking_own_port) and not docking_is_captured(docking_own_port) {
             set docking_result to "own docking port became " + docking_own_port:state.
             set docking_running to false.
-        } else if docking_target_port:state <> "Ready"
-            and docking_target_port:state <> "PreAttached" {
+        } else if not docking_port_usable(docking_target_port) and not docking_is_captured(docking_target_port) {
             set docking_result to "target docking port became " + docking_target_port:state.
             set docking_running to false.
         }
@@ -491,7 +556,7 @@ if docking_result = "running" {
             // Differentiating the actual node-to-node vector includes target
             // rotation, own-vessel rotation, and translation. COM velocities
             // alone omit both ports' tangential motion.
-            local measured_port_velocity is -(port_delta - previous_port_delta) / sample_dt.
+            local measured_port_velocity is (previous_port_delta - port_delta) * (1/sample_dt).
             set port_relative_velocity to
                 port_relative_velocity * 0.65 + measured_port_velocity * 0.35.
         }
@@ -504,20 +569,28 @@ if docking_result = "running" {
 
         // Magnetic capture is a KSP-controlled transition. Fighting it with
         // translation inputs is a common cause of bounce-offs.
-        local capture_active is docking_own_port:state = "PreAttached"
-            or docking_target_port:state = "PreAttached".
+        local capture_active is docking_is_captured(docking_own_port)
+            or docking_is_captured(docking_target_port).
         if capture_active and capture_started = 0 {
             set capture_started to time:seconds.
             set docking_phase to "magnetic capture".
         }
-        if not capture_active and docking_phase = "magnetic capture" {
+        if not capture_active and capture_started > 0 {
             set capture_started to 0.
             set docking_phase to "approach gate".
             set docking_status_detail to "capture released; retrying gently".
         }
-        if capture_active and time:seconds - capture_started > 20 {
-            set docking_result to "magnetic capture did not complete within 20 seconds".
-            set docking_running to false.
+        // The magnets hold without closing the last centimetres: back out and
+        // come in again, the ports let go beyond half a metre.
+        if docking_phase = "magnetic capture" and time:seconds - capture_started > 30 {
+            set capture_retries to capture_retries + 1.
+            if capture_retries > 3 {
+                set docking_result to "magnetic capture did not complete".
+                set docking_running to false.
+            } else {
+                set docking_phase to "approach gate".
+                set docking_status_detail to "capture incomplete; backing out".
+            }
         }
         if not docking_running { break. }
 
@@ -530,15 +603,29 @@ if docking_result = "running" {
             set docking_status_detail to "final corridor lost; returning to gate".
         }
 
-        // Both docking-port faces must oppose each other. CONTROLFROM makes
-        // the ship axes and RCS translation axes relative to Poseidon's port.
-        // Once the magnets engage, release cooked steering as well as
-        // translation so KSP's capture torque can settle the two vessels.
-        if capture_active {
-            unlock steering.
-        } else {
-            lock steering to lookdirup(-target_axis,target_top).
+        // Both docking-port faces must oppose each other, with the hulls
+        // pointing away from each other. CONTROLFROM makes the RCS translation
+        // axes relative to Poseidon's port. The attitude is held through the
+        // capture too: the magnets pull far from the centre of mass.
+        local wanted_attitude is docking_hull_frame(docking_target_vessel,docking_target_port,-1)*docking_hull_offset.
+        if docking_phase = "turn" { set turned to true. }
+        if turned and docking_phase <> "velocity match" { set docking_attitude to wanted_attitude. }
+        local attitude_error is max(vang(ship:facing:vector,wanted_attitude:vector),
+            vang(ship:facing:topvector,wanted_attitude:topvector)).
+        // The turn swings the port about the centre of mass. Reaction wheels do
+        // it; the thrusters would only chase the port.
+        local turning is docking_phase = "turn".
+        if not turning { set turn_best_error to 1e9. }
+        else if attitude_error < max(2,turn_best_error-0.5) {
+            set turn_best_error to attitude_error.
+            set turn_best_ut to sample_time.
+        } else if not turn_with_rcs and sample_time-turn_best_ut > 20 {
+            set turn_with_rcs to true.
+            flight_log_event("docking_turn_rcs","wheels too weak|error_deg="+round(attitude_error,1)+
+                "|rate="+round(ship:angularvel:mag,4)).
         }
+        local wheels_only is turning and not turn_with_rcs.
+        if RCS = wheels_only { if wheels_only { RCS OFF. } else { RCS ON. } }
 
         local target_center is docking_target_vessel:position.
         local own_position is docking_own_port:nodeposition.
@@ -561,8 +648,16 @@ if docking_result = "running" {
             // is still cancelling as much as 5 m/s.
             set aim_point to own_position.
             set max_closure to 1.25.
-            set progress_error to relative_speed.
-            if relative_speed < 0.3 {
+            // The craft may still be turning: match the centres of mass.
+            set port_relative_velocity to ship:velocity:orbit - docking_target_vessel:velocity:orbit.
+            set progress_error to port_relative_velocity:mag.
+            if port_relative_velocity:mag < 0.05 {
+                set docking_phase to choose "turn" if turned or target_center:mag >= docking_keepout_radius else "clear target".
+            }
+        } else if docking_phase = "turn" {
+            set max_closure to 0.
+            set progress_error to attitude_error*0.1.
+            if attitude_error < 2 and ship:angularvel:mag < 0.01 {
                 // Do not send an already aligned vessel on a hazardous and
                 // unnecessary trip around the keep-out shell.
                 if axial_distance > 2
@@ -576,6 +671,13 @@ if docking_result = "running" {
                         else "route around".
                 }
             }
+        } else if docking_phase = "clear target" and not turned {
+            // Straight away from the other craft in the attitude at the start.
+            local missing is docking_keepout_radius+3-target_center:mag.
+            set aim_point to own_position-target_center:normalized*missing.
+            set max_closure to 0.8.
+            set progress_error to max(0,missing).
+            if target_center:mag >= docking_keepout_radius+1 { set docking_phase to "velocity match". }
         } else if docking_phase = "clear target" {
             // Move radially away before going around; this prevents a route
             // chord from passing through the target or clipping its appendages.
@@ -635,7 +737,9 @@ if docking_result = "running" {
         }
         if docking_paused { set last_progress_time to time:seconds. }
 
-        if capture_active {
+        if capture_active and docking_phase = "magnetic capture" {
+            docking_zero_translation().
+        } else if turning {
             docking_zero_translation().
         } else if docking_paused {
             docking_apply_translation(-port_relative_velocity,2,0.35).
@@ -660,8 +764,8 @@ if docking_result = "running" {
         // One automatic reset handles transient oscillation or a bad initial
         // velocity estimate. A second 45-second stall indicates unavailable
         // translation authority or geometry the autopilot cannot safely solve.
-        if not docking_paused and not capture_active
-            and time:seconds - last_progress_time > 45 {
+        if not docking_paused and docking_phase <> "magnetic capture"
+            and time:seconds - last_progress_time > (choose 120 if turning else 45) {
             if stall_recoveries = 0 {
                 set stall_recoveries to 1.
                 set docking_phase to choose "approach gate"
@@ -670,7 +774,9 @@ if docking_result = "running" {
                 set observed_phase to "reset pending".
                 set docking_status_detail to "progress stalled; resetting approach".
             } else {
-                set docking_result to "no docking progress; check RCS authority and obstructions".
+                set docking_result to choose "out of monopropellant ("+round(ship:monopropellant,1)+" units left)"
+                    if ship:monopropellant < 8
+                    else "no docking progress; check RCS authority and obstructions".
                 set docking_running to false.
             }
         }
@@ -705,6 +811,8 @@ if docking_result = "running" {
 }
 
 docking_release_controls().
+docking_restore_physics(docking_physics_limits).
+set POS_DOCKING_RESULT to docking_result.
 flight_log_event("docking_end","result="+docking_result+"|phase="+docking_phase+
     "|rcs_configuration=unchanged").
 print ("Docking program ended: " + docking_result):padright(70) at(0,15).

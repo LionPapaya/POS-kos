@@ -20,6 +20,8 @@ export("lambert", lambert@).
 // Major simplifying differences:
 // * Multi-revolution transfer orbits are not considered
 // * Time of flight is always calculated using Lancaster's formula
+// * Halley's method instead of Householder's. Both start from the same accurate
+//   guess, and Halley's needs a third fewer instructions for the same result.
 //
 // Minor syntactical changes:
 // * As kOS is case-insensitive and also to increase clarity, the magnitude of
@@ -27,45 +29,39 @@ export("lambert", lambert@).
 // * The original code reuses the name "tof", both for the user specified time
 //   of flight and also for the iterative error when finding the value of "x".
 //   To reduce confusion the second use case is denoted "tau" in this code.
-// * kOS supports the exponential operator ^ so this is used instead of repeated
-//   multiplication and division of intermediate variables.
-//   This operator has the highest precedence, however in some complex equations
-//   it is surrounded by parentheses in order to aid clarity.
-// * Kerboscript syntax supports vector multiplication and addition, considerably
-//   simplifying the syntax when calculating v1 and v2.
-// * The time of flight function uses some already calculated variables from the
-//   householder function. Variable names and the signs of some formulas are
-//   changed to match.
+//
+// A porkchop search runs this function hundreds of times and kOS charges every
+// instruction, so it is one flat function that computes no term twice.
 //
 // Parameters:
 // r1 [Vector] Position of the origin planet at departure time
 // r2 [Vector] Position of the destination planet at arrival time
 // tof [Scalar] Time of flight (arrival time minus departure time)
 // mu [Scalar] Standard gravitational parameter
-// flip_direction [Boolean] Change transfer direction between prograde/retrograde
+// direction [Vector or Boolean] Which way round the central body to fly.
+//   Vector: the normal, vcrs(velocity, position), of an orbit that goes that
+//   way. This is the reliable choice, also for polar orbits.
+//   Boolean: true flies prograde and false retrograde as seen from the north.
+// tolerance [Scalar] Last step in "x" that ends the iteration. The error left
+//   is far smaller than this step, as each iteration cubes it.
 local function lambert {
-    parameter r1, r2, tof, mu, flip_direction.
+    parameter r1, r2, tof, mu, direction, tolerance is 0.0001.
 
     // Calculate "lambda" and normalized time of flight "t"
     local m1 is r1:mag.
     local m2 is r2:mag.
     local c is (r1 - r2):mag.
     local s is (m1 + m2 + c) / 2.
-    local lambda is sqrt(1 - c / s).
+    local lambda is sqrt(max(0, 1 - c / s)).
     local t is tof * sqrt(2 * mu / s ^ 3).
 
-    // Create unit vectors
-    local ir1 is r1:normalized.
-    local ir2 is r2:normalized.
-    local ih is vcrs(ir1, ir2):normalized.
-    local it1 is vcrs(ih, ir1):normalized.
-    local it2 is vcrs(ih, ir2):normalized.
-
-    // Change transfer direction between prograde/retrograde either if requested
-    // XOR if transfer angle is greater than 180 degrees.
-    if (ih:y < 0) <> flip_direction {
-        set it1 to -it1.
-        set it2 to -it2.
+    // Unit normal of the transfer plane. Vectors that point "down", against the
+    // direction of travel, are the convention for the rest of the function. The
+    // cross product points up when the transfer angle exceeds 180 degrees.
+    local ih is vcrs(r1, r2):normalized.
+    local is_long is choose vdot(ih, direction) > 0 if direction:istype("vector") else (ih:y < 0) <> direction.
+    if is_long {
+        set ih to -ih.
         set lambda to -lambda.
     }
 
@@ -76,88 +72,75 @@ local function lambert {
     // This allows us to solve for x using a iterative numerical method then
     // use that value to determine the desired velocities of the transfer orbit
     // at points r1 and r2.
-    local x is iterative_root_finder(lambda, t).
+    //
+    // The formulas for the initial guess of "x" are so accurate that on average
+    // only 1 to 3 iterations are needed to converge.
+    local l2 is lambda * lambda.
+    local l3 is l2 * lambda.
+    local t0 is constant:degtorad * arccos(lambda) + lambda * sqrt(1 - l2).
+    local x is 0.
+    if t >= t0 {
+        set x to (t0 / t) ^ (2 / 3) - 1.
+    }
+    else {
+        local t1 is (1 - l3) * 2 / 3.
+        if t <= t1 {
+            set x to 5 * t1 * (t1 - t) / (2 * t * (1 - l2 * l3)) + 1.
+        }
+        else {
+            // The constant is ln(2)
+            set x to (t0 / t) ^ (ln(t1 / t0) / 0.693147180559945) - 1.
+        }
+    }
 
-    // Construct velocity vectors from "x"
-    local y is sqrt(1 - lambda ^ 2 * (1 - x ^ 2)).
-    local z is lambda * y.
-    local rho is (m1 - m2) / c.
-    local gamma is sqrt(mu * s / 2).
-
-    local vr1 is (z - x) - rho * (x + z).
-    local vr2 is (x - z) - rho * (x + z).
-    local vt is sqrt(1 - rho ^ 2) * (y + lambda * x).
-
-    local v1 is (gamma / m1) * (vr1 * ir1 + vt * it1).
-    local v2 is (gamma / m2) * (vr2 * ir2 + vt * it2).
-
-    return lex("v1", v1, "v2", v2).
-}
-
-// Helper function to run iterative root finding algorithms.
-local function iterative_root_finder {
-    parameter lambda, t.
-
-    local x is initial_guess(lambda, t).
-    local delta is 1.
+    local k5 is 2 * (1 - l2) * l3.
+    local y is 0.
+    local step is 1.
     local iterations is 0.
+    until abs(step) < tolerance or iterations = 12 {
+        local a is 1 - x * x.
+        // Exactly parabolic: every formula below divides by "a".
+        if abs(a) < 0.0000001 {
+            set x to x + 0.0000001.
+            set a to 1 - x * x.
+        }
+        set y to sqrt(1 - l2 * a).
 
-    until abs(delta) < 0.00001 or iterations = 15 {
-        set delta to householders_method(lambda, t, x).
-        set x to x - delta.
+        // Time of flight for this "x" using Lancaster's formula.
+        //
+        // For the hyperbolic case when "a" is less than zero, large values of "x"
+        // can cause slight numeric inaccuracies to accumulate and result in a
+        // negative sum. The "max" function acts as a guard in this case to
+        // prevent errors when taking the log of this value.
+        local b is sqrt(abs(a)).
+        local g is lambda * a + x * y.
+        local psi is choose constant:degtorad * arccos(max(-1, min(1, g))) if a > 0
+            else ln(max(1e-300, b * (y - lambda * x) + g)).
+        local tau is (psi / b - x + lambda * y) / a.
+
+        // First and second derivatives of the time of flight
+        local dt is (3 * tau * x - 2 + 2 * l3 * x / y) / a.
+        local ddt is (3 * tau + 5 * x * dt + k5 / y ^ 3) / a.
+        local delta is tau - t.
+        set step to delta * dt / (dt * dt - delta * ddt / 2).
+        // "x" is always greater than -1
+        set x to max((x - 1) / 2, x - step).
         set iterations to iterations + 1.
     }
 
-    return x.
-}
+    // Construct velocity vectors from "x". The tangential unit vectors are
+    // vcrs(ih, r1) / m1 and vcrs(ih, r2) / m2.
+    set y to sqrt(1 - l2 * (1 - x * x)).
+    local z is lambda * y.
+    local rho is (m1 - m2) / c.
+    local gamma is sqrt(mu * s / 2).
+    local radial is rho * (x + z).
+    local vt is gamma * sqrt(max(0, 1 - rho * rho)) * (y + lambda * x).
+    local k1 is m1 * m1.
+    local k2 is m2 * m2.
 
-// The formulas for the initial guess of "x" are so accurate that on average
-// only 2 to 3 iterations of Householder's method are needed to converge.
-local function initial_guess {
-    parameter lambda, t.
-
-    local t0 is constant:degtorad * arccos(lambda) + lambda * sqrt(1 - lambda ^ 2).
-    local t1 is (2 / 3) * (1 - lambda ^ 3).
-
-    if t >= t0 {
-        return (t0 / t) ^ (2 / 3) - 1.
-    } else if t <= t1 {
-        return (5 * t1 * (t1 - t)) / (2 * t * (1 - lambda ^ 5)) + 1.
-    } else {
-        return (t0 / t) ^ (ln(t1 / t0) / ln(2)) - 1.
-    }
-}
-
-// 3rd order Householder's method. For some context the method of order 1 is the
-// well known Newton's method and the method of order 2 is Halley's method.
-local function householders_method {
-    parameter lambda, t, x.
-
-    local a is 1 - x ^ 2.
-    local y is sqrt(1 - lambda ^ 2 * a).
-    local tau is time_of_flight(lambda, a, x, y).
-    local delta is tau - t.
-
-    local dt is (3 * tau * x - 2 + 2 * (lambda ^ 3) * x / y) / a.
-    local ddt is (3 * tau + 5 * x * dt + 2 * (1 - lambda ^ 2) * (lambda ^ 3) / (y ^ 3)) / a.
-    local dddt is (7 * x * ddt + 8 * dt - 6 * (1 - lambda ^ 2) * (lambda ^ 5) * x / (y ^ 5)) / a.
-
-    return delta * (dt ^ 2 - delta * ddt / 2) / (dt * (dt ^ 2 - delta * ddt) + (dddt * delta ^ 2) / 6).
-}
-
-// Calculate the time of flight using Lancaster's formula.
-local function time_of_flight {
-    parameter lambda, a, x, y.
-
-    local b is sqrt(abs(a)).
-    local f is b * (y - lambda * x).
-    local g is lambda * a + x * y.
-
-    // For the hyperbolic case when "a" is less than zero, large values of "x"
-    // can cause slight numeric inaccuracies in the values of "f" and "g" to
-    // accumulate and result in a negative sum. The "max" function acts as a
-    // guard in this case to prevent errors when taking the log of this value.
-    local psi is choose constant:degtorad * arccos(g) if a > 0 else ln(max(1e-300, f + g)).
-
-    return (psi / b - x + lambda * y) / a.
+    return lex(
+        "v1", (gamma * (z - x - radial) / k1) * r1 + (vt / k1) * vcrs(ih, r1),
+        "v2", (gamma * (x - z - radial) / k2) * r2 + (vt / k2) * vcrs(ih, r2)
+    ).
 }

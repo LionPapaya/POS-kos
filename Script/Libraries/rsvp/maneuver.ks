@@ -3,16 +3,21 @@
 parameter export.
 export("create_maneuver", create_maneuver@).
 export("create_raw_maneuver", create_raw_maneuver@).
+export("node_components", node_components@).
 
 // Convenience wrapper around a maneuver node that provides methods to predict
 // details of future encounters.
 local function create_maneuver {
     parameter from_vessel, epoch_time, deltav.
 
-    local osv is rsvp:orbital_state_vectors(ship, epoch_time).
-    local projection is maneuver_node_vector_projection(osv, deltav).
+    return create_raw_maneuver(from_vessel, epoch_time, node_components(epoch_time, deltav)).
+}
 
-    return create_raw_maneuver(from_vessel, epoch_time, projection).
+// Radial, normal and prograde component of a burn at the given time.
+local function node_components {
+    parameter epoch_time, deltav.
+
+    return maneuver_node_vector_projection(rsvp:orbital_state_vectors(ship, epoch_time), deltav).
 }
 
 // Create a "raw" node using exactly the deltav without modifying it.

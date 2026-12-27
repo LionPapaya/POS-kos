@@ -7,6 +7,7 @@ RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_style.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/entry_nominal_profile.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/ascent_gui.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/return_gui.ks").
+RUNONCEPATH("0:/Libraries/lib_body_env.ks").
 
 // Empirical KSP/Unity placement calibration for the five energy-versus-range
 // pages. Shuttle offsets retain their console calibration. Prediction offsets
@@ -435,9 +436,11 @@ function create_reentry_display {
     set abort_flag to false.
     set end to false.
     
-    // Top-anchored like the ascent display: the setup rows plus the chart are
-    // 940 px tall, which runs off a 1080p screen from the default mid-screen top.
-    global reentry_gui to pos_gui_new(680,40).
+    // Top-anchored like the ascent display: the setup rows plus the page run
+    // off a 1080p screen from the default mid-screen top.
+    global reentry_gui to pos_gui_new(750,40).
+    // The skin reaches only widgets made after it.
+    pos_page_window(reentry_gui,750).
     global return_setup_rows is list().
     global return_setup_expanded is true.
     function return_setup_apply {
@@ -453,7 +456,7 @@ function create_reentry_display {
     set titel:style:align to ("LEFT").
     set titel:text to "<size=16><b>"+gui_titel+"</b></size>".
     ascent_display_label_style(titel,16).
-    set titel:style:width to 560.
+    set titel:style:width to 640.
 
     GLOBAL minb IS title_box:ADDBUTTON("-").
     set minb:style:margin:h to 7.
@@ -744,7 +747,19 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
     // Game seconds the pad survey may run. Past this the fallback runway
     // takes over, so the control loop starts instead of drifting uncontrolled.
     local auto_site_search_seconds is 30.
+    // Until the landing controller owns the craft the AoA steering mode keeps
+    // its default heading(90,0), which at 500 m/s is up to 90 deg of sideslip
+    // and tumbled the craft during the pad scan. Hold the velocity direction.
+    function gui_hold_prograde_attitude {
+        if landing_uses_duna_profile() and dap["dap_mode"] = "auto" and dap["str_mode"] = "aoa" and
+            alt:radar > 1000 and ship:airspeed > 150 and not confirm_in {
+            set dap["aoa"]["aoa_yaw"] to compass_for_prograde().
+            set dap["aoa"]["aoa_pitch"] to pitch_for_prograde().
+            set dap["aoa"]["aoa_roll"] to 0.
+        }
+    }
     function auto_site_keep_searching {
+        gui_hold_prograde_attitude().
         return auto_site_requested and not confirm_in and step <> "end" and not abort_flag and
             dap["dap_mode"] = "auto" and landing_duna_auto_eligible() and alt:radar > 3500 and
             time:seconds < auto_site_deadline.
@@ -771,6 +786,7 @@ GLOBAL Reentry_mode_box IS toggels_box:ADDHLAYOUT().
     until confirm_in or step = "end" or not(wait_for_confirm) {
         wait 0.0001.
         update_reentry_gui().
+        gui_hold_prograde_attitude().
 
         if auto_site_requested and not confirm_in {
             set auto_site_attempted to true.
@@ -1097,14 +1113,19 @@ function create_main_gui{
     local program_names is pos_program_names().
     local program_steps is lex("Select program","ask_Step","Manual Flight Logging","manual_log","Launch","POS1",
         "Aerobraking","Aerobrake","Landing","POS3","Vacuum Landing (Suborbital)","POS4",
-        "Vacuum Landing (Convenient)","POS5","Vacuum Ascent","POS6","Rocket Ascent","POS6","Orbital Maneuvering","OM1",
-        "Docking","POS2","Undock and Depart","Undock","Delta-v Budget","Budget").
+        "Vacuum Landing (Convenient)","POS5","Vacuum Ascent","POS6","Rocket Ascent","POS6","Landing (Any Flat Ground)","POS7","Orbital Maneuvering","OM1",
+        "Docking","POS2","Undock and Depart","Undock","Tanker Operations","Tanker","Payload Operations","Payload","Station Traffic","Station","Ditching","Ditch","Delta-v Budget","Budget").
     local Programm_popup is pos_gui_popup(program_row["row"],program_names,350).
     global pos_program_menu_state is lex("popup",Programm_popup,"body",ship:body:name).
     set Programm_popup:onchange to {
         parameter selected_program.
         set main_step to program_steps[selected_program].
     }.
+    local notice_box is poseidon_gui_main:addvlayout().
+    global pos_docking_notice is lex("box",notice_box,"label",notice_box:addlabel(""),"next",0).
+    local notice_button is notice_box:addbutton("Open the port and hold still").
+    set notice_button:onclick to pos_docking_accept@.
+    notice_box:hide().
     global manual_log_status is pos_gui_note(poseidon_gui_main,"Manual flight: select Manual Flight Logging").
     global manual_log_stop is poseidon_gui_main:addbutton("Stop manual recording").
     set manual_log_stop:visible to false.
@@ -1122,9 +1143,28 @@ function pos_ascent_program_name {
 }
 
 function pos_program_names {
-    return list("Select program","Manual Flight Logging","Launch","Aerobraking","Landing",
+    local names is list("Select program","Manual Flight Logging","Launch","Aerobraking","Landing",
         "Vacuum Landing (Suborbital)","Vacuum Landing (Convenient)",pos_ascent_program_name(),
-        "Orbital Maneuvering","Docking","Undock and Depart","Delta-v Budget").
+        "Orbital Maneuvering","Docking","Undock and Depart","Tanker Operations","Payload Operations","Station Traffic","Ditching","Delta-v Budget").
+    // Thin air (Duna): glide, brake tail first and land anywhere flat.
+    if body_profile_has("powered_landing") { names:insert(5,"Landing (Any Flat Ground)"). }
+    return names.
+}
+
+// "NAME asks to dock" with one button, while a request waits.
+function pos_docking_notice_sync {
+    if time:seconds < pos_docking_notice["next"] { return. }
+    set pos_docking_notice["next"] to time:seconds+1.
+    local asking is docking_request_name().
+    set pos_docking_notice["label"]:text to choose "" if asking = "" else asking+" asks to dock".
+    if asking = "" { pos_docking_notice["box"]:hide(). } else { pos_docking_notice["box"]:show(). }
+}
+
+function pos_docking_accept {
+    docking_request_waiting().
+    set pos_docking_notice["next"] to 0.
+    pos_docking_notice["box"]:hide().
+    set main_step to "TankerCall".
 }
 
 // Rebuild the program menu only after a change of body.
@@ -1136,121 +1176,4 @@ function pos_program_menu_sync {
     program_menu:clear().
     for program_name in pos_program_names() { program_menu:addoption(program_name). }
     set program_menu:index to 0.
-}
-
-function get_inputs_rsvp {
-    local rsvp_gui is pos_gui_new(440,240).
-    local confirm_in is false.
-    local cancel_in is false.
-    pos_gui_title(rsvp_gui,"Orbital maneuvering: RSVP").
-    // Every row uses the same caption and popup widths so the menus line up.
-    local target_type_row is pos_gui_row(rsvp_gui,"Target type",140).
-    local target_type_menu is pos_gui_popup(target_type_row["row"],list("Body","Vessel"),260).
-    local target_row is pos_gui_row(rsvp_gui,"Target",140).
-    local target_menu is target_row["row"]:addpopupmenu().
-    set target_menu:style:width to 260.
-    set target_menu:style:wordwrap to false.
-    local nodes_row is pos_gui_row(rsvp_gui,"Nodes",140).
-    local nodes_menu is pos_gui_popup(nodes_row["row"],list("both","first"),260).
-    local orbit_type_row is pos_gui_row(rsvp_gui,"Final orbit",140).
-    local orbit_type_menu is pos_gui_popup(orbit_type_row["row"],list("circular","elliptical","none"),260).
-    local orientation_row is pos_gui_row(rsvp_gui,"Orbit direction",140).
-    local orientation_menu is pos_gui_popup(orientation_row["row"],list("prograde","retrograde"),260).
-    local rsvp_message is pos_gui_message(rsvp_gui).
-    local rsvp_buttons is pos_gui_buttons(rsvp_gui,"OK","Cancel").
-    local ok_button is rsvp_buttons["primary"].
-
-    // Refill the target list when the target type changes.
-    function update_target_options {
-        parameter target_type.
-        target_menu:clear().
-        if target_type = "Body" {
-            for body_entry in buildlist("bodies") { target_menu:addoption(body_entry:name). }
-        } else {
-            list targets in all_vessels.
-            for listed_vessel in all_vessels { target_menu:addoption(listed_vessel:name). }
-        }
-        if target_menu:options:length > 0 {
-            set target_menu:index to 0.
-            set rsvp_message:text to "".
-            set ok_button:enabled to true.
-        } else {
-            set rsvp_message:text to "No "+target_type:tolower+" is available as a target.".
-            set ok_button:enabled to false.
-        }
-    }
-    update_target_options("Body").
-    set target_type_menu:onchange to { parameter new_value. update_target_options(new_value). }.
-    set ok_button:onclick to { set confirm_in to true. }.
-    set rsvp_buttons["secondary"]:onclick to { set cancel_in to true. }.
-    rsvp_gui:show().
-    wait until confirm_in or cancel_in.
-    if cancel_in {
-        rsvp_gui:dispose().
-        return false.
-    }
-    set OM_Target to target_menu:value.
-    set OM_Target_type to remove_spaces(target_type_menu:value).
-    set OM_Nodes to remove_spaces(nodes_menu:value).
-    set OM_Orbit_Type to remove_spaces(orbit_type_menu:value).
-    set OM_Orbit_Orientation to remove_spaces(orientation_menu:value).
-    rsvp_gui:dispose().
-    return true.
-}
-
-// Returns the chosen command label, or "Cancel".
-function get_om_mode {
-    local mode_gui is pos_gui_new(460,260).
-    local confirm_in is false.
-    local cancelled is false.
-    pos_gui_title(mode_gui,"Orbital maneuvering").
-    pos_gui_note(mode_gui,"Choose a maneuver. The next window asks for its inputs.").
-    local mode_row is pos_gui_row(mode_gui,"Maneuver",80).
-    local mode_names is list("RSVP","Rendezvous","Execute node").
-    for command in pos_om_catalog() { mode_names:add(command["label"]). }
-    set mode_gui:skin:popupmenuitem:wordwrap to false.
-    local mode_menu is pos_gui_popup(mode_row["row"],mode_names,340).
-    local mode_buttons is pos_gui_buttons(mode_gui,"OK","Cancel").
-    set mode_buttons["primary"]:onclick to { set confirm_in to true. }.
-    set mode_buttons["secondary"]:onclick to { set cancelled to true. }.
-    mode_gui:show().
-    wait until confirm_in or cancelled.
-    local chosen_mode is mode_menu:value.
-    if cancelled { set chosen_mode to "Cancel". }
-    mode_gui:dispose().
-    return chosen_mode.
-}
-
-function get_rendezvous_target {
-    local rendezvous_gui is pos_gui_new(440,220).
-    local confirmed is false.
-    local was_cancelled is false.
-    pos_gui_title(rendezvous_gui,"Same-body rendezvous").
-    local target_row is pos_gui_row(rendezvous_gui,"Vessel",80).
-    local target_names is list("None").
-    list targets in all_vessels.
-    for rendezvous_candidate in all_vessels {
-        if rendezvous_candidate <> ship and rendezvous_candidate:body = ship:body {
-            target_names:add(rendezvous_candidate:name).
-        }
-    }
-    local target_menu is pos_gui_popup(target_row["row"],target_names,340).
-    if target_names:length = 1 { pos_gui_note(rendezvous_gui,"No other vessel is orbiting "+ship:body:name+"."). }
-    local rendezvous_buttons is pos_gui_buttons(rendezvous_gui,"Select a vessel first","Cancel").
-    local ok_button is rendezvous_buttons["primary"].
-    // The primary action stays unavailable until a real vessel is selected.
-    set ok_button:enabled to false.
-    set target_menu:onchange to {
-        parameter selected_vessel_name.
-        set ok_button:enabled to selected_vessel_name <> "None".
-        set ok_button:text to choose "Plan and execute" if selected_vessel_name <> "None" else "Select a vessel first".
-    }.
-    set ok_button:onclick to { set confirmed to true. }.
-    set rendezvous_buttons["secondary"]:onclick to { set was_cancelled to true. set confirmed to true. }.
-    rendezvous_gui:show().
-    wait until confirmed.
-    local chosen_vessel is target_menu:value.
-    rendezvous_gui:dispose().
-    if was_cancelled { return "CANCELLED". }
-    return chosen_vessel.
 }

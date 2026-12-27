@@ -14,28 +14,28 @@ RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_style.ks").
 set CONFIG:IPU to 2000.
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/craft_Poseidon_SSTO.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/flight_log.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/heat.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/control.ks").
 RUNONCEPATH("0:/Libraries/lib_navball.ks").
 RUNONCEPATH("0:/Libraries/lib_math.ks").
 RUNONCEPATH("0:/Libraries/lib_aerostr.ks").
 RUNONCEPATH("0:/Libraries/lib_aerosim.ks").
 RUNONCEPATH("0:/Libraries/lib_vacstr.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/node_executor.ks").
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/aerobrake.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/aerocapture.ks").
 
 local aerobrake_closed_orbit is SHIP:orbit:eccentricity < 1.
 if not SHIP:BODY:atm:exists {
     clearScreen.
     print "Aerobraking requires a body with an atmosphere.".
-} else if SHIP:periapsis >= SHIP:BODY:atm:height and not aerobrake_closed_orbit {
-    clearScreen.
-    print "Aerocapture not started.".
-    print "Lower periapsis below " + round(SHIP:BODY:atm:height) + " m first.".
-    print "Current periapsis: " + round(SHIP:periapsis) + " m.".
 } else if SHIP:periapsis >= SHIP:BODY:atm:height and SHIP:altitude < SHIP:BODY:atm:height {
     clearScreen.
     print "Aerobraking not started: inside the atmosphere on a non-entering orbit.".
 } else {
     flight_log_begin("aerobrake").
+    heat_start().
+    cargo_bays_close("aerobrake").
     flight_log_event("aerobrake_armed","periapsis=" + round(SHIP:periapsis,1) +
         "|apoapsis=" + round(aerobrake_closed_ap(),1) + "|atmosphere_top=" + round(SHIP:BODY:atm:height,1) +
         "|eccentricity=" + round(SHIP:orbit:eccentricity,4) + "|body=" + SHIP:BODY:name +
@@ -72,6 +72,10 @@ if not SHIP:BODY:atm:exists {
     local auto_options is lex("analytic_entry",true,"step",auto_step,"heun",true,
         "per_tick",ceiling(2*4/auto_step),"budget",10).
     local pass_count is 0.
+    local bank_side is 1.
+    local flown_side is 1.          // BANK_SIDE, or what the pilot set with the slider
+    local side_pass is -1.          // the pass BANK_SIDE was chosen for
+    local wanted_inclination is ship:orbit:inclination.
     local pass_target is 0.
     local final_target is 0.
     local raise_pe is 0.
@@ -79,6 +83,7 @@ if not SHIP:BODY:atm:exists {
     local pass_pe is 0.
     local max_passes is 10.
     local warp_requested_for is -1.
+    local interface_warp is lex(). // pos_warp_new state while warping to the interface
     local last_logged_solve is -1.
     local raise_failed is false.
     if entered_atmosphere {
@@ -119,6 +124,7 @@ if not SHIP:BODY:atm:exists {
     local max_pass_field is max_pass_row["row"]:addtextfield("10").
     set max_pass_field:style:width to 90.
     local raise_toggle is pos_gui_checkbox(auto_box,"Raise Pe at apoapsis after final exit (NERV)",true).
+    local arrival_toggle is pos_gui_checkbox(auto_box,"Aerocapture: set the arrival periapsis first (NERV)",true).
     pos_gui_rule(auto_box).
     local engage_button is auto_box:addbutton("Engage automatic guidance").
     set engage_button:onclick to { set engage_requested to true. }.
@@ -167,6 +173,7 @@ if not SHIP:BODY:atm:exists {
                 "|eccentricity="+round(SHIP:orbit:eccentricity,5)+"|entered_atmosphere="+entered_atmosphere).
             break.
         }
+        if SHIP:altitude < atmosphere_top+20000 { deployables_fold("aerobrake"). }
 
         // ---- Engage automatic guidance (inputs are frozen from here on).
         if engage_requested and not engaged {
@@ -189,7 +196,7 @@ if not SHIP:BODY:atm:exists {
                 set reject to "apoapsis is already at or below the final target".
             } else if requested_mode = "campaign" and (pass_pe <= 0 or pass_pe >= atmosphere_top) {
                 set reject to "pass Pe must lie inside the atmosphere".
-            } else if requested_mode = "capture" and periapsis_above_top {
+            } else if requested_mode = "capture" and periapsis_above_top and not arrival_toggle:pressed {
                 set reject to "periapsis is above the atmosphere; lower it first".
             } else if requested_mode = "capture" and SHIP:apoapsis > 0 and aerobrake_closed_orbit and SHIP:apoapsis <= final_target {
                 set reject to "apoapsis already below target".
@@ -203,6 +210,7 @@ if not SHIP:BODY:atm:exists {
             } else {
                 set auto_mode to requested_mode.
                 set engaged to true.
+                if auto_mode = "campaign" { set pass_pe to aerobrake_heat_periapsis(pass_pe,SHIP:apoapsis,"engage"). }
                 set mode_menu:enabled to false.
                 set engage_button:enabled to false.
                 set pass_target to final_target.
@@ -220,6 +228,22 @@ if not SHIP:BODY:atm:exists {
                     "|pass_pe="+round(pass_pe,1)+"|raise_pe="+round(raise_pe,1)+
                     "|planned_passes="+aerobrake_pass_estimate(aerobrake_closed_ap(),final_target,max_drop)+
                     "|eccentricity="+round(SHIP:orbit:eccentricity,4)).
+                if auto_mode = "capture" and arrival_toggle:pressed and not entered_atmosphere {
+                    set aerobrake_phase to "arrival periapsis".
+                    local arrival_note is aerocapture_prepare(final_target,auto_options,{
+                        parameter text_now.
+                        set aerobrake_auto_label:text to text_now.
+                        dap:update().
+                    },{ return cancelled. }).
+                    if arrival_note <> "" { flight_log_event("aerocapture_as_is","reason="+arrival_note+"|periapsis="+round(ship:periapsis)). }
+                    set periapsis_above_top to SHIP:periapsis >= atmosphere_top.
+                    if periapsis_above_top {
+                        set aerobrake_auto_label:text to "Stopped: the periapsis is above the atmosphere.".
+                        flight_log_event("aerobrake_campaign_end","mode=capture|result=arrival_failed|periapsis="+round(SHIP:periapsis,1)).
+                        set aerobrake_running to false.
+                    }
+                    set aerobrake_phase to "coast_to_atmosphere".
+                }
                 // A periapsis far below the pass value overshoots the per-pass
                 // drop. Raise it too, but only if apoapsis comes before it.
                 local too_deep is SHIP:periapsis < pass_pe-2000 and ship:orbit:eta:apoapsis < ship:orbit:eta:periapsis.
@@ -243,9 +267,9 @@ if not SHIP:BODY:atm:exists {
         local slider_bank is max(-120,min(120,aerobrake_bank_slider:value)).
         local requested_bank is slider_bank.
         if engaged {
-            local bank_sign is 1.
-            if slider_bank < 0 { set bank_sign to -1. }
-            set requested_bank to bank_sign*guidance["command"].
+            set flown_side to bank_side.
+            if abs(slider_bank) > 0.5 { set flown_side to choose 1 if slider_bank > 0 else -1. }
+            set requested_bank to flown_side*guidance["command"].
         }
         local fixed_aoa is aoa_slider:value.
         local use_schedule is schedule_toggle:pressed.
@@ -272,7 +296,7 @@ if not SHIP:BODY:atm:exists {
             set aerobrake_aoa_label:text to "AoA target / actual: " + round(requested_aoa,1) + " / " + round(calc_aoa(),1) + " deg".
             set fixed_aoa_label:text to "Fixed AoA (schedule off): " + round(fixed_aoa,1) + " deg".
             if engaged {
-                set aerobrake_bank_label:text to "Bank (automatic): " + round(requested_bank,1) + " deg  slider sign sets side".
+                set aerobrake_bank_label:text to "Bank (automatic): " + round(requested_bank,1) + " deg  (slider off the middle: side)".
             } else {
                 set aerobrake_bank_label:text to "Bank: " + round(requested_bank,1) + " deg  (-120 to +120)".
             }
@@ -321,15 +345,23 @@ if not SHIP:BODY:atm:exists {
                 "|exit_ap="+round(exit_ap,1)+"|target_ap="+round(pass_target,1)+
                 "|error="+round(exit_ap-pass_target,1)+"|tolerance="+round(pass_tol,1)+
                 "|within="+(abs(exit_ap-pass_target) <= pass_tol)+"|escaped="+escaped+
-                "|final_bank="+round(exit_bank,1)+"|periapsis="+round(SHIP:periapsis,1)).
+                "|final_bank="+round(exit_bank,1)+"|periapsis="+round(SHIP:periapsis,1)+
+                "|bank_side="+flown_side+"|inclination="+round(ship:orbit:inclination,2)).
             local finish is false.
             local result is "".
             if escaped {
                 set finish to true.
                 set result to "escaped".
+                // Every second outward makes this burn dearer: no question asked.
+                if auto_mode = "capture" and not cancelled {
+                    set aerobrake_phase to "rescue burn".
+                    set aerobrake_phase_label:text to "Phase: the pass did not catch, braking with the NERVs".
+                    aerocapture_rescue().
+                    if SHIP:orbit:eccentricity < 1 and SHIP:apoapsis+SHIP:BODY:radius < SHIP:BODY:soiradius { set result to "captured_with_engines". }
+                }
             } else if auto_mode = "capture" {
                 set finish to true.
-                set result to "captured".
+                set result to choose "captured" if abs(exit_ap-pass_target) <= pass_tol else "captured_off_target".
             } else {
                 local final_tol is aerobrake_ap_tolerance(final_target).
                 if exit_ap <= final_target+final_tol {
@@ -355,17 +387,27 @@ if not SHIP:BODY:atm:exists {
             } else {
                 // Trim periapsis when the bank had no authority left.
                 local trim_step is max(1000,0.05*atmosphere_top).
-                local pe_floor is aerobrake_default_pass_periapsis()*0.7.
+                local pe_floor is aerobrake_heat_periapsis(aerobrake_default_pass_periapsis()*0.7,SHIP:apoapsis,"trim").
+                local pe_ceiling is atmosphere_top-2000.
                 local trimmed_pe is -1.
+                local trim_reason is "none".
+                // A limit may stop a trim, never turn it round: more drag must not raise the periapsis.
                 if exit_ap > pass_target+pass_tol and exit_bank >= guidance["bank_max"]-5 {
-                    set trimmed_pe to max(pe_floor,SHIP:periapsis-trim_step).
+                    set trim_reason to "more_drag".
+                    set trimmed_pe to min(SHIP:periapsis,max(pe_floor,SHIP:periapsis-trim_step)).
                 } else if exit_ap < pass_target-pass_tol and exit_bank <= 5 {
-                    set trimmed_pe to min(atmosphere_top-2000,SHIP:periapsis+trim_step).
+                    set trim_reason to "less_drag".
+                    set trimmed_pe to max(SHIP:periapsis,min(pe_ceiling,SHIP:periapsis+trim_step)).
                 }
-                if trimmed_pe > 0 and abs(trimmed_pe-SHIP:periapsis) > 500 {
+                if trim_reason <> "none" and abs(trimmed_pe-SHIP:periapsis) <= 500 {
+                    flight_log_event("aerobrake_pe_trim_held","reason="+trim_reason+"|periapsis="+round(SHIP:periapsis,1)+
+                        "|floor="+round(pe_floor,1)+"|ceiling="+round(pe_ceiling,1)+
+                        "|ap_error="+round(exit_ap-pass_target,1)+"|bank="+round(exit_bank,1)).
+                } else if trim_reason <> "none" {
                     set aerobrake_phase to "periapsis trim burn".
                     set aerobrake_phase_label:text to "Phase: " + aerobrake_phase.
-                    flight_log_event("aerobrake_pe_trim","from="+round(SHIP:periapsis,1)+"|to="+round(trimmed_pe,1)).
+                    flight_log_event("aerobrake_pe_trim","from="+round(SHIP:periapsis,1)+"|to="+round(trimmed_pe,1)+"|reason="+trim_reason+
+                        "|floor="+round(pe_floor,1)+"|ap_error="+round(exit_ap-pass_target,1)+"|bank="+round(exit_bank,1)).
                     aerobrake_burn_and_resume(trimmed_pe,"campaign_trim").
                 }
                 set pass_target to aerobrake_pass_target(aerobrake_closed_ap(),final_target,max_drop).
@@ -382,15 +424,37 @@ if not SHIP:BODY:atm:exists {
             }
         }
 
+        // ---- The side to bank to: once per pass, above the atmosphere.
+        if aerobrake_running and engaged and side_pass <> pass_count and not entered_atmosphere and SHIP:altitude > atmosphere_top {
+            set side_pass to pass_count.
+            set bank_side to aerobrake_bank_side(wanted_inclination).
+            flight_log_event("aerobrake_bank_side","pass="+(pass_count+1)+"|side="+bank_side+
+                "|inclination="+round(ship:orbit:inclination,2)+"|wanted="+round(wanted_inclination,2)).
+        }
+
         // ---- Time warp toward the interface (automatic modes only).
         if aerobrake_running and engaged and not entered_atmosphere and SHIP:altitude > atmosphere_top {
             local lead is aerobrake_warp_lead(120).
             if lead > 60 and warp = 0 and warp_requested_for < 0 {
                 set warp_requested_for to time:seconds+lead.
                 flight_log_event("aerobrake_warp","until_ut="+round(warp_requested_for,1)+"|lead_s=120").
-                warpto(warp_requested_for).
+                set interface_warp to pos_warp_new(warp_requested_for).
             }
             if lead <= 60 { set warp_requested_for to -1. }
+        }
+        if interface_warp:length > 0 {
+            // One step per loop. A warp the pilot stops twice is not asked for again.
+            local warp_result is "assistant_stopped".
+            if aerobrake_running and engaged and not cancelled and SHIP:altitude > atmosphere_top {
+                set warp_result to pos_warp_update(interface_warp).
+            }
+            if warp_result <> "warping" {
+                pos_warp_release(interface_warp).
+                flight_log_event("aerobrake_warp_end","reason="+warp_result+"|segments="+interface_warp["segments"]+
+                    "|real_s="+round(interface_warp["real_s"],2)+"|max_rate="+round(interface_warp["max_rate"])+
+                    "|late_s="+round(time:seconds-interface_warp["exit_ut"],2)).
+                set interface_warp to lex().
+            }
         }
 
         // Keep predictor work behind the real control loop, with bounded
@@ -413,6 +477,7 @@ if not SHIP:BODY:atm:exists {
                         guidance["candidate"],fixed_aoa,use_schedule,KUNIVERSE:REALTIME,auto_options).
                 }
                 aerobrake_prediction_step(prediction).
+                aerobrake_heat_report(prediction_tracker,prediction,pass_count+1).
                 local shown_ap is "waiting".
                 if guidance["predicted_outcome"] = "exit" or guidance["predicted_outcome"] = "no_entry" {
                     set shown_ap to round(guidance["predicted_ap"]/1000,1) + " km".
@@ -438,6 +503,7 @@ if not SHIP:BODY:atm:exists {
                         requested_bank,fixed_aoa,use_schedule,KUNIVERSE:REALTIME).
                 }
                 aerobrake_prediction_step(prediction).
+                aerobrake_heat_report(prediction_tracker,prediction,pass_count+1).
                 if prediction["status"] = "complete" {
                     set prediction_label:text to "Predicted final Ap: " + round(prediction["apoapsis"]) + " m".
                 } else {
@@ -464,12 +530,19 @@ if not SHIP:BODY:atm:exists {
                 flight_log_lex_number(prediction,"apoapsis",-1),flight_log_lex_number(prediction,"periapsis",-1),prediction["status"],
                 requested_bank,requested_aoa).
         }
+        heat_update().
         flight_log_tick("aerobrake",aerobrake_phase,auto_mode).
         wait 0.
     }
 
     // Dispose callbacks as well as hiding the panel: no assistant work survives.
     set prediction["status"] to "stopped".
+    // Cancel can leave the loop before its warp step ran again.
+    if interface_warp:length > 0 {
+        pos_warp_release(interface_warp).
+        flight_log_event("aerobrake_warp_end","reason=assistant_left|segments="+interface_warp["segments"]).
+        set interface_warp to lex().
+    }
     aerobrake_release().
     // A failed raise burn leaves the next orbit going back into the atmosphere.
     // Controls are released; keep the window up until the pilot has seen it.
