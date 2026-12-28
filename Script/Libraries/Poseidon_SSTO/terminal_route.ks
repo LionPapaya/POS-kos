@@ -82,6 +82,7 @@ global terminal_route_debug is lex(
     "landing_flare_fraction", 0,
     "flare_corridor_active", false,"flare_reference_height",0,
     "flare_corridor_vs",0,"flare_clearance_margin",0,"flare_trim_pitch",0,"flare_position_vs",0,
+    "wheel_clearance",-99,"landing_trim_offset",0,"landing_wanted_pitch",0,
     "desired_vertical_speed", 0,
     "pitch_bias", 0,
     "turn_pitch_limit_active", false,
@@ -447,6 +448,70 @@ function terminal_mass_speed_scale {
     if defined landing_speed_scale { set scale to scale * landing_speed_scale. }
     if defined elevon_limit { set scale to scale*elevon_limit["speed_scale"]. }
     return scale.
+}
+
+// Block 2 needs 600 m to stop after a soft contact, so the whole final to a short runway lies
+// short_runway_shift closer (flights 1003 to 1032 at Island). Without thrust the shallow part is shorter,
+// to reach the flare with speed. Call before terminal_profile_for_load, which joins the parts again.
+function terminal_profile_for_runway {
+    parameter glideslope_config, runway_length, landing_config, unpowered is false.
+    if not glideslope_config:haskey("runway_shift") { set glideslope_config["runway_shift"] to 0. }
+    if not glideslope_config:haskey("shallow_cut") { set glideslope_config["shallow_cut"] to 0. }
+    local wanted_shift is 0.
+    local wanted_cut is 0.
+    if unpowered {
+        set wanted_shift to landing_config["unpowered_shift"].
+        set wanted_cut to landing_config["unpowered_shallow_cut"].
+    } else if runway_length < landing_config["runway_round_out_length"] { set wanted_shift to landing_config["short_runway_shift"]. }
+    local change is wanted_shift-glideslope_config["runway_shift"].
+    local cut_change is wanted_cut-glideslope_config["shallow_cut"].
+    set glideslope_config["runway_shift"] to wanted_shift.
+    set glideslope_config["shallow_cut"] to wanted_cut.
+    set glideslope_config["unpowered"] to unpowered.
+    set glideslope_config["preflare_start"] to glideslope_config["preflare_start"]+change-cut_change.
+    set glideslope_config["preflare_end"] to glideslope_config["preflare_end"]+change-cut_change.
+    set glideslope_config["target1"] to glideslope_config["target1"]+change.
+    set glideslope_config["shallow_aimpoint"] to glideslope_config["shallow_aimpoint"]-change.
+}
+
+// Speed the airbrakes leave a craft without thrust on the final, over the normal one.
+function terminal_profile_brake_speed {
+    parameter approach_config, runway_length, landing_config, unpowered.
+    local wanted is 0.
+    if unpowered and runway_length >= landing_config["runway_round_out_length"] { set wanted to landing_config["unpowered_extra_speed"]. }
+    local change is wanted-approach_config["extra_speed"].
+    set approach_config["extra_speed"] to wanted.
+    set approach_config["brake_on_speed"] to approach_config["brake_on_speed"]+change.
+    set approach_config["brake_off_speed"] to approach_config["brake_off_speed"]+change.
+}
+
+// Engines can die on the way down, and flamed-out RAPIERs come back in thicker air: decide while the
+// steep final is still ahead, then leave the path alone.
+function terminal_profile_check_thrust {
+    parameter route, healthy_rapiers.
+    local landing_config is AVES["Landing"].
+    local glideslope_config is AVES["glideslope"].
+    if not body_breathable() or not glideslope_config:haskey("full_gradient") { return. }
+    if ship:altitude > landing_config["unpowered_check_altitude"] or
+       route["geometry"]["along_track"] < glideslope_config["preflare_start"]+2000 { return. }
+    local unpowered is healthy_rapiers <= 0 or ship:liquidfuel < 1.
+    if not route:haskey("unpowered_since") { set route["unpowered_since"] to -1. }
+    if unpowered = glideslope_config["unpowered"] {
+        set route["unpowered_since"] to -1.
+        return.
+    }
+    if route["unpowered_since"] < 0 { set route["unpowered_since"] to time:seconds. }
+    if time:seconds-route["unpowered_since"] < landing_config["unpowered_confirm_time"] { return. }
+    set route["unpowered_since"] to -1.
+    local runway_length is calcdistance_m(runway_start,runway_end).
+    terminal_profile_for_runway(glideslope_config,runway_length,landing_config,unpowered).
+    terminal_profile_brake_speed(AVES["TerminalRoute"]["ApproachSpeed"],runway_length,landing_config,unpowered).
+    terminal_profile_for_load(glideslope_config,AVES["TerminalRoute"],ship:mass).
+    flight_log_event("final_profile_thrust","unpowered="+unpowered+"|rapiers="+healthy_rapiers+
+        "|lf="+round(ship:liquidfuel,1)+"|shift="+glideslope_config["runway_shift"]+
+        "|shallow_cut="+glideslope_config["shallow_cut"]+"|preflare_end="+round(glideslope_config["preflare_end"])+
+        "|brake_speed="+AVES["TerminalRoute"]["ApproachSpeed"]["brake_on_speed"]+
+        "|altitude="+round(ship:altitude)+"|along_track="+round(route["geometry"]["along_track"])).
 }
 
 // The pull-up out of the steep final needs (steep - shallow gradient) * speed^2 / its length. A heavy
@@ -1757,30 +1822,55 @@ function terminal_landing_descent_command {
     return max(flare_vs,corridor_floor).
 }
 
-// Plan contact in the early runway, rather than asymptotically holding a
-// soft sink several metres above it. The arrest bound includes response
-// delay and measured FAR authority; it never demands an unlimited dive to
-// chase an aimpoint. Retain a firm, bounded sink until contact is confirmed.
+// Height of the lowest wheel over the surface below, from the radar height and the places of the gear
+// legs. alt:radar and ship:altitude belong to the root part, 13.5 m ahead of the centre of mass: with the
+// nose 9 degrees up they read 2.1 m more than the centre of mass has (flights 986 to 988).
+// -99 when no leg of a known length is aboard.
+function terminal_landing_wheel_clearance {
+    parameter radar_height, gear_legs, up_vector, top_vector.
+    local lowest is 99.
+    for gear_leg in gear_legs {
+        set lowest to min(lowest,vdot(up_vector,gear_leg["part"]:position-ship:rootpart:position-top_vector*gear_leg["length"])).
+    }
+    if lowest = 99 { return -99. }
+    return radar_height+lowest.
+}
+
+function terminal_landing_gear_legs {
+    parameter landing_config.
+    local gear_legs is list().
+    for leg_name in landing_config["gear_leg_length"]:keys {
+        for gear_part in ship:partsnamed(leg_name) {
+            gear_legs:add(lex("part",gear_part,"length",landing_config["gear_leg_length"][leg_name])).
+        }
+    }
+    return gear_legs.
+}
+
+// One steady deceleration from the start of the flare to the contact: the sink follows from the height
+// that is left. Holding the sink and braking late set off swings of several m/s (flights 986 to 1000).
+// Never less deceleration than the height allows, never more than FAR gives.
 function terminal_landing_runway_flare {
     parameter along_track, runway_height, closure_speed, runway_length,
-        remaining_delay, available_acceleration, landing_config, entry_sink_limit is 0.
+        remaining_delay, available_acceleration, landing_config, entry_sink_limit is 0, wheel_clearance is -99.
     local aim_distance is min(landing_config["runway_touchdown_distance"],runway_length*0.3).
-    local time_to_contact is max(1,(along_track+aim_distance)/max(20,closure_speed)).
-    local height_to_contact is max(0,runway_height-landing_config["runway_contact_height"]).
     local contact_sink is landing_config["runway_touchdown_sink"].
-    local planned_sink is max(contact_sink,height_to_contact/time_to_contact).
-    local wanted_acceleration is landing_config["runway_flare_acceleration"].
-    if runway_length >= landing_config["runway_round_out_length"] { set wanted_acceleration to landing_config["runway_round_out_acceleration"]. }
+    local wheel_height is landing_config["runway_wheel_height"].
+    local height_to_contact is max(0,runway_height-wheel_height).
+    if wheel_clearance > -99 { set height_to_contact to max(0,wheel_clearance). }
+    local entry_sink is landing_config["runway_flare_maximum_sink"].
+    if entry_sink_limit > 0 { set entry_sink to max(contact_sink,min(entry_sink,entry_sink_limit)). }
+    local wanted_acceleration is landing_config["runway_round_out_acceleration"].
+    if runway_length < landing_config["runway_round_out_length"] {
+        set wanted_acceleration to landing_config["runway_flare_acceleration"].
+    }
+    set wanted_acceleration to max(wanted_acceleration,(entry_sink^2-contact_sink^2)/
+        (2*max(1,landing_config["flare_start_altitude"]-wheel_height))).
     local flare_acceleration is max(0.1,min(available_acceleration,wanted_acceleration)).
-    local delay_work is flare_acceleration*max(0,remaining_delay).
-    local safe_sink is max(contact_sink,sqrt(delay_work^2+contact_sink^2+
-        2*flare_acceleration*height_to_contact)-delay_work).
-    local command_sink is min(landing_config["runway_flare_maximum_sink"],min(planned_sink,safe_sink)).
-    // Do not unload into a steeper descent at flare entry to catch a late
-    // aimpoint (flight 493). The preflare must establish the usable path.
-    if entry_sink_limit > 0 { set command_sink to min(command_sink,max(contact_sink,entry_sink_limit)). }
-    return lex("desired_vs",-command_sink,"aim_distance",aim_distance,
-        "time_to_contact",time_to_contact,"safe_sink",safe_sink,"flare_acceleration",flare_acceleration).
+    local planned_sink is sqrt(contact_sink^2+2*flare_acceleration*height_to_contact).
+    return lex("desired_vs",-min(entry_sink,planned_sink),"aim_distance",aim_distance,
+        "time_to_contact",max(1,(along_track+aim_distance)/max(20,closure_speed)),
+        "safe_sink",planned_sink,"flare_acceleration",flare_acceleration).
 }
 
 // Confirmed contact owns rollout even during a bounce. Lower the nose at a
@@ -1798,8 +1888,7 @@ function terminal_landing_corridor_command {
     parameter along_track, runway_height, measured_vs, closure_speed,
         response_delay, vertical_acceleration, landing_config, glideslope_config.
     local reference_height is max(landing_config["touchdown_altitude"],
-        glideslope_config["shallow_aimpoint"]*glideslope_config["angle2"])+
-        max(0,along_track)*glideslope_config["angle2"].
+        (glideslope_config["shallow_aimpoint"]+max(0,along_track))*glideslope_config["angle2"]).
     local corridor_vs is -max(0,closure_speed)*glideslope_config["angle2"]+
         (reference_height-runway_height)*landing_config["corridor_height_gain"].
     set corridor_vs to min(landing_config["maximum_flare_climb"],corridor_vs).
@@ -1879,8 +1968,18 @@ function terminal_landing_flare_guidance {
         landing_config,AVES["glideslope"]).
     local entry_sink_limit is max(0,-ship:verticalspeed).
     if route["landing_flare_entry_vs"] < 0 { set entry_sink_limit to -route["landing_flare_entry_vs"]. }
+    // The radar height counts only over the runway itself.
+    local wheel_clearance is -99.
+    if geometry["along_track"] <= 0 and geometry["along_track"] >= -runway_length and
+       abs(geometry["cross_track"]) <= landing_config["pavement_half_width"] {
+        if not route:haskey("landing_gear_legs") { set route["landing_gear_legs"] to terminal_landing_gear_legs(landing_config). }
+        set wheel_clearance to terminal_landing_wheel_clearance(alt:radar,route["landing_gear_legs"],
+            ship:up:vector,ship:facing:topvector).
+    }
     local runway_flare is terminal_landing_runway_flare(geometry["along_track"],geometry["altitude"],
-        check["closure_speed"],runway_length,arrest["response_delay"],check["usable_acceleration"],landing_config,entry_sink_limit).
+        check["closure_speed"],runway_length,arrest["response_delay"],check["usable_acceleration"],landing_config,entry_sink_limit,
+        wheel_clearance).
+    set terminal_route_debug["wheel_clearance"] to wheel_clearance.
     // Surface clearance can be smaller than runway-relative height on an
     // uneven approach. Neither reference may conceal an arrest shortfall.
     set corridor["clearance_margin"] to min(corridor["clearance_margin"],
@@ -1973,6 +2072,24 @@ function terminal_landing_pullup_schedule {
         "desired_vs",-scheduled_sink,"start_height",start_height).
 }
 
+// The pitch law alone leaves a standing error of about 1 m/s: the lift needed changes with speed and
+// ground effect. Slowly move the supporting pitch until the sink is the requested one.
+function terminal_landing_trim_step {
+    parameter trim_offset, desired_vs, measured_vs, sample_dt, landing_config.
+    local limit is landing_config["round_out_trim_limit"].
+    if sample_dt <= 0 or sample_dt > 0.5 { return trim_offset. }
+    return max(-limit,min(limit,trim_offset+(desired_vs-measured_vs)*landing_config["round_out_trim_rate"]*sample_dt)).
+}
+
+// How fast the requested sink is being reduced, smoothed. The pitch needs about a second to follow, so
+// the round-out has to begin before a sink error shows.
+function terminal_landing_request_rate {
+    parameter smoothed_rate, desired_vs, previous_desired_vs, sample_dt.
+    if sample_dt <= 0 or sample_dt > 0.5 { return smoothed_rate. }
+    local request_rate is max(0,min(1.5,(desired_vs-previous_desired_vs)/sample_dt)).
+    return smoothed_rate+(request_rate-smoothed_rate)*min(1,sample_dt/0.4).
+}
+
 // Flight-path feedforward supplies supporting attitude instead of making
 // sink error provide all the lift. Predict the near-term vertical speed to
 // damp corrections; limit unloading so the logged pull-up/unload cycle cannot
@@ -1998,6 +2115,72 @@ function terminal_landing_pitch_control {
         min(previous_pitch+landing_config["pitch_rate_up"]*control_dt,raw_pitch)).
     set command_pitch to max(minimum_pitch,min(landing_config["maximum_turn_pitch"],command_pitch)).
     return lex("command",command_pitch,"raw",raw_pitch,"acceleration",filtered_acceleration).
+}
+
+// State of the flare's own pitch control, from the first flare tick to the last bounce.
+function terminal_landing_round_out_state {
+    parameter now_ut, measured_vs, surface_speed, support_pitch, command_pitch.
+    return lex("ut",now_ut,"vs",measured_vs,"command",command_pitch,"acceleration",0,"offset",0,"rate",0,
+        "request",measured_vs,"speed",surface_speed,"support",support_pitch,"wanted",command_pitch,
+        "nose",-99,"nose_rate",0,"settling",false).
+}
+
+// Pitch for the requested sink in the flare. Measured on flights 986 to 1000: 1.35 m/s^2 of lift per degree,
+// and a nose that follows its command 1.3 s late. A higher gain than this swings (flights 997 to 1000).
+function terminal_landing_round_out_pitch {
+    parameter state, now_ut, desired_vs, measured_vs, surface_speed, landing_config,
+        minimum_pitch is landing_config["minimum_turn_pitch"], follow_trim is true, measured_pitch is -99,
+        pitch_gain is landing_config["round_out_pitch_gain"], response_lead is landing_config["round_out_response_lead"],
+        wheel_clearance is -99.
+    local sample_dt is now_ut-state["ut"].
+    if sample_dt > 0 and sample_dt <= 0.5 {
+        local measured_acceleration is max(-landing_config["pitch_acceleration_limit"],
+            min(landing_config["pitch_acceleration_limit"],(measured_vs-state["vs"])/sample_dt)).
+        set state["acceleration"] to state["acceleration"]+(measured_acceleration-state["acceleration"])*
+            sample_dt/(landing_config["pitch_acceleration_filter"]+sample_dt).
+    } else {
+        set state["acceleration"] to 0.
+        set sample_dt to 0.
+    }
+    if follow_trim { set state["offset"] to terminal_landing_trim_step(state["offset"],desired_vs,measured_vs,sample_dt,landing_config). }
+    set state["rate"] to terminal_landing_request_rate(state["rate"],desired_vs,state["request"],sample_dt).
+    // The supporting pitch grows as the craft slows down.
+    local raw_pitch is state["support"]*(state["speed"]/max(20,surface_speed))^2+state["offset"]+
+        state["rate"]*landing_config["round_out_feedforward"]+
+        arcsin(max(-1,min(1,desired_vs/max(1,surface_speed))))+
+        (desired_vs-measured_vs-(state["acceleration"]-state["rate"])*response_lead)*pitch_gain.
+    set state["settling"] to wheel_clearance > -99 and wheel_clearance < landing_config["settle_clearance"] and measured_vs > desired_vs.
+    if state["settling"] { set raw_pitch to raw_pitch+(desired_vs-measured_vs)*landing_config["settle_pitch_gain"]. }
+    // The nose follows late and can stay 1 to 2 degrees off for seconds, so ask for more than is wanted
+    // until it is there. Block 2 answers 0.2 to 0.3 s later than F and its nose rocks: without the
+    // damping it swung into the runway at 3.6 m/s (flight 1009).
+    if measured_pitch > -90 {
+        if state["nose"] > -90 and sample_dt > 0 {
+            set state["nose_rate"] to state["nose_rate"]+((measured_pitch-state["nose"])/sample_dt-state["nose_rate"])*
+                min(1,sample_dt/0.2).
+        }
+        set state["nose"] to measured_pitch.
+        set state["wanted"] to max(minimum_pitch,min(landing_config["maximum_turn_pitch"],raw_pitch)).
+        set raw_pitch to state["wanted"]+(state["wanted"]-measured_pitch)*landing_config["round_out_nose_gain"]-
+            state["nose_rate"]*landing_config["round_out_nose_damping"].
+    }
+    set raw_pitch to max(minimum_pitch,min(landing_config["maximum_turn_pitch"],raw_pitch)).
+    local step_limit is landing_config["round_out_pitch_rate"]*sample_dt.
+    set state["command"] to max(state["command"]-step_limit,min(state["command"]+step_limit,raw_pitch)).
+    set state["request"] to desired_vs.
+    set state["vs"] to measured_vs.
+    set state["ut"] to now_ut.
+    return state["command"].
+}
+
+// Thrown back up after a contact: fly down to a second soft contact. Lowering the nose in the air, as for
+// the rollout, brought it to 3 to 4.7 m/s (flights 992 to 994); holding it up flew away (flight 1000).
+function terminal_landing_bounce_pitch {
+    parameter state, now_ut, wheel_clearance, measured_vs, surface_speed, landing_config, measured_pitch is -99.
+    local bounce_sink is min(landing_config["bounce_maximum_sink"],landing_config["bounce_contact_sink"]+max(0,wheel_clearance)/3).
+    return terminal_landing_round_out_pitch(state,now_ut,-bounce_sink,measured_vs,surface_speed,landing_config,
+        landing_config["bounce_minimum_pitch"],false,measured_pitch,landing_config["bounce_pitch_gain"],
+        landing_config["bounce_response_lead"]).
 }
 
 // Runway heading offset and bank that bring the ground track onto the
@@ -2040,11 +2223,12 @@ function terminal_rollout_roll_settling {
 
 // Keep the configuration whose FAR lift supported commitment. A low-speed
 // release is latched by the caller so speed recovery cannot cycle the flaps.
+// Without thrust it comes extra_speed earlier: the open brakes took 140 to 128 m/s in 1,400 m (flight 1084).
 function terminal_landing_config_brake {
     parameter committed_brakes, measured_airspeed, speed_scale, config_TR.
     return committed_brakes and measured_airspeed >
         (config_TR["LandingCommit"]["minimum_speed"]+
-         config_TR["PreflareCommit"]["brake_release_speed_margin"])*speed_scale.
+         config_TR["PreflareCommit"]["brake_release_speed_margin"]+config_TR["ApproachSpeed"]["extra_speed"])*speed_scale.
 }
 
 // Height left after arresting the sink. Flare height is needed above the
@@ -2120,7 +2304,9 @@ function terminal_landing_preflare_guidance {
     local remaining_delay is 0.
     if pullup_active {
         set command["desired_vs"] to max(command["desired_vs"],pullup_schedule["desired_vs"]).
-        local arrest is terminal_sink_arrest_prediction(ship:verticalspeed,AVES["Landing"]["preflare_capture_vs"],
+        // The flare takes up to runway_flare_maximum_sink itself. Flight 1035 went around for 6.8 m/s at 40 m.
+        local arrest is terminal_sink_arrest_prediction(ship:verticalspeed,
+            min(AVES["Landing"]["preflare_capture_vs"],-AVES["Landing"]["runway_flare_maximum_sink"]),
             check["closure_speed"],ship:mass,ship:airspeed,config_TR,check["usable_acceleration"],
             time:seconds-route["landing_pullup_since"]).
         set remaining_delay to arrest["response_delay"].
@@ -2871,6 +3057,8 @@ function terminal_route_init {
     parameter force_circuit is false.
     terminal_route_apply_threshold_altitude().
     local config_TR is AVES["TerminalRoute"].
+    terminal_profile_for_runway(AVES["glideslope"],calcdistance_m(runway_start,runway_end),AVES["Landing"]).
+    terminal_profile_brake_speed(config_TR["ApproachSpeed"],calcdistance_m(runway_start,runway_end),AVES["Landing"],false).
     terminal_profile_for_load(AVES["glideslope"],config_TR,ship:mass).
     local geometry_config is config_TR["Geometry"].
     local arrival_geometry is terminal_route_geometry().
@@ -3567,7 +3755,10 @@ function terminal_route_update {
         set atmospheric_descent to true.
     }
     local healthy_rapiers is 0.
-    if atmospheric_descent { set healthy_rapiers to terminal_route_healthy_rapier_count(). }
+    if atmospheric_descent {
+        set healthy_rapiers to terminal_route_healthy_rapier_count().
+        terminal_profile_check_thrust(route,healthy_rapiers).
+    }
     set route["dump_lf_paired_floor"] to terminal_route_paired_lf_dump_floor(
         route["dump_lf_floor"],ship:oxidizer,route["dump_ox_floor"],healthy_rapiers,config_TR).
     local speed_scale is terminal_mass_speed_scale(ship:mass,config_TR).

@@ -421,14 +421,16 @@ function flight_log_choose_files {
 // Passive samples use the existing performance-level cadence. Low mode
 // additionally gets only corridor activation/threshold-crossing transitions.
 function flight_log_flare_header {
-    return ",landing_corridor_active,landing_reference_height,landing_corridor_vs,landing_clearance_margin,landing_trim_pitch,landing_position_vs".
+    return ",landing_corridor_active,landing_reference_height,landing_corridor_vs,landing_clearance_margin,landing_trim_pitch,landing_position_vs,"+
+        "landing_wheel_clearance,landing_trim_offset,landing_wanted_pitch".
 }
 function flight_log_flare_columns {
-    if not (defined terminal_route_debug) { return ",False,0,0,0,0,0". }
+    if not (defined terminal_route_debug) { return ",False,0,0,0,0,0,-99,0,0". }
     return ","+terminal_route_debug["flare_corridor_active"]+","+
         terminal_route_debug["flare_reference_height"]+","+terminal_route_debug["flare_corridor_vs"]+","+
         terminal_route_debug["flare_clearance_margin"]+","+terminal_route_debug["flare_trim_pitch"]+","+
-        terminal_route_debug["flare_position_vs"].
+        terminal_route_debug["flare_position_vs"]+","+terminal_route_debug["wheel_clearance"]+","+
+        terminal_route_debug["landing_trim_offset"]+","+terminal_route_debug["landing_wanted_pitch"].
 }
 function flight_log_flare_transition {
     if POS_LOG_LEVEL < 1 or not (defined terminal_route_debug) { return. }
@@ -452,6 +454,8 @@ function flight_log_landing_flare_command {
         "|selected_vs="+round(selected_vs,3)+"|position_vs="+round(terminal_route_debug["flare_position_vs"],3)+
         "|corridor_vs="+round(terminal_route_debug["flare_corridor_vs"],3)+
         "|height="+round(runway_height,2)+"|along_track="+round(along_track,1)+
+        "|wheel_clearance="+round(terminal_route_debug["wheel_clearance"],2)+
+        "|trim_offset="+round(terminal_route_debug["landing_trim_offset"],2)+
         "|vertical_speed="+round(ship:verticalspeed,3)).
 }
 

@@ -1265,7 +1265,7 @@ Poseidon_SSTO:add("Glideslope",lex(
     "target1",3600-((1000+100)*0.0524077793+2600*(0.268+0.0524077793)/2)/0.268,
     "preflare_start",3600,
     "preflare_end",1000,
-    "shallow_aimpoint",100,
+    "shallow_aimpoint",100,"runway_shift",0,"shallow_cut",0,"unpowered",false,
     // terminal_profile_for_load sets angle1 and target1: the full gradient up to this approach speed
     // over the normal one (cargo, mass), flatter above it.
     "full_gradient",0.268,"full_gradient_speed_scale",1.05
@@ -1278,11 +1278,36 @@ Poseidon_SSTO:add("Landing",lex(
     "touchdown_altitude",3,
     "approach_vertical_speed",-7,
     "touchdown_vertical_speed",-0.7,
-    "runway_touchdown_distance",350,"runway_touchdown_sink",2,
-    "runway_flare_maximum_sink",7,"runway_flare_acceleration",2,
-    // Round out to about 2 m/s where the runway has room for the 200 m it takes: at 4.2 and 4.7 m/s
-    // the left wing came off at the first contact (flights 720 and 767).
-    "runway_round_out_length",1800,"runway_round_out_acceleration",0.8,
+    // Above about 1.4 m/s the main gear runs out of its 0.2 m of travel before KSP's wheel force starts.
+    // KSP then throws the leg up at 16 m/s and now and then the wing comes off
+    // (docs/validation/touchdown-wing-loss.md). Below that nothing happens at all.
+    "runway_touchdown_distance",350,"runway_touchdown_sink",0.6,"runway_flare_maximum_sink",7,
+    // Deceleration of the sink over the whole flare (at least what the height needs, about 0.55 m/s^2).
+    // Runways shorter than round_out_length get the firmer flare_acceleration and an
+    // earlier contact: Block 2 needs 600 m to stop after it.
+    "runway_round_out_acceleration",0.57,"runway_round_out_length",1800,"runway_flare_acceleration",0.7,"short_runway_shift",220,
+    // Without thrust the shallow part of the final costs 1 m/s every 80 m: at 106 m/s the craft had no lift left
+    // for the flare and hit the ground before the runway (flights 1067, 1068). It ends later and further in.
+    "unpowered_shift",-100,"unpowered_shallow_cut",300,"unpowered_check_altitude",8000,"unpowered_confirm_time",2,
+    // Nor may the airbrakes hold it at 130 m/s on the way down: Block 2 then touched at 3.2 to 3.8 m/s
+    // (flights 1069, 1070), with 10 m/s more at 2.1 to 3.1 (1086 to 1089). Long runways have the room.
+    "unpowered_extra_speed",20,
+    // ship:altitude above the wheels at contact, used until the wheels are over the runway and measured.
+    "runway_wheel_height",4.2,
+    // Pitch in the flare: degrees per m/s of sink error, seconds of look-ahead, degrees per m/s^2 of planned
+    // deceleration, standing error taken out in degrees per second and m/s, degrees per second.
+    "round_out_pitch_gain",1.3,"round_out_response_lead",0.45,"round_out_feedforward",2.3,
+    "round_out_trim_rate",0.38,"round_out_trim_limit",4,"round_out_pitch_rate",10,
+    // Extra degrees of command per degree the nose is away from the wanted pitch, less per degree per second.
+    "round_out_nose_gain",0.9,"round_out_nose_damping",0.64,
+    // This close to the runway a craft that hangs is set down: degrees more per m/s of missing sink. Flight 1075
+    // skimmed over 100 m of the Island runway and ran off its end.
+    "settle_clearance",0.3,"settle_pitch_gain",1.5,
+    // Thrown up after a contact: this control stays on while the wheels are bounce_clearance off the
+    // ground and the craft still flies (bounce_minimum_speed).
+    "bounce_contact_sink",0.3,"bounce_maximum_sink",1.4,"bounce_minimum_pitch",3,"bounce_pitch_gain",1.5,"bounce_response_lead",0.7,
+    "bounce_clearance",0.3,"bounce_minimum_speed",85,
+    "gear_leg_length",lex("GearSmall",1.72,"GearMedium",2.38,"GearLarge",3.25),
     "runway_contact_height",1.5,"minimum_rollout_distance",500,
     "centreline_lookahead",600,"centreline_bank_gain",5,"centreline_heading_limit",5,"centreline_bank_limit",8,
     // Ground correction aims at the stopping point, at least this far ahead.
@@ -1484,7 +1509,7 @@ Poseidon_SSTO:add("TerminalRoute",lex(
     ),
     "ApproachSpeed",lex(
         "activation_distance",10000,"target_speed",125,
-        "brake_on_speed",130,"brake_off_speed",125,
+        "brake_on_speed",130,"brake_off_speed",125,"extra_speed",0,
         // Short of energy on final, the engines hold the target speed less this.
         "thrust_margin",3
     ),

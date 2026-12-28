@@ -95,7 +95,7 @@ A return with nearly full tanks overheats. POS warns above 52 t at Kerbin; burn 
 | Program | State |
 | --- | --- |
 | Ascent, orbital maneuvers, docking, return and runway landing on Kerbin | Flown many times |
-| Landing without any engine | Flown six times: four landed whole, two lost a wing at the touchdown |
+| Landing without any engine | Flown from orbit to KSC and Island in the current form, once each, both whole. Block 2 lands hard at Island and can lose a wing there |
 | Tanker Operations, Station Traffic, Payload Operations | Flown a few times |
 | Aerocapture, aerobraking campaign, heat protection | Flown a few times |
 | Duna flat-ground landing and ascent, Laythe landing and take-off | Flown a few times |
@@ -106,7 +106,8 @@ A return with nearly full tanks overheats. POS warns above 52 t at Kerbin; burn 
 
 Known problems:
 
-- About one runway landing in ten loses a wing at a normal touchdown and can end in a crash. The cause is a KSP suspension shock, and it is not fixed. Save before you land.
+- Older versions lost a wing in about one of seven runway landings, a KSP suspension shock. With the softer flare, all 46 test landings with engines at KSC stayed whole, and so did all 12 at Island in the final version (earlier versions ran off its end). An occasional bounce remains.
+- The craft touches down 400 to 900 m past the threshold. The Island runway is only just long enough for Block 2, which stopped as little as 26 m before its end. KSC is the better choice.
 - With Kerbalism, engines fail after their rated burn time. Long NERV trips need the high-quality option.
 
 ## Flight on airless bodies

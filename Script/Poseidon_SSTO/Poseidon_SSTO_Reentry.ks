@@ -1043,16 +1043,35 @@ until running = false{
         if not landing_ground_contact_seen {
             local landing_minimum_pitch is landing_config["minimum_turn_pitch"].
             if landing_preflare_active { set landing_minimum_pitch to landing_config["preflare_minimum_pitch"]. }
-            local pitch_control is terminal_landing_pitch_control(desired_vs,ship:verticalspeed,
-                ship:velocity:surface:mag,terminal_route["landing_flare_trim"],
-                terminal_route["landing_pitch_vs"],terminal_route["landing_pitch_command"],
-                terminal_route["landing_pitch_acceleration"],time:seconds-terminal_route["landing_pitch_time"],landing_config,
-                landing_minimum_pitch).
-            set flare_pitch to pitch_control["command"].
+            if landing_flare_started {
+                if flare_started_now or not terminal_route:haskey("landing_round_out") {
+                    set terminal_route["landing_round_out"] to terminal_landing_round_out_state(time:seconds,ship:verticalspeed,
+                        ship:velocity:surface:mag,terminal_route["landing_flare_trim"],terminal_route["landing_pitch_command"]).
+                }
+                set flare_pitch to terminal_landing_round_out_pitch(terminal_route["landing_round_out"],time:seconds,desired_vs,
+                    ship:verticalspeed,ship:velocity:surface:mag,landing_config,landing_minimum_pitch,true,pitch_for(),
+                    landing_config["round_out_pitch_gain"],landing_config["round_out_response_lead"],terminal_route_debug["wheel_clearance"]).
+                if terminal_route["landing_round_out"]["settling"] and not terminal_route:haskey("landing_settle_logged") {
+                    set terminal_route["landing_settle_logged"] to true.
+                    flight_log_event("landing_settle","clearance="+round(terminal_route_debug["wheel_clearance"],2)+
+                        "|vertical_speed="+round(ship:verticalspeed,2)+"|wanted_vs="+round(desired_vs,2)+
+                        "|along_track="+round(terminal_route_debug["along_track"],1)).
+                }
+                set terminal_route_debug["landing_trim_offset"] to terminal_route["landing_round_out"]["offset"].
+                set terminal_route_debug["landing_wanted_pitch"] to terminal_route["landing_round_out"]["wanted"].
+                set terminal_route["landing_pitch_acceleration"] to terminal_route["landing_round_out"]["acceleration"].
+            } else {
+                local pitch_control is terminal_landing_pitch_control(desired_vs,ship:verticalspeed,
+                    ship:velocity:surface:mag,terminal_route["landing_flare_trim"],
+                    terminal_route["landing_pitch_vs"],terminal_route["landing_pitch_command"],
+                    terminal_route["landing_pitch_acceleration"],time:seconds-terminal_route["landing_pitch_time"],landing_config,
+                    landing_minimum_pitch).
+                set flare_pitch to pitch_control["command"].
+                set terminal_route["landing_pitch_acceleration"] to pitch_control["acceleration"].
+            }
             set terminal_route["landing_pitch_time"] to time:seconds.
             set terminal_route["landing_pitch_vs"] to ship:verticalspeed.
             set terminal_route["landing_pitch_command"] to flare_pitch.
-            set terminal_route["landing_pitch_acceleration"] to pitch_control["acceleration"].
         }
         if landing_ground_contact_seen {
             if landing_contact_time < 0 { set landing_contact_time to time:seconds. }
@@ -1063,6 +1082,18 @@ until running = false{
             }
             set flare_pitch to terminal_landing_rollout_pitch(terminal_route["landing_rollout_pitch"],
                 time:seconds-terminal_route["landing_rollout_time"],landing_config).
+            local bounce_clearance is -99.
+            if ship:status <> "LANDED" and ship:airspeed > landing_config["bounce_minimum_speed"] and
+               terminal_route:haskey("landing_round_out") and terminal_route:haskey("landing_gear_legs") {
+                set bounce_clearance to terminal_landing_wheel_clearance(alt:radar,terminal_route["landing_gear_legs"],
+                    ship:up:vector,ship:facing:topvector).
+                set terminal_route_debug["wheel_clearance"] to bounce_clearance.
+            }
+            if bounce_clearance > landing_config["bounce_clearance"] {
+                set flare_pitch to terminal_landing_bounce_pitch(terminal_route["landing_round_out"],time:seconds,bounce_clearance,
+                    ship:verticalspeed,ship:velocity:surface:mag,landing_config,pitch_for()).
+                set terminal_route_debug["landing_trim_offset"] to terminal_route["landing_round_out"]["offset"].
+            }
             set terminal_route["landing_rollout_pitch"] to flare_pitch.
             set terminal_route["landing_rollout_time"] to time:seconds.
         }
@@ -1108,6 +1139,8 @@ until running = false{
             AVES["TerminalRoute"]["ApproachSpeed"]["target_speed"],ship:verticalspeed).
         set terminal_route["landing_speed_previous"] to ship:airspeed.
         set terminal_route["landing_speed_time"] to time:seconds.
+        // Hanging centimetres over the runway: thrust would only keep it there.
+        if terminal_route:haskey("landing_settle_logged") { set speed_assist["command"] to 0. }
         set dapthrottle to speed_assist["command"].
         if dapthrottle > 0 {
             rapierson().
@@ -1275,6 +1308,11 @@ until running = false{
             set dapthrottle to 0.
             dap:set_off().
         }
+        // The launcher keeps updating the DAP after this program. Hand a stopped craft over with the DAP off,
+        // the throttle at zero and the brakes on. The abort and Duna controllers do this themselves.
+        if not recovery_owns_cleanup and not substep:startswith("duna_") and not laythe_runway_stopped and
+           recovery_result["reason"] <> "pilot_handoff" and
+           reentry_ground_complete(ship:status,ship:groundspeed) { terminal_route_park(). }
         set warp to 0.
         update_readouts(true).
         if recovery_result["reason"] = "laythe_fuel_handoff" {

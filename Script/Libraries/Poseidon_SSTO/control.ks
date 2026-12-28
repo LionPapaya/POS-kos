@@ -880,6 +880,32 @@ function envelope_refresh {
     local requested_aoa is dap["aoa"]["target_aoa"].
     local requested_pitch is dap["aerostr"]["targetPitch"].
 
+    // Parked or taxiing, the angle of attack is noise. Read as an upset it ordered full throttle after a
+    // landing, against the brakes, and the craft crept along the runway (flights 1015, 1018, 1057, 1058).
+    if (ship:status = "LANDED" or ship:status = "PRELAUNCH") and ship:groundspeed < 20 {
+        local interrupted_state is envelope["state"].
+        if interrupted_state <> "normal" {
+            flight_log_event("ground_protection_released","from="+interrupted_state+
+                "|step="+live_step+"|ground_speed="+round(ship:groundspeed,2)+"|throttle_floor=0").
+        }
+        set envelope["restore_steering"] to envelope["restore_steering"] or interrupted_state = "terrain_pullup" or
+            interrupted_state = "upset_zero_aoa" or interrupted_state = "upset_pullup".
+        if envelope["rcs_assist"] { rcs off. }
+        set envelope["state"] to "normal".
+        set envelope["regime"] to "ground".
+        set envelope["min_throttle"] to 0.
+        set envelope["rcs_assist"] to false.
+        set envelope["pitchdown_timer"] to 0.
+        set envelope["authority_timer"] to 0.
+        set envelope["upset_timer"] to 0.
+        set envelope["stable_timer"] to 0.
+        set envelope["last_aoa"] to actual_aoa.
+        set envelope["last_speed"] to airspeed_now.
+        set envelope["last_pitch_error"] to requested_pitch - pitch_for().
+        envelope_terrain_reset(envelope,"inhibited","on_ground").
+        return.
+    }
+
     // During launch or rotate phases, disable envelope upset interventions
     // to avoid interfering with ascent/initial rotation maneuvers.
     if live_step = "launch" or live_step = "rotate" {
