@@ -56,21 +56,23 @@ On Duna, POS glides to shed speed before using NERVs and closed-cycle RAPIERs to
 
 On a Duna trajectory that already enters the atmosphere, open POS3 with DAP in AUTO. POS starts the pad search on its own; **Auto site** repeats it after a search found nothing. POS searches near the predicted impact for a level touchdown point with room to pitch onto the gear. It surveys a 60 m by 24 m footprint, allowing up to 5° of combined slope and 1.5 m of unevenness relative to the sloped surface. The search needs more than 3.5 km of terrain clearance and uses Trajectories when it has an impact prediction, otherwise a terrain-intersecting orbit estimate. To fly to a specific site, choose a preset or enter touchdown coordinates and a pitch-over heading, then press **OK**. POS checks the same small footprint at custom coordinates.
 
-Terrain protection monitors the projected flight path and can command a recovery pull-up. The return GUI combines flight data, guidance status, energy-versus-range charts, predicted trajectory markers, and terminal-area approach displays. The chart pages change with the entry and approach phase.
+Terrain protection monitors the projected flight path and can command a recovery pull-up. The return GUI combines flight data, guidance status, energy-versus-range charts, predicted trajectory markers, and terminal-area approach displays. The chart pages change with the entry and approach phase. The entry charts draw lines of constant bank for eastbound, polar and westbound returns, and leave a trail of dots coloured by heating. After a return from a high orbit, charts 3 and 4 show no bank lines.
+
+POS plans returns to Kerbin from orbits up to 2,500 km apoapsis. Above that it refuses with "Too fast for the heat limits" and burns nothing: lower the apoapsis with **Aerobraking** first. Westbound returns are the hottest.
 
 ## Aerobraking and aerocapture
 
 The Aerobraking program has three modes, selected in its window. Every mode uses the AVES angle-of-attack schedule or a fixed angle of attack and never deploys the air or wheel brakes. The automatic modes work on any body with an atmosphere (Kerbin, Laythe, Duna, Eve); atmosphere height and pressure come from the live body.
 
 - **Manual pass** flies one atmospheric pass with a pilot-selected bank. The GUI predicts the final apoapsis for the selected settings and updates it as the flight progresses.
-- **Aerocapture** starts from a hyperbolic or highly eccentric arrival whose periapsis lies inside the atmosphere. Enter the capture apoapsis and press **Engage automatic guidance**. POS predicts the pass from the atmosphere interface and adjusts the bank magnitude continuously: more bank lowers the exit apoapsis, less bank raises it. A predicted crash or a pass that never leaves the atmosphere counts as too low and an escape as too high, so guidance avoids both whenever the bank range allows. Where a crash and the target lie close together, guidance favours the side that leaves the atmosphere. The GUI shows the predicted exit apoapsis against the target. After the exit POS can raise periapsis above the atmosphere with a NERV burn at apoapsis.
+- **Aerocapture** starts from a hyperbolic or highly eccentric arrival whose periapsis lies inside the atmosphere. Enter the capture apoapsis and press **Engage automatic guidance**. POS predicts the pass from the atmosphere interface and adjusts the bank magnitude continuously: more bank lowers the exit apoapsis, less bank raises it. A predicted crash or a pass that never leaves the atmosphere counts as too low and an escape as too high, so guidance avoids both whenever the bank range allows. Where a crash and the target lie close together, guidance favours the side that leaves the atmosphere. The GUI shows the predicted exit apoapsis against the target. If the forecast is too hot, POS first slows down with the NERVs before the atmosphere. After the exit POS can raise periapsis above the atmosphere with a NERV burn at apoapsis.
 - **Campaign** reduces a closed orbit to a final apoapsis over several passes. Each pass targets the current apoapsis minus the per-pass maximum drop, which also limits heating. If periapsis is above the requested pass periapsis, POS lowers it first with a small NERV burn at apoapsis. Between passes it time-warps to just before the next atmosphere entry. If the bank reaches its limit and the pass misses its target, POS trims periapsis by a small burn before the next pass. When apoapsis is within tolerance of the final target, or the pass limit is reached, POS raises periapsis with a NERV burn at apoapsis. The default tolerance is the larger of 5 km and 3% of the target.
 
 The slider sign selects which side the automatic bank is flown on. Burns run through the normal POS maneuver executor and cannot be cancelled while they run. The bank predictor uses the same FAR force queries as the manual preview, with 4 s Heun steps at Kerbin pressure and finer steps in denser atmospheres such as Eve. It has a bounded per-tick cost and a 10 s solve budget.
 
 Cancel returns to the POS launcher and restores CSS if it was previously selected; otherwise control returns to OFF. A completed manual pass returns to the launcher. If a closed orbit's apoapsis falls below the top of the atmosphere, the program hands control to the atmospheric return program.
 
-Aerocapture has been flown in KSP with FAR once each at Kerbin, Duna and Laythe, and the campaign at Kerbin. Aerocapture changes the inclination by 10 to 20 degrees. Eve and fast arrivals have not been flown. Use conservative targets and watch the first passes.
+Aerocapture has been flown in KSP with FAR several times at Kerbin, with arrivals of 900 to 2,200 m/s of excess speed, and once each at Duna and Laythe. The campaign has been flown at Kerbin. Aerocapture changes the inclination by 10 to 20 degrees. Eve and arrivals above 2,200 m/s have not been flown. Use conservative targets and watch the first passes.
 
 ## Flight recovery
 
@@ -87,6 +89,8 @@ Contingency guidance carries engine-failure and fuel-reserve information between
 **Ditching** in the program selector lands on open water below 15 km. It is experimental: no test flight stayed whole. At best the engines broke off at the water while cabin and hull stayed.
 
 A return with nearly full tanks overheats. POS warns above 52 t at Kerbin; burn or dump fuel before the deorbit.
+
+POS needs electricity to fly. A craft left on the runway with the game running drains its batteries in about half an hour, and POS does not warn about it. Check the charge before takeoff.
 
 ## What is tested
 

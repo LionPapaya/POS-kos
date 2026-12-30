@@ -16,7 +16,7 @@ function deorbit_config {
     local min_range is 650000.
     local max_range is 1600000.
     local preferred_range is 850000.
-    local preferred_floor is 750000.
+    local preferred_floor is 650000.
     local preferred_ceiling is 1400000.
     local range_reference_speed is 2100.
     local max_crossrange is 120000.
@@ -145,11 +145,12 @@ function deorbit_empty {
 }
 // Deeper low-orbit entries reproduce the historical starting corridor;
 // raise periapsis with departure height to avoid a steep high-energy entry.
+// Not above 5 km: from 350 km and higher a 15 to 30 km periapsis is the hotter
+// entry, it skips and stays long in thin air; a lower one loads it above 3 g.
 function deorbit_periapsis_for_height {
-    parameter height_m.
+    parameter height_m, extra_depth is 0.
     if body_is_kerbin() or not ship:body:atm:exists {
-        if height_m < 200000 { return -10000+20000*max(0,(height_m-80000)/120000). }
-        return min(30000,10000+20000*(height_m-200000)/800000).
+        return -10000+15000*max(0,min(1,(height_m-80000)/120000))-extra_depth*max(0,min(1,(500000-height_m)/350000)).
     }
     // Same shape as the Kerbin heuristic, in fractions of that atmosphere.
     // Names match deorbit_body_estimates when config has published them.
@@ -182,6 +183,23 @@ function deorbit_periapsis_for_height {
         return scale * (burial + rise * max(0, (height_m - low_orbit) / max(1, span))).
     }
     return min(cap * scale, scale * (high_offset + rise * (height_m - mid) / max(1, high_span))).
+}
+// How much deeper the periapsis goes for an orbit that does not follow the turning ground: it meets the air
+// 174 m/s faster (polar) or 348 (westbound) and must lose that before the cockpit has soaked through.
+// Full up to 150 km of height, none from 500 km on. About 1 m/s of burn per km.
+function deorbit_extra_depth {
+    parameter inclination.
+    return 22000*(1-cos(inclination)).
+}
+// Range to the runway from 60 km for an entry that needs 50 degrees of bank at 2,100 m/s and 57 from
+// 2,400 on. A longer glide is flown at a shallow bank and gets hotter: 1140 and 1147 (westbound, planned
+// at 1,178 and 880 km) lost the cockpit to heat. A shorter one asks for more than 70 degrees at the end.
+// SPEED and ANGLE (negative down) are those over the ground. Fitted to point-mass entries from 75 to 1,000 km
+// orbits (32 km rms) that follow flights 1131, 1146 and 1147 within 1 km of height and 0.02 of heat,
+// plus the 95 km from the end of the entry to the runway.
+function deorbit_kerbin_range {
+    parameter speed, angle.
+    return 1000000+(61000+3630*angle)*angle-(speed-2300)*(685+73.2*angle).
 }
 // Pure math; vectors share an inertial frame, times are seconds, angles degrees.
 function deorbit_arc {
@@ -237,6 +255,7 @@ function deorbit_rotate {
 }
 function deorbit_reason_rank {
     parameter why.
+    if why = "too_fast_aerobrake_first" { return 7. }
     if why = "opposed_runway_approach" { return 6. }
     if why = "target_outside_orbital_plane" { return 5. }
     if why = "dv_or_fuel_limit" { return 4. }
@@ -247,7 +266,9 @@ function deorbit_reason_rank {
 }
 // Where the entry has to end: on the extended centreline, and beside it when the craft does not arrive
 // along it (define_TEAM_interface, lib_navigation.ks). For an arrival across and against the landing
-// direction that point lies UPSTREAM behind the runway and 100 km to the side.
+// direction that point lies UPSTREAM behind the runway and 100 km to the side. One nearly against it ends its
+// entry UPSTREAM before the runway on its own side (team_interface_overflies): planned to the runway, flight 1139
+// had 161 km of crossrange to a target it could not reach.
 function deorbit_team_point {
     parameter target_r, landing_direction, entry_r, upstream, body_radius.
     local target_up is target_r:normalized.
@@ -258,8 +279,12 @@ function deorbit_team_point {
     local inbound is -vxcl(centre_up,entry_r):normalized.
     local right_side is vcrs(centre_up,course).
     local approach_error is arctan2(vdot(inbound,right_side),vdot(inbound,course)).
+    if team_interface_overflies(approach_error) {
+        return lex("approach_error",approach_error,"overflies",true,
+            "position",(target_up*cos(upstream_angle)+landing*sin(upstream_angle))*body_radius).
+    }
     local side_angle is team_interface_lateral_offset(approach_error,0)/body_radius*constant:radtodeg.
-    return lex("approach_error",approach_error,
+    return lex("approach_error",approach_error,"overflies",false,
         "position",(centre_up*cos(side_angle)+right_side*sin(side_angle))*body_radius).
 }
 // RANGE_AHEAD: how far before the runway the scored point lies on a straight-in approach. The limits count to the runway.
@@ -292,10 +317,15 @@ function deorbit_begin {
     local horizon is min(cfg["max_wait"],search_window).
     local spin_rate is ship:body:angularvel:mag.
     local extended_horizon is horizon.
-    if ship:body:name = "Duna" and spin_rate > 0 {
+    if ship:body:atm:exists and spin_rate > 0 {
         // The runway rotates relative to the orbital plane. A full rotation
         // plus one orbit bounds the retry when the initial pass window is empty.
-        set extended_horizon to max(horizon,min(cfg["max_wait"],2*constant:pi/spin_rate+period_seconds)).
+        // On Kerbin six orbits miss 10 to 35% of the planes of inclined orbits above 150 km.
+        // From a high orbit only one burn per long revolution can meet a pass (flight 1148 found none in 1.9 days).
+        local spin_period is 2*constant:pi/spin_rate.
+        local spare_orbits is 1.
+        if period_seconds > spin_period/6 { set spare_orbits to 12. }
+        set extended_horizon to max(horizon,min(cfg["max_wait"],spin_period+period_seconds*spare_orbits)).
     }
     local result is deorbit_empty("no_entry_pass_in_search_window").
     local done_now is not ship:body:atm:exists or ship:periapsis < ship:body:atm:height or period_seconds <= 0.
@@ -323,6 +353,14 @@ function deorbit_runway_search {
     return scan_state.
 }
 // One candidate per call. Caller must yield between calls at standard IPU.
+// Kerbin: a usable pass with a glide far from the wanted one. From high orbits the first window can hold nothing
+// better (flight 1191: 1,494 km for 942, ended 41 km short), while the same day has a good one.
+function deorbit_poor_pass {
+    parameter scan_state.
+    local pass is scan_state["result"].
+    return pass["valid"] and pass:haskey("preferred_range_m") and scan_state["cfg"]:haskey("team_upstream") and
+        body_is_kerbin() and abs(pass["range_m"]-pass["preferred_range_m"]) > 250000.
+}
 function deorbit_step {
     parameter scan_state.
     if scan_state["done"] { return scan_state. }
@@ -330,7 +368,9 @@ function deorbit_step {
     set scan_state["sample_count"] to scan_state["sample_count"]+1.
     local burn_ut is scan_state["next_ut"].
     local burn_r is positionat(ship,burn_ut)-ship:body:position.
-    local planned_pe is deorbit_periapsis_for_height(burn_r:mag-ship:body:radius) + scan_state["periapsis_adjustment"].
+    local extra_depth is 0.
+    if cfg:haskey("extra_depth") { set extra_depth to cfg["extra_depth"]. }
+    local planned_pe is deorbit_periapsis_for_height(burn_r:mag-ship:body:radius,extra_depth) + scan_state["periapsis_adjustment"].
     local burn_v is velocityat(ship,burn_ut):orbit.
     local arc is deorbit_arc(ship:body:mu,burn_r,
         burn_v,ship:body:radius+planned_pe,ship:body:radius+cfg["interface_altitude"]).
@@ -353,12 +393,13 @@ function deorbit_step {
                 deorbit_rotate(cfg["landing_direction"],scan_state["spin_axis"],start_turn),
                 start_arc["entry_r"],cfg["team_upstream"],ship:body:radius).
             arc:add("runway_heading_error",team_point["approach_error"]).
-            arc:add("team_point",abs(team_point["approach_error"]) > 90 and not team_interface_overflies(team_point["approach_error"])).
-            if arc["team_point"] {
-                set target_at_entry to deorbit_rotate(team_point["position"],scan_state["spin_axis"],
-                    scan_state["spin_rate"]*(arc["coast_time"]-start_arc["coast_time"])*constant:radtodeg).
-                set range_ahead to cfg["team_upstream"].
-            }
+            // For every pass the entry ends there, not only for one across the runway: planned to the
+            // runway, flights 777 and 976 had 90 km of crossrange on paper and 139 km to fly.
+            arc:add("team_point",true).
+            arc:add("overflies",team_point["overflies"]).
+            set target_at_entry to deorbit_rotate(team_point["position"],scan_state["spin_axis"],
+                scan_state["spin_rate"]*(arc["coast_time"]-start_arc["coast_time"])*constant:radtodeg).
+            set range_ahead to cfg["team_upstream"].
         }
         set arc to deorbit_score(arc,target_at_entry,ship:body:radius,cfg,range_ahead).
         if (arc["valid"] or arc["fuel_only"]) and cfg:haskey("runway_direction") {
@@ -376,14 +417,21 @@ function deorbit_step {
                 set scan_state["opposed_count"] to scan_state["opposed_count"]+1.
             }
         }
+        // Account for rotating air and increased energy without an aero solve.
+        local surface_entry_v is arc["entry_v"]-vcrs(ship:body:angularvel,arc["entry_r"]).
+        if cfg:haskey("max_surface_speed") {
+            if surface_entry_v:mag > cfg["max_surface_speed"] {
+                set arc["valid"] to false.
+                set arc["fuel_only"] to false.
+                set arc["reason"] to "too_fast_aerobrake_first".
+            }
+        }
         if arc["fuel_only"] { set scan_state["fuel_only_count"] to scan_state["fuel_only_count"]+1. }
         if not arc["valid"] { set scan_state["last_rejection"] to arc["reason"]. }
         else {
             set scan_state["feasible_count"] to scan_state["feasible_count"]+1.
             set scan_state["max_feasible_range_m"] to max(scan_state["max_feasible_range_m"],arc["range_m"]).
         }
-        // Account for rotating air and increased energy without an aero solve.
-        local surface_entry_v is arc["entry_v"]-vcrs(ship:body:angularvel,arc["entry_r"]).
         local preferred_floor is 750000.
         local preferred_ceiling is 1400000.
         local range_reference_speed is 2100.
@@ -394,8 +442,14 @@ function deorbit_step {
         if cfg:haskey("crossrange_weight") { set crossrange_weight to cfg["crossrange_weight"]. }
         local range_bias is 0.
         if cfg:haskey("range_bias_m") { set range_bias to cfg["range_bias_m"]. }
-        local preferred is min(preferred_ceiling,max(preferred_floor,
-            cfg["preferred_range"]*(surface_entry_v:mag/range_reference_speed)^2 + range_bias)).
+        local wanted_range is 0.
+        if body_is_kerbin() {
+            set wanted_range to deorbit_kerbin_range(surface_entry_v:mag,
+                arcsin(vdot(surface_entry_v,arc["entry_r"]:normalized)/surface_entry_v:mag)).
+        } else {
+            set wanted_range to cfg["preferred_range"]*(surface_entry_v:mag/range_reference_speed)^2.
+        }
+        local preferred is min(preferred_ceiling,max(preferred_floor,wanted_range + range_bias)).
         local candidate_cost is abs(arc["range_m"]-preferred)+abs(arc["crossrange_m"])*crossrange_weight+
             arc["delta_v"]*100+(burn_ut-scan_state["epoch"])*5.
         if arc["valid"] and candidate_cost < scan_state["best_cost"] {
@@ -414,7 +468,7 @@ function deorbit_step {
     set scan_state["next_ut"] to burn_ut+scan_state["step_seconds"].
     if scan_state["next_ut"] > scan_state["end_ut"] {
         set scan_state["done"] to true.
-        if not scan_state["result"]["valid"] and scan_state["next_ut"] <= scan_state["max_end_ut"] {
+        if (not scan_state["result"]["valid"] or deorbit_poor_pass(scan_state)) and scan_state["next_ut"] <= scan_state["max_end_ut"] {
             set scan_state["end_ut"] to min(scan_state["max_end_ut"],scan_state["end_ut"]+scan_state["window_extension_s"]).
             set scan_state["window_extensions"] to scan_state["window_extensions"]+1.
             set scan_state["done"] to false.

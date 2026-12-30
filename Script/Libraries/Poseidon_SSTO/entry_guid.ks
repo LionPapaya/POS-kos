@@ -123,7 +123,12 @@ function check_if_entry_possible{
     parameter sim_context_vessel_right is VCRS(SHIP:FACING:TOPVECTOR:NORMALIZED,SHIP:FACING:FOREVECTOR:NORMALIZED):NORMALIZED.
     parameter use_entry_sim_heading is false.
 
-    local check_45 is sim_with_bank(simstate, 45, target_altitude, target_latlong,timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,use_entry_sim_heading)["final_state"].
+    // A fast entry skips higher than it starts on a shallow probe bank and still comes down: from 500 km
+    // and higher orbits that ended the search (flight 1141) although 57 degrees of bank had a solution.
+    local probe_ceiling is simstate["altitude"]+100.
+    local arrival_speed is entry_arrival_speed().
+    if body_is_kerbin() { set probe_ceiling to max(probe_ceiling,140000). }
+    local check_45 is sim_with_bank(simstate, 45, target_altitude, target_latlong,timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,use_entry_sim_heading,-1,arrival_speed)["final_state"].
     if check_45 = 0 { return lex("is_inside",false,"error","entry probe failed: 45-degree reference trajectory exceeded simulation altitude bound"). }
     local c is false.
     // Use a probe point projected along the current simstate heading to avoid great-circle wrap-around
@@ -131,7 +136,7 @@ function check_if_entry_possible{
     // Project a point from the simstate along its heading half-way to the closer point, then do the
     // distance comparison from that probe. This avoids misclassification when the naive distance from
     // the origin is warped by great-circle geometry.
-    local sim_hed is compass_for_simstate(simstate).
+    local sim_hed is entry_sim_heading_for_simstate(simstate).
     local d45 is calcdistance_m(check_45["latlong"], simstate["latlong"]).
     local dtarget is calcdistance_m(simstate["latlong"], target_latlong).
     local closer_pos is check_45["latlong"].
@@ -143,9 +148,9 @@ function check_if_entry_possible{
     }
     local check is 0.
     if not(c){
-    local max_distance is sim_with_bank(simstate, 0, target_altitude, target_latlong,timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,use_entry_sim_heading)["final_state"].
-    local right_distance is simulate_trajectory(simstate, 45, "right", target_altitude,simstate["altitude"]+100,"EGAOA",timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right).
-    local left_distance is simulate_trajectory(simstate, 45, "left", target_altitude,simstate["altitude"]+100,"EGAOA",timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right).
+    local max_distance is sim_with_bank(simstate, 0, target_altitude, target_latlong,timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,use_entry_sim_heading,-1,arrival_speed)["final_state"].
+    local right_distance is simulate_trajectory(simstate, 45, "right", target_altitude,probe_ceiling,"EGAOA",timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right).
+    local left_distance is simulate_trajectory(simstate, 45, "left", target_altitude,probe_ceiling,"EGAOA",timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right).
     if right_distance = 0 or left_distance = 0 or max_distance = 0 { return lex("is_inside",false,"error","entry probe failed: triangle reachability trajectory exceeded simulation altitude bound"). }
     local left_distance_t to left_distance["latlong"].
     local right_distance_t to right_distance["latlong"].
@@ -161,9 +166,9 @@ function check_if_entry_possible{
 
 
     }else{
-        local min_distance is sim_with_bank(simstate, 90, target_altitude,target_latlong,timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,use_entry_sim_heading)["final_state"].
-        local right_distance is simulate_trajectory(simstate, 45, "right", target_altitude,simstate["altitude"]+100,"EGAOA",timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right).
-        local left_distance is simulate_trajectory(simstate, 45, "left", target_altitude,simstate["altitude"]+100,"EGAOA",timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right).
+        local min_distance is sim_with_bank(simstate, 90, target_altitude,target_latlong,timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,use_entry_sim_heading,-1,arrival_speed)["final_state"].
+        local right_distance is simulate_trajectory(simstate, 45, "right", target_altitude,probe_ceiling,"EGAOA",timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right).
+        local left_distance is simulate_trajectory(simstate, 45, "left", target_altitude,probe_ceiling,"EGAOA",timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right).
         if right_distance = 0 or left_distance = 0 or min_distance = 0 { return lex("is_inside",false,"error","entry probe failed: square reachability trajectory exceeded simulation altitude bound"). }
         local left_distance_t to left_distance["latlong"].
         local right_distance_t to right_distance["latlong"].
@@ -220,19 +225,13 @@ function entry_possible_square{
 //     - "final_state": the final simstate when altitude < target_altitude.
 // Notes: This function is deterministic and used by the higher-level entry solver to predict final positions
 // for a fixed bank profile.
-// Project the same zero-acceleration heading sample that compass_for_simstate
-// produces through update_simstate(simstate, list(), timestep).  This helper is
-// intentionally entry-simulation-specific; generic compass_for_simstate remains
-// available unchanged to its existing callers.
+// Course over the turning ground of a state from sim_aero_step, as compass_for_prograde gives it for the craft.
+// compass_for_simstate is for the states of update_simstate, whose places do not follow the ground.
 function entry_sim_heading_for_simstate {
     parameter simstate.
 
-    // With an empty acceleration list, update_simstate computes exactly this
-    // position before passing it to vec2pos.  Its other derived fields are not
-    // read by heading_between.
-    local projected_position is simstate["position"] + simstate["velocity"] * AVES["simulation"]["timestep"].
-    local projected_latlong is vec2pos(projected_position).
-    return heading_between(simstate["latlong"], projected_latlong).
+    return heading_between(simstate["latlong"],sim_ground_position(
+        simstate["position"] + simstate["surfvel"] * AVES["simulation"]["timestep"],simstate["simtime"],BODY:angularvel)).
 }
 
 // Select the irreversible EG -> TEAM handoff once the live vehicle captures
@@ -297,22 +296,20 @@ function sim_with_bank{
     parameter sim_context_vessel_fore is SHIP:FACING:FOREVECTOR:NORMALIZED.
     parameter sim_context_vessel_top is SHIP:FACING:TOPVECTOR:NORMALIZED.
     parameter sim_context_vessel_right is VCRS(SHIP:FACING:TOPVECTOR:NORMALIZED,SHIP:FACING:FOREVECTOR:NORMALIZED):NORMALIZED.
-    parameter use_entry_sim_heading is false.
+    parameter use_entry_sim_heading is false.   // no longer read; keeps the place of the ones after it
     parameter live_deadline is -1.
+    parameter arrival_speed is 0.   // above 0: fly on below the target altitude until this slow, 8 km at most
 
     local out is lex().
+    local lowest_altitude is target_altitude-8000.
+    local previous_state is simstate.
     local candidate_valid is true.
     local candidate_reason is "complete".
     local candidate_start_time is simstate["simtime"].
     local contrl is lex().
     local bank_side is "left".
 
-    local hed is 0.
-    if use_entry_sim_heading {
-        set hed to entry_sim_heading_for_simstate(simstate).
-    } else {
-        set hed to compass_for_simstate(simstate).
-    }
+    local hed is entry_sim_heading_for_simstate(simstate).
     local hed2tgt is heading_between(simstate["latlong"],target_latlong).
     local heading_error is normalized_heading_error(hed,hed2tgt).
     local reversal_degrees is AVES["EG_reversal_degrees"].
@@ -322,7 +319,8 @@ function sim_with_bank{
     if heading_error < 0{
         set bank_side to "left".
     }
-    until simstate["altitude"] < target_altitude{
+    until simstate["altitude"] < target_altitude and (arrival_speed <= 0 or
+        simstate["surfvel"]:mag <= arrival_speed or simstate["altitude"] < lowest_altitude) {
         // Live prediction must release guidance even on a skip-out or bad model.
         if live_deadline >= 0 {
             if time:seconds >= live_deadline {
@@ -332,11 +330,7 @@ function sim_with_bank{
                 set candidate_valid to false. set candidate_reason to "simulation_horizon". break.
             }
         }
-        if use_entry_sim_heading {
-            set hed to entry_sim_heading_for_simstate(simstate).
-        } else {
-            set hed to compass_for_simstate(simstate).
-        }
+        set hed to entry_sim_heading_for_simstate(simstate).
         set hed2tgt to heading_between(simstate["latlong"],target_latlong).
         set heading_error to normalized_heading_error(hed,hed2tgt).
         if heading_error > reversal_degrees { set bank_side to "right". }
@@ -346,6 +340,7 @@ function sim_with_bank{
         // "right" is a negative roll.
         local signed_bank_angle is bank_angle.
         if bank_side = "right" { set signed_bank_angle to -bank_angle. }
+        set previous_state to simstate.
         set simstate to sim_aero_step(simstate,AVES["EGAOA"](simstate["altitude"]),signed_bank_angle,timestep,
             sim_context_mu,sim_context_radius,sim_context_angularvel).
     }
@@ -356,6 +351,7 @@ function sim_with_bank{
     out:add("reason",candidate_reason).
     out:add("control",contrl).
     out:add("final_state",simstate).
+    out:add("previous_state",previous_state).
     return out.
 }
 
@@ -384,6 +380,40 @@ function entry_predictive_range_error {
     parameter final_latlong.
     parameter target_latlong.
     return calcdistance_m(start_latlong,final_latlong)-calcdistance_m(start_latlong,target_latlong).
+}
+
+// Speed at which a simulated Kerbin entry has arrived, 0 elsewhere: there it ends at the target altitude. A steep
+// return dives through that altitude far too fast to hand over and skips on: ended there, its range fell from 700 to
+// 250 km within two degrees of bank, and the solver had nothing to find in between (flight 1160).
+function entry_arrival_speed {
+    if body_is_kerbin() { return AVES["EntryHandoff"]["arrival_airspeed"]. }
+    return 0.
+}
+
+// The same residual at the moment of arrival inside the last step of a sim_with_bank prediction. One step is
+// 8 km: without this the error jumped by 8 km and its slope over bank was a multiple of that or nothing at all.
+function entry_arrival_range_error {
+    parameter start_latlong.
+    parameter prediction.
+    parameter target_latlong.
+    parameter target_altitude.
+    parameter arrival_speed.
+    local final is prediction["final_state"].
+    local previous is prediction["previous_state"].
+    local final_error is entry_predictive_range_error(start_latlong,final["latlong"],target_latlong).
+    local altitude_lost is previous["altitude"]-final["altitude"].
+    if altitude_lost <= 0 or not prediction["valid"] { return final_error. }
+    local arrival_share is max(0,previous["altitude"]-target_altitude)/altitude_lost.
+    if arrival_speed > 0 {
+        local early_speed is previous["surfvel"]:mag.
+        local speed_lost is early_speed-final["surfvel"]:mag.
+        if early_speed > arrival_speed and speed_lost > 0 {
+            set arrival_share to max(arrival_share,(early_speed-arrival_speed)/speed_lost).
+        }
+    }
+    if arrival_share >= 1 { return final_error. }
+    local early_error is entry_predictive_range_error(start_latlong,previous["latlong"],target_latlong).
+    return early_error+(final_error-early_error)*arrival_share.
 }
 
 // Use the signed range residuals to estimate the zero-crossing bank. TEAM-box
@@ -453,7 +483,9 @@ function entry_display_prediction_samples {
         local speed is state["surfvel"]:mag.
         local energy_height is state["altitude"] + speed*speed/(2*9.81).
         local remaining_range is calcdistance_m(state["latlong"],target_latlong).
-        samples:add(lex("energy",energy_height,"range",remaining_range)).
+        // Height, speed and time feed the heat colours (return_entry_heat_step).
+        samples:add(lex("energy",energy_height,"range",remaining_range,
+            "height",state["altitude"],"speed",speed,"time",control_times[control_index])).
     }
     return samples.
 }
@@ -461,14 +493,15 @@ function entry_display_prediction_samples {
 function entry_display_empty_path {
     parameter reason.
     return lex("valid",false,"reason",reason,"points",list(),
-        "weight",0,"energy_min",0,"energy_max",0).
+        "trace",list(),"weight",0,"energy_min",0,"energy_max",0).
 }
 
 // Live orchestration only: sample an existing solved trace, then cache five
 // static PNGs. Do not call from simulations or reselect on predictor updates.
 function reentry_select_entry_charts {
     parameter solved_plan.
-    if entry_chart_selection["ready"] or not solved_plan["converged"] { return. }
+    if not solved_plan["converged"] { return. }
+    if entry_chart_selection["ready"] and not entry_chart_selection:haskey("provisional") { return. }
     local samples is entry_display_prediction_samples(
         lex("control",solved_plan["converged_sim"]["controll_inputs"]),Team_interface["target_latlng"]).
     if samples:length < 2 { return. }
@@ -476,6 +509,7 @@ function reentry_select_entry_charts {
         entry_nominal_energy_height(ship:altitude,ship:airspeed),
         calcdistance_m(ship:geoposition,Team_interface["target_latlng"])).
     set entry_chart_selection["ready"] to true.
+    if entry_chart_selection:haskey("provisional") { entry_chart_selection:remove("provisional"). }
     flight_log_entry_charts(entry_chart_selection["pages"]).
 }
 
@@ -729,6 +763,7 @@ function calc_entry_traj {
     local sim_context_vessel_top is SHIP:FACING:TOPVECTOR:NORMALIZED.
     local sim_context_vessel_right is VCRS(sim_context_vessel_top,sim_context_vessel_fore):NORMALIZED.
 
+    local arrival_speed is entry_arrival_speed().
     local output is lex("converged",false).
     output:add("iterations",1).
     local org_timestep is AVES["simulation"]["timestep"].
@@ -755,6 +790,8 @@ function calc_entry_traj {
     local upper_bound is lex("bank",is_eg_pos["max"],"dist",99999999999).
     local best_endpoint_miss is 1e30.
     local best_endpoint_bank is 0.
+    local best_predict is 0.
+    local moved_end is "".
     output:add("crossrange",calcdistance_m(is_eg_pos["left_pos"],is_eg_pos["right_pos"]) / 2). // Crossrange is the distance between the left and right positions / 2
     if not is_eg_pos["is_inside"]{
         output:add("error",lex("str","Target not reachable", "max", is_eg_pos["max_pos"],"left",is_eg_pos["left_pos"],"right",is_eg_pos["right_pos"], "target",target_latlong,"min_bank", is_eg_pos["min"])).
@@ -793,7 +830,7 @@ function calc_entry_traj {
             if lower_bound["bank"] > 0 {
                 set lower_bound["bank"] to 0.
                 local lower_predict is sim_with_bank(
-                    clone_simstate(start_sim),0,target_altitude,target_latlong,org_timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,true
+                    clone_simstate(start_sim),0,target_altitude,target_latlong,org_timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,true,-1,arrival_speed
                 ).
                 set lower_bound["dist"] to calcdistance_m(
                     lower_predict["final_state"]["latlong"],start_sim["latlong"]
@@ -803,7 +840,7 @@ function calc_entry_traj {
                 and upper_bound["bank"] < 90 {
                 set upper_bound["bank"] to 90.
                 local upper_predict is sim_with_bank(
-                    clone_simstate(start_sim),90,target_altitude,target_latlong,org_timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,true
+                    clone_simstate(start_sim),90,target_altitude,target_latlong,org_timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,true,-1,arrival_speed
                 ).
                 set upper_bound["dist"] to calcdistance_m(
                     upper_predict["final_state"]["latlong"],start_sim["latlong"]
@@ -821,28 +858,44 @@ function calc_entry_traj {
             max(0,lower_bound["bank"]),
             min(min(90,upper_bound["bank"]),pred_b)
         ).
-        local predict is sim_with_bank(simstate, pred_b, target_altitude, target_latlong,org_timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,true).
+        local predict is sim_with_bank(simstate, pred_b, target_altitude, target_latlong,org_timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,true,-1,arrival_speed).
         local dist is calcdistance_m(predict["final_state"]["latlong"], simstate["latlong"]).
+        local inside_interface is is_within_team_interface(predict["final_state"],team_interface_box,target_latlong).
+        local endpoint_miss is calcdistance_m(predict["final_state"]["latlong"],target_latlong).
 
         local candidate_error is dist - tgt_dist.
+        if arrival_speed > 0 {
+            // Judge the moment of arrival within the last step, at whatever height below the target it has.
+            local step_error is candidate_error.
+            set candidate_error to entry_arrival_range_error(
+                start_sim["latlong"],predict,target_latlong,target_altitude,arrival_speed).
+            set dist to tgt_dist+candidate_error.
+            set endpoint_miss to sqrt(max(0,endpoint_miss^2-step_error^2)+candidate_error^2).
+            set inside_interface to endpoint_miss < team_interface_box["dist_tolerance"].
+        }
+        // An end kept twice in a row gets half its error (Illinois step). Steep returns skip far at low bank: with
+        // that end's full error the estimates crept along and stopped 93 km out after 11 tries (flight 1150).
         if d_l * candidate_error <= 0 {
             set upper_bound["bank"] to pred_b.
             set upper_bound["dist"] to dist.
+            if moved_end = "upper" { set lower_bound["dist"] to tgt_dist+d_l/2. }
+            set moved_end to "upper".
         } else {
             set lower_bound["bank"] to pred_b.
             set lower_bound["dist"] to dist.
+            if moved_end = "lower" { set upper_bound["dist"] to tgt_dist+d_u/2. }
+            set moved_end to "lower".
         }
         if output["iterations"] > 4 and lower_bound["bank"] > 44 and upper_bound["bank"] < 46{
             set upper_bound["bank"] to 70.
-            local upper_predict is sim_with_bank(simstate, upper_bound["bank"], target_altitude, target_latlong,org_timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,true).
+            local upper_predict is sim_with_bank(simstate, upper_bound["bank"], target_altitude, target_latlong,org_timestep,sim_context_mu,sim_context_radius,sim_context_angularvel,sim_context_mass,sim_context_vessel_fore,sim_context_vessel_top,sim_context_vessel_right,true,-1,arrival_speed).
             set upper_bound["dist"] to calcdistance_m(upper_predict["final_state"]["latlong"], simstate["latlong"]).
 
         }
-        local inside_interface is is_within_team_interface(predict["final_state"],team_interface_box,target_latlong).
-        local endpoint_miss is calcdistance_m(predict["final_state"]["latlong"],target_latlong).
         if endpoint_miss < best_endpoint_miss {
             set best_endpoint_miss to endpoint_miss.
             set best_endpoint_bank to pred_b.
+            set best_predict to predict.
         }
 
         if inside_interface{
@@ -861,9 +914,23 @@ function calc_entry_traj {
         set output["iterations"] to output["iterations"] + 1.
 
     }
-    output:add("error",lex("str","To many iteration", "max", is_eg_pos["max_pos"],"left",is_eg_pos["left_pos"],"right",is_eg_pos["right_pos"], "target",target_latlong)).
     output:add("best_endpoint_miss",best_endpoint_miss).
     output:add("best_endpoint_bank",best_endpoint_bank).
+    // A trial that ends near the box is a plan: the live prediction corrects the bank every ten seconds,
+    // up to EG_am_range. Without one, flights 1137 and 1138 flew the basic guidance from a 14 km miss
+    // to 60 and 93 km past the target.
+    if body_is_kerbin() and best_predict:istype("lexicon") and best_endpoint_miss <= AVES["simulation"]["best_effort_miss"] {
+        output:add("best_effort",true).
+        output:add("converged_sim",lex("controll_inputs",merge_lex(
+            lex(0,lex("simstate",clone_simstate(start_sim),"inputs",lex("bank_side",bank_side,"bank_angle",best_endpoint_bank))),
+            best_predict["control"]))).
+        output:add("final_state",best_predict["final_state"]).
+        output:add("bank",best_endpoint_bank).
+        output:add("error",lex("str","Best effort", "max", is_eg_pos["max_pos"],"left",is_eg_pos["left_pos"],"right",is_eg_pos["right_pos"], "target",target_latlong)).
+        set output:converged to true.
+        return output.
+    }
+    output:add("error",lex("str","To many iteration", "max", is_eg_pos["max_pos"],"left",is_eg_pos["left_pos"],"right",is_eg_pos["right_pos"], "target",target_latlong)).
     set output:converged to false.
     return output.
 }
@@ -1213,6 +1280,9 @@ function reentry_recovery_update {
         reentry_select_entry_charts(entry_traj).
         set val_tgt to true.
         set basice_reentry_guidance to false.
+        // Basic guidance may have opened the airbrakes. The plan flies without them and nothing would shut them:
+        // flights 1154 and 1156 kept them open to 26 km, 1.28 of their heat limit, and fell 300 km short.
+        brakes off.
         set entry_predictive_plan_bank to entry_traj["bank"].
         set entry_predictive_bank to entry_traj["bank"].
         set entry_predictive_next_update to time:seconds+10.

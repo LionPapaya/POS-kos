@@ -9,6 +9,16 @@ function entry_charts_available {
     return ship:body:name = "Kerbin".
 }
 
+// The bank lines drawn on the charts exist for three kinds of return. The turning body lifts an eastbound flight and
+// slows it over the ground, a westbound one the other way round, in proportion to the cosine of the inclination.
+// Returns the suffix of the pictures: "" eastbound, "_polar", "_west".
+function entry_chart_lines {
+    local eastward is cos(ship:orbit:inclination).
+    if eastward > 0.5 { return "". }
+    if eastward < -0.35 { return "_west". }
+    return "_polar".
+}
+
 // Page slot with no image and no axes. Callers must not plot on these bounds.
 function entry_chart_unloaded_page {
     parameter page_number.
@@ -19,6 +29,8 @@ function entry_chart_unloaded_page {
 function entry_chart_extent {
     parameter samples, energy_min, energy_max.
     local result is lex("valid",false,"range_min",999999999,"range_max",0).
+    // range(1,0) counts down in kOS, it is not empty.
+    if samples:length < 2 { return result. }
     // Intersect every segment with the energy band, including page boundaries
     // between the sparse prediction samples. No extrapolation past the trace.
     for sample_index in range(1,samples:length) {
@@ -65,6 +77,48 @@ function entry_chart_choose {
     return result.
 }
 
+// A return from above 170 km (eastbound 450 km: flight 1202 from 200 km followed the usual lines) is steeper and starts with more energy than those lines cover. It has its own on the first
+// two charts. On charts 3 and 4 it still bounces: at 190 km of energy eight good entries were 67 to 325 km from TEAM, so
+// no bank line holds and only the edge of the reach is drawn. Judged above the air, where the apoapsis is still that of the orbit, and kept from there on.
+function entry_chart_from_high_orbit {
+    if ship:altitude > 70000 or not(defined entry_chart_high_orbit) {
+        local high_from is choose 450000 if entry_chart_lines() = "" else 170000.
+        global entry_chart_high_orbit is ship:orbit:apoapsis > high_from or ship:orbit:apoapsis < 0.
+    }
+    return entry_chart_high_orbit.
+}
+
+function entry_chart_set_lines {
+    parameter page.
+    local suffix is entry_chart_lines().
+    if suffix <> "_west" and page["energy_min"] >= 140000 and entry_chart_from_high_orbit() { set suffix to suffix+"_high". }
+    set page["image"] to page["image"]:replace("/entry_charts/","/entry_charts"+suffix+"/").
+}
+
+// The vehicle left the chart that was chosen for this phase, or basic guidance flies without a plan to choose
+// charts from: take the smallest chart that shows it and the way it still covers in this phase.
+// A later converged plan replaces charts chosen without one (provisional). Returns whether a chart changed.
+function entry_chart_follow {
+    parameter selection, page_index, current_energy, current_range.
+    if not entry_charts_available() { return false. }
+    local changed is not selection["ready"].
+    if changed {
+        set selection["pages"] to entry_chart_select(list(),current_energy,current_range).
+        set selection["ready"] to true.
+        set selection["provisional"] to true.
+    }
+    local old_page is selection["pages"][page_index].
+    if current_energy < old_page["energy_min"] { return changed. }
+    local ahead is list(400000,300000,200000,120000,100000).
+    local new_page is entry_chart_choose(entry_chart_catalog[page_index],
+        old_page["energy_min"],max(old_page["energy_max"],current_energy),
+        max(0,current_range-ahead[page_index]),current_range+10000).
+    entry_chart_set_lines(new_page).
+    if new_page["image"] = old_page["image"] { return changed. }
+    set selection["pages"][page_index] to new_page.
+    return true.
+}
+
 function entry_chart_select {
     parameter samples, current_energy, current_range.
     local selected_pages is list().
@@ -74,10 +128,10 @@ function entry_chart_select {
         }
         return selected_pages.
     }
-    local first_ceiling is max(290000,current_energy+10000).
+    local first_ceiling is max(300000,current_energy+10000).
     if samples:length > 0 { set first_ceiling to max(first_ceiling,samples[0]["energy"]+10000). }
     local boundaries is list(list(260000,first_ceiling),
-        list(210000,260000),list(170000,210000),list(140000,170000),list(0,140000)).
+        list(210000,260000),list(170000,210000),list(140000,170000),list(100000,140000)).
     local fallback_ranges is list(1100000,800000,600000,300000,180000).
     for page_index in range(0,5) {
         local limits is boundaries[page_index].
@@ -95,8 +149,10 @@ function entry_chart_select {
             set lower_range to min(lower_range,max(0,current_range-10000)).
             set upper_range to max(upper_range,current_range+10000).
         }
-        selected_pages:add(entry_chart_choose(entry_chart_catalog[page_index],
-            limits[0],limits[1],lower_range,upper_range)).
+        local chosen_page is entry_chart_choose(entry_chart_catalog[page_index],
+            limits[0],limits[1],lower_range,upper_range).
+        entry_chart_set_lines(chosen_page).
+        selected_pages:add(chosen_page).
     }
     return selected_pages.
 }

@@ -1119,7 +1119,10 @@ function create_main_gui{
     global pos_program_menu_state is lex("popup",Programm_popup,"body",ship:body:name).
     set Programm_popup:onchange to {
         parameter selected_program.
-        set main_step to program_steps[selected_program].
+        // The menu going back to "Select program" by itself asks for nothing.
+        if program_steps[selected_program] <> "ask_Step" or main_step = "manual_log" {
+            set main_step to program_steps[selected_program].
+        }
     }.
     local notice_box is poseidon_gui_main:addvlayout().
     global pos_docking_notice is lex("box",notice_box,"label",notice_box:addlabel(""),"next",0).

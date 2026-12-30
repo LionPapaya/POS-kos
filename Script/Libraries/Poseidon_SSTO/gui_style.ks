@@ -120,7 +120,9 @@ function pos_gui_new {
 // Bold title above a thin rule. Titles never wrap: choose a width that fits.
 function pos_gui_title {
     parameter panel, title_text, text_size is 18.
-    local title_label is panel:addlabel("<size="+text_size+"><b>"+title_text+"</b></size>").
+    local title_label is panel:addlabel("<b>"+title_text+"</b>").
+    // The style's size sets the label's height; a <size> tag alone is cut off below.
+    set title_label:style:fontsize to text_size.
     set title_label:style:wordwrap to false.
     pos_gui_rule(panel).
     return title_label.
@@ -133,6 +135,8 @@ function pos_gui_rule {
     set rule_box:style:height to 1. set rule_box:style:vstretch to false.
     set rule_box:style:margin:v to 4. set rule_box:style:padding:v to 0.
     set rule_box:style:bg to "Libraries/gui_images/ascent_track.png".
+    // KSP's own box corner would be drawn over the title and the next row.
+    set rule_box:style:border:h to 0. set rule_box:style:border:v to 0.
     return rule_box.
 }
 

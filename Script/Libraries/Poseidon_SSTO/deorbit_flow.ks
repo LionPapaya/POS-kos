@@ -29,14 +29,26 @@ function reentry_deorbit_nodes_changed {
     if scan_state:haskey("node_changed") and scan_state["node_changed"] { return true. }
     return false.
 }
+// Settings only the Kerbin runway return has.
+function deorbit_optional_fields {
+    parameter cfg.
+    local fields is "".
+    for name in list("max_surface_speed","extra_depth") {
+        if cfg:haskey(name) { set fields to fields+"|"+name+"="+cfg[name]. }
+    }
+    return fields.
+}
 function reentry_deorbit_reject {
     parameter why.
     set Lastest_status to "Deorbit unavailable: "+why.
     if why = "site_not_reachable_from_orbital_plane" or why = "target_outside_orbital_plane" {
         set Lastest_status to "Site not reachable from this orbital plane; no burn".
     }
+    if why = "too_fast_aerobrake_first" {
+        set Lastest_status to "Too fast for the heat limits; lower the apoapsis first (Aerobrake)".
+    }
     if why = "no_entry_pass_in_search_window" {
-        set Lastest_status to "No reachable entry pass in six orbits; no burn".
+        set Lastest_status to "No reachable entry pass within a day; no burn".
     }
     print Lastest_status.
     flight_log_event("deorbit_rejected","reason="+why+"|mode="+reentry_deorbit_mode()).
@@ -191,6 +203,10 @@ function reentry_deorbit_update {
     if ship:orbit:eccentricity >= 1 or ship:orbit:hasnextpatch {
         reentry_deorbit_reject("requires_stable_closed_orbit"). return.
     }
+    // From there every pass is too fast, or only slow enough after a long burn just above the air.
+    if body_is_kerbin() and ship:apoapsis > 2500000 {
+        reentry_deorbit_reject("too_fast_aerobrake_first"). return.
+    }
     local cfg is deorbit_config().
     if deorbit_low_fuel { set cfg["lf_reserve_units"] to 100. }
     if defined landing_method and landing_method = "powered" {
@@ -239,6 +255,11 @@ function reentry_deorbit_update {
             cfg:add("landing_direction",runway_end:position-runway_start:position).
             cfg:add("team_start_altitude",body_entry_gates()["solver_high"]).
             cfg:add("team_upstream",calculate_distance_from_alt(runway_altitude+AVES["TEAMAltitude"],runway_altitude)).
+            // Faster entries dive too steeply and skip out again before the bank can hold them down.
+            // Flown at 60 km over the ground: 2,724 m/s skipped and just arrived (1186), 2,765 m/s ended 993 km away (1200).
+            cfg:add("max_surface_speed",2700).
+            // A craft short of fuel keeps the cheaper burn.
+            if cfg["available_dv"] > 200 { cfg:add("extra_depth",deorbit_extra_depth(ship:orbit:inclination)). }
         }
         set deorbit_scan to deorbit_begin(runway_start,cfg).
         set deorbit_scan["node_stamp"] to reentry_deorbit_node_stamp().
@@ -254,7 +275,8 @@ function reentry_deorbit_update {
             "|range_preferred_floor_m="+cfg["preferred_floor"]+"|range_preferred_ceiling_m="+cfg["preferred_ceiling"]+
             "|range_reference_speed="+cfg["range_reference_speed"]+"|crossrange_limit_m="+cfg["max_crossrange"]+
             "|crossrange_weight="+cfg["crossrange_weight"]+"|interface_altitude="+cfg["interface_altitude"]+
-            "|entry_angle_min="+cfg["min_entry_angle"]+"|entry_angle_max="+cfg["max_entry_angle"]).
+            "|entry_angle_min="+cfg["min_entry_angle"]+"|entry_angle_max="+cfg["max_entry_angle"]+
+            deorbit_optional_fields(cfg)).
     }
     if mode = "auto" {
         // Reject before another sample so a transient node cannot become the plan.
@@ -301,7 +323,9 @@ function reentry_deorbit_update {
         if plan:haskey("runway_heading_error") {
             set runway_track_detail to "|runway_heading_error="+round(plan["runway_heading_error"],2).
         }
-        if plan:haskey("team_point") { set runway_track_detail to runway_track_detail+"|team_point="+plan["team_point"]. }
+        if plan:haskey("team_point") {
+            set runway_track_detail to runway_track_detail+"|team_point="+plan["team_point"]+"|overflies="+plan["overflies"].
+        }
         flight_log_event("deorbit_plan_ready","node_ut="+plan["node_ut"]+"|dv="+plan["delta_v"]+
             "|entry_ut="+plan["entry_ut"]+"|entry_speed="+plan["entry_speed"]+
             "|entry_angle="+plan["entry_angle"]+"|range_m="+plan["range_m"]+

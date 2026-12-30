@@ -323,7 +323,28 @@ function ascent_recovery_collect {
 function ascent_recovery_create {
     parameter parent_box.
     global ascent_recovery_panel is parent_box:addvlayout().
+    set ascent_recovery_panel:style:width to 738.
+    set ascent_recovery_panel:style:bg to "Libraries/gui_images/ascent_window.png".
+    set ascent_recovery_panel:style:border:h to 1. set ascent_recovery_panel:style:border:v to 1.
+    set ascent_recovery_panel:style:padding:h to 16. set ascent_recovery_panel:style:padding:v to 12.
     set ascent_recovery_panel:visible to false.
+    local head_row is ascent_recovery_panel:addhlayout().
+    global ascent_recovery_target is head_row:addlabel().
+    ascent_display_label_style(ascent_recovery_target,14).
+    set ascent_recovery_target:style:width to 520.
+    global ascent_recovery_elapsed is head_row:addlabel().
+    ascent_display_label_style(ascent_recovery_elapsed,14,"right").
+    set ascent_recovery_elapsed:style:width to 150.
+    global ascent_recovery_annunciators is pos_gui_annunciators(ascent_recovery_panel).
+    global ascent_recovery_status is ascent_recovery_panel:addlabel().
+    ascent_display_label_style(ascent_recovery_status,13).
+    local phase_row is ascent_recovery_panel:addhlayout().
+    global ascent_recovery_phase is phase_row:addlabel().
+    ascent_display_label_style(ascent_recovery_phase,14).
+    set ascent_recovery_phase:style:width to 350.
+    global ascent_recovery_engines is phase_row:addlabel().
+    ascent_display_label_style(ascent_recovery_engines,12,"right",true).
+    set ascent_recovery_engines:style:width to 320.
     global ascent_recovery_hero is ascent_recovery_panel:addlabel().
     ascent_display_label_style(ascent_recovery_hero,24,"center").
     set ascent_recovery_hero:style:width to 630.
@@ -372,6 +393,27 @@ function ascent_recovery_create {
     global ascent_recovery_note is ascent_recovery_panel:addlabel().
     set ascent_recovery_note:style:width to 630.
     ascent_display_label_style(ascent_recovery_note,11,"left",true).
+    global ascent_recovery_next is ascent_recovery_panel:addlabel().
+    ascent_display_label_style(ascent_recovery_next,13).
+    global ascent_recovery_footer is ascent_recovery_panel:addlabel().
+    set ascent_recovery_footer:style:width to 630.
+    set ascent_recovery_footer:style:wordwrap to true.
+    ascent_display_label_style(ascent_recovery_footer,11,"left",true).
+}
+
+// The map's markers are stacked in one column, so each top margin is relative
+// to the marker before it.
+function ascent_recovery_place {
+    parameter marker_widget, chart_point, previous_widget is "none", previous_y is 0.
+    local marker_top is chart_point["y"]-6.
+    if previous_widget <> "none" {
+        set marker_top to marker_top-(previous_y-6)-12.
+        // Unity collapses adjacent vertical margins with MAX. Pair negative margins.
+        set previous_widget:style:margin:bottom to min(0,marker_top).
+    }
+    set marker_widget:style:margin:left to chart_point["x"]-6.
+    set marker_widget:style:margin:top to marker_top.
+    set marker_widget:style:margin:bottom to 0.
 }
 
 function ascent_recovery_spatial {
@@ -427,7 +469,7 @@ function ascent_recovery_spatial {
             if mapped_point["kind"] = "handoff" { set image_name to "ascent_handoff". }
             if mapped_point["kind"] = "fix" { set image_name to "ascent_target". }
             set point_widget:image to "Libraries/gui_images/"+image_name+".png".
-            ascent_display_place(point_widget,mapped_point,previous_marker,previous_y).
+            ascent_recovery_place(point_widget,mapped_point,previous_marker,previous_y).
             set previous_marker to point_widget. set previous_y to mapped_point["y"].
         }
     }
@@ -439,14 +481,14 @@ function ascent_recovery_render {
     parameter sample.
     local model is sample["abort_display"]. local snapshot is sample["abort_snapshot"].
     local state is snapshot["state"].
-    set ascent_display_chart:visible to false. set ascent_display_hero:visible to false.
-    set ascent_display_summary:visible to false. set ascent_display_columns["box"]:visible to false.
-    for field_name in ascent_display_rows:keys { set ascent_display_rows[field_name]["box"]:visible to false. }
-    set ascent_recovery_panel:visible to true.
-    set ascent_display_phase:text to "<b>"+model["phase_label"]+"</b>".
-    set ascent_display_target:text to model["target"].
+    if not ascent_recovery_panel:visible { ascent_display_flight:hide(). ascent_recovery_panel:show(). }
+    set ascent_recovery_elapsed:text to sample["page"]+" / T+ "+ascent_display_clock(sample["elapsed"]).
+    set ascent_recovery_status:text to sample["health"].
+    pos_gui_update_annunciators(ascent_recovery_annunciators).
+    set ascent_recovery_phase:text to "<b>"+model["phase_label"]+"</b>".
+    set ascent_recovery_target:text to model["target"].
     local failures is ascent_recovery_get(state,"scenario",lex("rapiers_out",0,"nervs_out",0)).
-    set ascent_display_engines:text to failures["rapiers_out"]+" RAPIER OUT / "+failures["nervs_out"]+" NERV OUT".
+    set ascent_recovery_engines:text to failures["rapiers_out"]+" RAPIER OUT / "+failures["nervs_out"]+" NERV OUT".
     set ascent_recovery_hero:text to model["title"]+char(10)+"<b>"+model["value"]+"</b>".
     set ascent_recovery_detail:text to model["detail"].
     set ascent_recovery_bar:visible to model["fraction"] >= 0.
@@ -519,14 +561,14 @@ function ascent_recovery_render {
     if model["mode"] = "atr" {
         set ascent_recovery_note:text to "ATR: range + heading cost + behind penalty. Table: range / track error; score / reason."+char(10)+model["note"].
     }
-    set ascent_display_next:text to model["next"].
+    set ascent_recovery_next:text to model["next"].
     local dump_text is "not cached".
     if state:haskey("fuel_dump_active") { set dump_text to "active="+state["fuel_dump_active"]. }
     else {
         local engine_policy is ascent_recovery_get(state,"policy",lex()).
         if engine_policy:haskey("fuel_dump") { set dump_text to "policy="+engine_policy["fuel_dump"]. }
     }
-    set ascent_display_footer:text to "OWNER "+model["owner"]+" / "+snapshot["receiver_phase"]+
+    set ascent_recovery_footer:text to "OWNER "+model["owner"]+" / "+snapshot["receiver_phase"]+
         " | THR "+round(sample["throttle"]*100)+"% | LF "+round(ship:liquidfuel)+" / Ox "+round(ship:oxidizer)+
         char(10)+"RAPIER "+sample["rapier_mode"]+" "+ascent_display_onoff(sample["rapiers"])+" | NERV "+ascent_display_onoff(sample["nervs"])+
         " | DUMP "+dump_text+" | reserves LF "+ascent_recovery_get(state,"lf_reserve","--")+

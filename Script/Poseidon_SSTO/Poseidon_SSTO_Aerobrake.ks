@@ -124,7 +124,7 @@ if not SHIP:BODY:atm:exists {
     local max_pass_field is max_pass_row["row"]:addtextfield("10").
     set max_pass_field:style:width to 90.
     local raise_toggle is pos_gui_checkbox(auto_box,"Raise Pe at apoapsis after final exit (NERV)",true).
-    local arrival_toggle is pos_gui_checkbox(auto_box,"Aerocapture: set the arrival periapsis first (NERV)",true).
+    local arrival_toggle is pos_gui_checkbox(auto_box,"Aerocapture: set the periapsis, brake if too hot (NERV)",true).
     pos_gui_rule(auto_box).
     local engage_button is auto_box:addbutton("Engage automatic guidance").
     set engage_button:onclick to { set engage_requested to true. }.

@@ -1,4 +1,5 @@
 RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_style.ks").
+RUNONCEPATH("0:/Libraries/Poseidon_SSTO/gui_page.ks").
 // Passive takeoff/rotate display, two ascent pages, then an insertion page.
 // No steering, throttle, engine or abort decisions belong in this library.
 
@@ -15,23 +16,24 @@ function ascent_display_page {
     return "ASCENT 1 / 2".
 }
 
-// Pixel coordinates match ascent_climb.png. Off-chart markers are hidden,
-// never pinned to an edge where they could look like a valid trajectory.
+// Pixels of the page's chart field, shared with page_ascent_*.png. Off-chart
+// markers are hidden, never pinned to an edge where they could look like a
+// valid trajectory.
 function ascent_display_point {
     parameter chart_altitude, chart_speed.
     return lex("visible",chart_altitude >= 0 and chart_altitude <= 30000 and
         chart_speed >= 0 and chart_speed <= 1800,
-        "x",52+568*max(0,min(1800,chart_speed))/1800,
-        "y",192-168*max(0,min(30000,chart_altitude))/30000).
+        "x",48+382*max(0,min(1800,chart_speed))/1800,
+        "y",262-236*max(0,min(30000,chart_altitude))/30000).
 }
 
 // Closed-cycle ascent uses orbital speed and a higher altitude range.
 function ascent_display_orbit_point {
     parameter chart_altitude, orbital_speed.
     return lex("visible",chart_altitude >= 20000 and chart_altitude <= 80000 and
-        orbital_speed >= 1400 and orbital_speed <= 2300,
-        "x",52+568*max(0,min(900,orbital_speed-1400))/900,
-        "y",192-168*max(0,min(60000,chart_altitude-20000))/60000).
+        orbital_speed >= 1400 and orbital_speed <= 2400,
+        "x",48+382*max(0,min(1000,orbital_speed-1400))/1000,
+        "y",262-236*max(0,min(60000,chart_altitude-20000))/60000).
 }
 
 function ascent_display_health {
@@ -86,16 +88,11 @@ function ascent_display_clock {
     return minute_text+":"+second_text.
 }
 
-function ascent_display_fraction {
-    parameter current_apoapsis, cutoff_apoapsis.
-    if cutoff_apoapsis <= 0 { return 0. }
-    return max(0,min(1,current_apoapsis/cutoff_apoapsis)).
-}
-
+// Place on the takeoff speed scale: 0-160 m/s between x 36 and 410.
 function ascent_display_speed_marker {
-    parameter marker_speed, bar_max_speed.
-    return lex("visible",bar_max_speed > 0 and marker_speed >= 0 and marker_speed <= bar_max_speed,
-        "x",max(6,min(594,600*marker_speed/max(1,bar_max_speed))),"y",6).
+    parameter marker_speed, marker_y.
+    return lex("visible",marker_speed >= 0 and marker_speed <= 160,
+        "x",36+374*max(0,min(160,marker_speed))/160,"y",marker_y).
 }
 
 // Surface-speed reference only. Uses the existing conservative calibration;
@@ -317,7 +314,7 @@ function ascent_display_collect {
 // Ordinary labels in horizontal rows. Fixed column widths keep changing
 // values aligned without relying on tabs or a platform-specific font.
 function ascent_display_row {
-    parameter parent_box, row_name, compact_row is false.
+    parameter parent_box, row_name.
     local row_group is parent_box:addvlayout().
     local row_box is row_group:addhlayout().
     local caption is row_box:addlabel(row_name).
@@ -334,21 +331,6 @@ function ascent_display_row {
     set row_rule:style:width to 630. set row_rule:style:height to 1.
     set row_rule:style:bg to "Libraries/gui_images/ascent_track.png".
     set row_rule:style:margin:v to 0. set row_rule:style:padding:v to 0.
-    if compact_row {
-        // Nominal readouts: seven visible rows at most, 26px each.
-        for row_layout in list(row_group,row_box,row_rule) {
-            set row_layout:style:padding:v to 0. set row_layout:style:margin:v to 0.
-            set row_layout:style:padding:h to 0. set row_layout:style:margin:h to 0.
-            set row_layout:style:vstretch to false.
-        }
-        set row_group:style:height to 26. set row_box:style:height to 25.
-        for cell_label in list(caption,now_label,goal_label) {
-            set cell_label:style:height to 25. set cell_label:style:vstretch to false.
-            set cell_label:style:wordwrap to false.
-            set cell_label:style:padding:v to 2. set cell_label:style:margin:v to 0.
-            set cell_label:style:margin:h to 0.
-        }
-    }
     return lex("box",row_group,"caption",caption,"now",now_label,"goal",goal_label).
 }
 
@@ -357,46 +339,58 @@ function ascent_display_label_style {
     pos_gui_label_style(label_widget,text_size,text_align,muted_text).
 }
 
-// Switch existing widget groups only; never collect a sample or replay guidance.
-function ascent_display_select_view {
-    set ascent_display_overview:visible to ascent_display_view = "overview".
-    set ascent_display_readouts:visible to ascent_display_view = "readouts".
-    if ascent_display_marked_view = ascent_display_view { return. }
-    set ascent_display_marked_view to ascent_display_view.
-    if ascent_display_view = "overview" {
-        set ascent_display_overview_button:text to "[Overview]".
-        set ascent_display_readouts_button:text to "Readouts".
-        set ascent_display_overview_button:style:bg to "Libraries/gui_images/ascent_track.png".
-        set ascent_display_readouts_button:style:bg to "Libraries/gui_images/ascent_panel.png".
-    } else {
-        set ascent_display_overview_button:text to "Overview".
-        set ascent_display_readouts_button:text to "[Readouts]".
-        set ascent_display_overview_button:style:bg to "Libraries/gui_images/ascent_panel.png".
-        set ascent_display_readouts_button:style:bg to "Libraries/gui_images/ascent_track.png".
-    }
+// ---- Window ----------------------------------------------------------------
+// Normal ascent: one fixed 738x460 page (gui_page.ks) with the layout of the
+// return display. The chart field is 446x312 at (12,36). Scales, runway, climb
+// path and target marks are in the artwork, so a redraw moves a few symbols and
+// writes numbers. Aborts use the panel of ascent_recovery_gui.ks instead.
+global ascent_field_x is 12.
+global ascent_field_y is 36.
+// Row captions of each page. Units and commands are written with the values.
+global ascent_row_captions is lex(
+    "TAKEOFF",list("ALT","SPD","VS","PITCH","HDG","V1","STOP"),
+    "ASCENT 1 / 2",list("ALT","SPD","VS","PITCH","HDG","AP","DIST"),
+    "ASCENT 2 / 2",list("ALT","ORB","VS","PITCH","HDG","AP","PE"),
+    "CIRC",list("ALT","ORB","VS","AP","PE","INC","T AP")).
+global ascent_phase_names is lex("launch","TAKEOFF","rotate","ROTATE","ascent_alignment","ALIGN ASCENT HEADING",
+    "speed_build","SPEED BUILD","high_altitude_climb","HIGH-ALTITUDE CLIMB","nerv_assist","NERV ASSIST",
+    "closed_cycle_climb","CLOSED-CYCLE CLIMB","apoapsis_build","NERV APOAPSIS BUILD",
+    "coast_align","COAST / ALIGN","insert","INSERTION BURN","complete","INSERTION COMPLETE",
+    "rendezvous_window","RENDEZVOUS WINDOW").
+global ascent_page_fields is lex("TAKEOFF","ascent_takeoff","ASCENT 1 / 2","ascent_air",
+    "ASCENT 2 / 2","ascent_orbit","CIRC","ascent_circ").
+
+function ascent_field_text {
+    parameter field_x, field_y, field_width, field_height, text_size is 12, text_align is "center", colour_role is "caption".
+    return pos_page_text(ascent_page,ascent_field_x+field_x,ascent_field_y+field_y,field_width,field_height,
+        text_size,text_align,colour_role).
+}
+
+function ascent_field_symbol {
+    parameter image_name, image_width, image_height.
+    return pos_page_sprite(ascent_page,"Libraries/gui_images/"+image_name+".png",image_width,image_height).
 }
 
 function create_assent_gui {
     RUNONCEPATH("0:/Libraries/Poseidon_SSTO/ascent_recovery_gui.ks").
     if defined assent_gui { assent_gui:dispose(). } // the window of an earlier ascent may still be open
-    global assent_gui is gui(680).
-    pos_gui_window_style(assent_gui,680).
-    // Flight content grows downward after setup; start near the top so the
-    // expanded panel stays accessible on a 1080p display.
+    global assent_gui is gui(750).
+    pos_page_window(assent_gui,750).
+    // Start near the top so the whole page stays on a 1080p display.
     set assent_gui:y to 40.
     local title_row is assent_gui:addhlayout().
     local title_label is title_row:addlabel("<b>POSEIDON ASCENT</b>").
-    set title_label:style:width to 370.
     ascent_display_label_style(title_label,16).
-    global ascent_display_heading is title_row:addlabel("SETUP").
-    set ascent_display_heading:style:width to 170.
-    ascent_display_label_style(ascent_display_heading,12,"right",true).
+    set title_label:style:width to 640.
     global assent_minb is title_row:addbutton("-").
-    set assent_minb:style:width to 24. set assent_minb:style:height to 24.
     set assent_minb:toggle to true.
     global assent_quitb is title_row:addbutton("X").
-    set assent_quitb:style:width to 24. set assent_quitb:style:height to 24.
+    for corner_button in list(assent_minb,assent_quitb) {
+        set corner_button:style:margin:h to 7. set corner_button:style:margin:v to 7.
+        set corner_button:style:width to 20. set corner_button:style:height to 20.
+    }
     global ascent_display_body is assent_gui:addvlayout().
+    pos_page_flat(ascent_display_body,738,0).
     set assent_minb:onclick to {
         set ascent_display_body:visible to not assent_minb:pressed.
     }.
@@ -410,40 +404,35 @@ function create_assent_gui {
         assent_gui:hide().
     }.
     local mode_row is ascent_display_body:addhlayout().
-    local mode_caption is mode_row:addlabel("DAP").
-    set mode_caption:style:width to 44.
+    local mode_caption is mode_row:addlabel("<b>DAP</b>").
+    set mode_caption:style:width to 40.
     set mode_caption:style:wordwrap to false.
-    ascent_display_label_style(mode_caption,12,"left",true).
+    ascent_display_label_style(mode_caption,12).
     global assent_dap_mode_menu is mode_row:addpopupmenu().
-    set assent_dap_mode_menu:style:width to 80.
+    set assent_dap_mode_menu:style:width to 65. set assent_dap_mode_menu:style:height to 25.
     for mode_name in list("AUTO","CSS","OFF") { assent_dap_mode_menu:addoption(mode_name). }
     set assent_dap_mode_menu:index to 0.
     set assent_dap_mode_menu:onchange to {
         parameter selected_mode.
         set dap["dap_mode"] to selected_mode.
     }.
-    global ascent_display_target is mode_row:addlabel("Target orbit: setup").
-    set ascent_display_target:style:width to 360.
-    ascent_display_label_style(ascent_display_target,12,"left",true).
-    global ascent_display_elapsed is mode_row:addlabel().
-    set ascent_display_elapsed:style:width to 100.
-    ascent_display_label_style(ascent_display_elapsed,12,"right",true).
-    global ascent_display_setup is ascent_display_body:addvbox().
+
+    global ascent_display_setup is ascent_display_body:addvlayout().
     local target_row is ascent_display_setup:addhlayout().
-    target_row:addlabel("Ap (m)").
-    global assent_apoapsis_input is target_row:addtextfield("80000").
-    set assent_apoapsis_input:style:width to 100.
-    target_row:addlabel("Pe (m)").
-    global assent_periapsis_input is target_row:addtextfield("80000").
-    set assent_periapsis_input:style:width to 100.
-    target_row:addlabel("Inc (deg)").
-    global assent_inclination_input is target_row:addtextfield("0").
-    set assent_inclination_input:style:width to 70.
-    local rendezvous_row is ascent_display_setup:addhlayout().
-    rendezvous_row:addlabel("Rendezvous").
-    global assent_rendezvous_menu is rendezvous_row:addpopupmenu().
-    assent_rendezvous_menu:addoption("None").
-    set assent_rendezvous_menu:index to 0.
+    function ascent_setup_field {
+        parameter caption_text, caption_width, default_text.
+        local caption_label is target_row:addlabel(caption_text).
+        ascent_display_label_style(caption_label,12,"left",true).
+        set caption_label:style:width to caption_width. set caption_label:style:wordwrap to false.
+        local input_field is target_row:addtextfield(default_text).
+        set input_field:style:width to 100.
+        return input_field.
+    }
+    global assent_apoapsis_input is ascent_setup_field("Apoapsis (m)",100,"80000").
+    global assent_periapsis_input is ascent_setup_field("Periapsis (m)",105,"80000").
+    global assent_inclination_input is ascent_setup_field("Inclination (deg)",135,"0").
+    local rendezvous_row is pos_gui_row(ascent_display_setup,"Rendezvous",100).
+    global assent_rendezvous_menu is pos_gui_popup(rendezvous_row["row"],list("None"),325).
     list targets in all_vessels.
     for rendezvous_candidate in all_vessels {
         if rendezvous_candidate <> ship and rendezvous_candidate:body = ship:body {
@@ -452,6 +441,7 @@ function create_assent_gui {
     }
     local start_button is ascent_display_setup:addbutton("Start ascent").
     global ascent_display_setup_message is ascent_display_setup:addlabel("Set the target orbit, then start.").
+    ascent_display_label_style(ascent_display_setup_message,12,"left",true).
     set start_button:onclick to {
         local input_ap is assent_apoapsis_input:text:tonumber(-1).
         local input_pe is assent_periapsis_input:text:tonumber(-1).
@@ -462,160 +452,16 @@ function create_assent_gui {
             set ascent_display_setup_message:text to "Use Ap >= Pe, Pe above atmosphere, inclination 0..180 deg.".
         }
     }.
+
+    // The flight page and the abort panel exist from the start, one of them shown.
     global ascent_display_flight is ascent_display_body:addvlayout().
+    pos_page_flat(ascent_display_flight,738,0).
     ascent_display_flight:hide().
-    global ascent_page_strip is pos_gui_page_strip(ascent_display_flight,list("TAKEOFF","ASCENT 1","ASCENT 2","CIRC")).
-    global ascent_marked_page is "".
-    global ascent_display_annunciators is pos_gui_annunciators(ascent_display_flight).
-    global ascent_display_status is ascent_display_flight:addlabel().
-    ascent_display_label_style(ascent_display_status,13).
-    set ascent_display_status:style:bg to "Libraries/gui_images/ascent_panel.png".
-    set ascent_display_status:style:padding:h to 12. set ascent_display_status:style:padding:v to 8.
-    local phase_row is ascent_display_flight:addhlayout().
-    global ascent_display_phase is phase_row:addlabel().
-    set ascent_display_phase:style:width to 320.
-    ascent_display_label_style(ascent_display_phase,14).
-    global ascent_display_engines is phase_row:addlabel().
-    set ascent_display_engines:style:width to 310.
-    ascent_display_label_style(ascent_display_engines,12,"right",true).
-    // Keep the calibrated 640px chart intact. Pages reduce vertical footprint
-    // instead of scaling chart coordinates or removing numeric readouts.
-    global ascent_display_view is "overview".
-    global ascent_display_marked_view is "".
-    global ascent_display_view_row is ascent_display_flight:addhlayout().
-    global ascent_display_overview_button is ascent_display_view_row:addbutton("Overview").
-    global ascent_display_readouts_button is ascent_display_view_row:addbutton("Readouts").
-    for view_button in list(ascent_display_overview_button,ascent_display_readouts_button) {
-        set view_button:style:height to 26. set view_button:style:vstretch to false.
-    }
-    set ascent_display_overview_button:onclick to {
-        set ascent_display_view to "overview". ascent_display_select_view().
-    }.
-    set ascent_display_readouts_button:onclick to {
-        set ascent_display_view to "readouts". ascent_display_select_view().
-    }.
-    // A bounded page slot keeps the footer at the same Y when switching views.
-    // 264px fits the unscaled 230px chart + caption, or seven 26px table rows.
-    global ascent_display_pages is ascent_display_flight:addvlayout().
-    set ascent_display_pages:style:height to 264.
-    set ascent_display_pages:style:vstretch to false.
-    set ascent_display_pages:style:padding:v to 0. set ascent_display_pages:style:margin:v to 0.
-    global ascent_display_overview is ascent_display_pages:addvlayout().
-    set ascent_display_overview:style:vstretch to false.
-    set ascent_display_overview:style:padding:v to 0. set ascent_display_overview:style:margin:v to 0.
-    global ascent_display_hero is ascent_display_overview:addvlayout().
-    set ascent_display_hero:style:width to 640.
-    set ascent_display_hero:style:bg to "Libraries/gui_images/ascent_panel.png".
-    set ascent_display_hero:style:padding:h to 16. set ascent_display_hero:style:padding:v to 16.
-    global ascent_display_hero_title is ascent_display_hero:addlabel().
-    global ascent_display_hero_value is ascent_display_hero:addlabel().
-    global ascent_display_hero_detail is ascent_display_hero:addlabel().
-    ascent_display_label_style(ascent_display_hero_title,12,"center",true).
-    ascent_display_label_style(ascent_display_hero_value,32,"center").
-    ascent_display_label_style(ascent_display_hero_detail,14,"center").
-    for hero_label in list(ascent_display_hero_title,ascent_display_hero_value,ascent_display_hero_detail) {
-        set hero_label:style:width to 608.
-    }
-    set ascent_display_hero_value:style:height to 48.
-    global ascent_display_bar is ascent_display_hero:addvlayout().
-    set ascent_display_bar:style:width to 600. set ascent_display_bar:style:height to 8.
-    set ascent_display_bar:style:bg to "Libraries/gui_images/ascent_track.png".
-    set ascent_display_bar:style:padding:h to 0. set ascent_display_bar:style:padding:v to 0.
-    set ascent_display_bar:style:hstretch to false. set ascent_display_bar:style:vstretch to false.
-    global ascent_display_bar_fill is ascent_display_bar:addvlayout().
-    set ascent_display_bar_fill:style:height to 8.
-    set ascent_display_bar_fill:style:hstretch to false.
-    set ascent_display_bar_fill:style:vstretch to false.
-    set ascent_display_bar_fill:style:padding:h to 0. set ascent_display_bar_fill:style:padding:v to 0.
-    set ascent_display_bar_fill:style:bg to "Libraries/gui_images/ascent_fill.png".
-    set ascent_display_bar_fill:style:margin:h to 0. set ascent_display_bar_fill:style:margin:v to 0.
-    // A transparent layer overlaps the 8px fill using the same calibrated
-    // paired-margin placement as the ascent chart markers.
-    global ascent_display_speed_ticks is ascent_display_bar:addvlayout().
-    set ascent_display_speed_ticks:style:width to 600. set ascent_display_speed_ticks:style:height to 12.
-    set ascent_display_speed_ticks:style:padding:h to 0. set ascent_display_speed_ticks:style:padding:v to 0.
-    set ascent_display_speed_ticks:style:margin:h to 0. set ascent_display_speed_ticks:style:margin:top to -8.
-    global ascent_display_v1_tick is ascent_display_speed_ticks:addlabel().
-    set ascent_display_v1_tick:image to "Libraries/gui_images/ascent_v1_tick.png".
-    global ascent_display_vr_tick is ascent_display_speed_ticks:addlabel().
-    set ascent_display_vr_tick:image to "Libraries/gui_images/ascent_vr_tick.png".
-    for speed_tick in list(ascent_display_v1_tick,ascent_display_vr_tick) {
-        set speed_tick:style:width to 12. set speed_tick:style:height to 12.
-        set speed_tick:style:hstretch to false. set speed_tick:style:vstretch to false.
-        set speed_tick:style:padding:h to 0. set speed_tick:style:padding:v to 0.
-        set speed_tick:style:margin:h to 0. set speed_tick:style:margin:v to 0.
-    }
-    global ascent_display_speed_legend is ascent_display_hero:addhlayout().
-    set ascent_display_speed_legend:style:margin:top to 8.
-    global ascent_display_v1_label is ascent_display_speed_legend:addlabel().
-    global ascent_display_vr_label is ascent_display_speed_legend:addlabel().
-    set ascent_display_v1_label:style:width to 304. set ascent_display_vr_label:style:width to 304.
-    ascent_display_label_style(ascent_display_v1_label,12).
-    set ascent_display_v1_label:style:textcolor to pos_gui_colour("command").
-    ascent_display_label_style(ascent_display_vr_label,12,"right").
-    global ascent_display_hero_note is ascent_display_hero:addlabel().
-    set ascent_display_hero_note:style:width to 608.
-    ascent_display_label_style(ascent_display_hero_note,12,"center",true).
-    global ascent_takeoff_strip is ascent_display_hero:addvlayout().
-    set ascent_takeoff_strip:style:width to 600. set ascent_takeoff_strip:style:height to 36.
-    set ascent_takeoff_strip:style:padding:h to 0. set ascent_takeoff_strip:style:padding:v to 0.
-    set ascent_takeoff_strip:style:bg to "Libraries/gui_images/ascent_runway_scale.png".
-    ascent_takeoff_strip:hide().
-    global ascent_takeoff_vehicle is ascent_takeoff_strip:addlabel().
-    set ascent_takeoff_vehicle:image to "Libraries/gui_images/ascent_vehicle.png".
-    global ascent_takeoff_stop is ascent_takeoff_strip:addlabel().
-    set ascent_takeoff_stop:image to "Libraries/gui_images/ascent_vr_tick.png".
-    for strip_marker in list(ascent_takeoff_vehicle,ascent_takeoff_stop) {
-        set strip_marker:style:width to 12. set strip_marker:style:height to 12.
-        set strip_marker:style:padding:h to 0. set strip_marker:style:padding:v to 0.
-        set strip_marker:style:margin:h to 0. set strip_marker:style:margin:v to 0.
-        set strip_marker:style:hstretch to false. set strip_marker:style:vstretch to false.
-    }
-    global ascent_takeoff_margin is ascent_display_hero:addlabel().
-    ascent_display_label_style(ascent_takeoff_margin,12,"center",true).
-    ascent_takeoff_margin:hide().
-    local ascent_chart_row is ascent_display_overview:addhlayout().
-    global ascent_display_chart is ascent_chart_row:addvlayout().
-    set ascent_display_chart:style:width to 420. set ascent_display_chart:style:height to 230.
-    set ascent_display_chart:style:bg to "Libraries/gui_images/ascent_climb_compact.png".
-    global ascent_display_chart_kind is "air".
-    set ascent_display_chart:style:padding:h to 0. set ascent_display_chart:style:padding:v to 0.
-    global ascent_display_vehicle is ascent_display_chart:addlabel().
-    set ascent_display_vehicle:image to "Libraries/gui_images/ascent_vehicle.png".
-    global ascent_display_goal is ascent_display_chart:addlabel().
-    set ascent_display_goal:image to "Libraries/gui_images/ascent_target.png".
-    for chart_marker in list(ascent_display_vehicle,ascent_display_goal) {
-        set chart_marker:style:width to 12. set chart_marker:style:height to 12.
-        set chart_marker:style:hstretch to false. set chart_marker:style:vstretch to false.
-        set chart_marker:style:padding:h to 0. set chart_marker:style:padding:v to 0.
-        set chart_marker:style:margin:h to 0. set chart_marker:style:margin:v to 0.
-    }
-    global ascent_display_overview_data is ascent_chart_row:addlabel("").
-    set ascent_display_overview_data:style:width to 210.
-    ascent_display_label_style(ascent_display_overview_data,12,"left",true).
-    global ascent_display_summary is ascent_display_overview:addlabel().
-    ascent_display_label_style(ascent_display_summary,12,"left",true).
-    set ascent_display_summary:style:height to 24.
-    set ascent_display_summary:style:margin:v to 0. set ascent_display_summary:style:padding:v to 0.
-    global ascent_display_readouts is ascent_display_pages:addvlayout().
-    set ascent_display_readouts:style:vstretch to false.
-    set ascent_display_readouts:style:padding:v to 0. set ascent_display_readouts:style:margin:v to 0.
-    global ascent_display_columns is ascent_display_row(ascent_display_readouts,"FLIGHT",true).
-    ascent_display_label_style(ascent_display_columns["now"],12,"right",true).
-    ascent_display_label_style(ascent_display_columns["goal"],12,"right",true).
-    global ascent_display_rows is lex().
-    for field_name in list("Altitude / ASL","Speed","Vertical speed","Pitch","Heading","Est. stop distance","Apoapsis","Periapsis","Inclination") {
-        set ascent_display_rows[field_name] to ascent_display_row(ascent_display_readouts,field_name,true).
-    }
-    ascent_display_select_view().
-    ascent_recovery_create(ascent_display_flight).
-    global ascent_display_next is ascent_display_flight:addlabel().
-    global ascent_display_footer is ascent_display_flight:addlabel().
-    ascent_display_label_style(ascent_display_next,13).
-    ascent_display_label_style(ascent_display_footer,11,"left",true).
-    set ascent_display_footer:style:width to 640.
-    set ascent_display_footer:style:vstretch to false.
-    set ascent_display_footer:style:padding:v to 0. set ascent_display_footer:style:margin:v to 0.
+    global ascent_page_strip is pos_page_strip(ascent_display_flight,list("TAKEOFF","ASCENT 1","ASCENT 2","CIRC"),140).
+    global ascent_page is pos_page_new(ascent_display_flight,738,460,"return").
+    ascent_page_create().
+    ascent_recovery_create(ascent_display_body).
+
     if not (defined confirm_in) { global confirm_in is false. }
     assent_gui:show().
     until confirm_in or step = "end" { wait 0.001. }
@@ -626,210 +472,224 @@ function create_assent_gui {
         "Inclination",assent_inclination_input:text:tonumber(-999),"RendezvousTarget",assent_rendezvous_menu:value).
 }
 
+function ascent_page_create {
+    // Header first: these flow offsets must stay below their height.
+    global ascent_display_target is pos_page_text(ascent_page,16,10,250,20).
+    global ascent_display_heading is pos_page_text(ascent_page,270,10,198,20,14,"center","caption").
+    global ascent_display_elapsed is pos_page_text(ascent_page,522,10,200,20,14,"right").
+    global ascent_display_chart is pos_page_text(ascent_page,ascent_field_x,ascent_field_y,446,312).
+    local actual_heading is pos_page_text(ascent_page,516,36,104,18,12,"right","caption").
+    local command_heading is pos_page_text(ascent_page,622,36,104,18,12,"right","caption").
+    set actual_heading:text to "ACT". set command_heading:text to "CMD".
+
+    global ascent_display_rows is list().
+    for line_index in range(0,7) {
+        local line_y is 56+20*line_index.
+        ascent_display_rows:add(lex(
+            "caption",pos_page_text(ascent_page,472,line_y,50,20,14,"left","caption"),
+            "now",pos_page_text(ascent_page,516,line_y,104,20,14,"right"),
+            "goal",pos_page_text(ascent_page,622,line_y,104,20,14,"right","command"))).
+    }
+    local guidance_title is pos_page_text(ascent_page,472,202,254,16,12,"left","caption").
+    set guidance_title:text to "ASCENT GUIDANCE".
+    global ascent_display_phase is pos_page_text(ascent_page,472,218,254,20,15).
+    global ascent_display_engines is pos_page_text(ascent_page,472,242,254,34,13,"left","command").
+    global ascent_display_steering is pos_page_text(ascent_page,472,277,254,18,13).
+    global ascent_display_annunciators is lex(
+        "gpws",pos_page_text(ascent_page,472,314,254,16,12),
+        "protection",pos_page_text(ascent_page,472,331,254,16,12)).
+    global ascent_display_status is pos_page_text(ascent_page,56,357,666,34,13).
+    global ascent_display_summary is pos_page_text(ascent_page,56,391,666,30,12,"left","caption").
+    global ascent_display_next is pos_page_text(ascent_page,56,421,560,32,12).
+    global ascent_display_footer is pos_page_text(ascent_page,622,429,100,18,12,"right","caption").
+
+    // Takeoff: speed scale 0-160 m/s at x 36..410, runway strip at y 196..236.
+    global ascent_display_speed is ascent_field_text(0,20,446,42,30,"center","live").
+    global ascent_display_v1_label is ascent_field_text(0,71,150,16,12,"center","command").
+    global ascent_display_vr_label is ascent_field_text(0,130,150,16,12,"center","live").
+    global ascent_display_bar_fill is ascent_field_text(37,101,1,11).
+    set ascent_display_bar_fill:style:bg to "Libraries/gui_images/ascent_fill.png".
+    set ascent_display_bar_fill:visible to false.
+    global ascent_takeoff_margin is ascent_field_text(0,268,446,18,14,"center","command").
+    global ascent_display_field_note is ascent_field_text(0,290,446,16,12).
+    global ascent_display_v1_tick is ascent_field_symbol("ascent_v1_tick",12,12).
+    global ascent_display_vr_tick is ascent_field_symbol("ascent_vr_tick",12,12).
+    global ascent_takeoff_stop is ascent_field_symbol("return_stop_marker",3,44).
+    global ascent_takeoff_vehicle is ascent_field_symbol("ssto_plan/90",32,32).
+
+    // Climb charts.
+    global ascent_display_goal is ascent_field_symbol("ascent_target",12,12).
+    global ascent_display_vehicle is ascent_field_symbol("poseidon_side_right",24,6).
+
+    // Insertion: apsis gauges in percent of the target, and the burn clock.
+    global ascent_gauge_ap is ascent_field_symbol("return_gauge_pointer",12,12).
+    global ascent_gauge_pe is ascent_field_symbol("return_gauge_pointer",12,12).
+    global ascent_display_hero_title is ascent_field_text(150,76,296,16).
+    global ascent_display_hero_value is ascent_field_text(150,98,296,42,30,"center","live").
+    global ascent_display_hero_detail is ascent_field_text(150,150,296,36,13,"center","live").
+    global ascent_display_hero_note is ascent_field_text(150,190,296,36,12).
+    global ascent_marked_page is "".
+}
+
+function ascent_page_row {
+    parameter line_index, current_value, target_value is "--".
+    local row_labels is ascent_display_rows[line_index].
+    set row_labels["now"]:text to current_value.
+    set row_labels["goal"]:text to target_value.
+}
+
+// Once per page change: artwork, captions, and nothing left of the last page.
+function ascent_page_select {
+    parameter page_name.
+    set ascent_marked_page to page_name.
+    set ascent_display_chart:style:bg to pos_page_art+ascent_page_fields[page_name]+".png".
+    local strip_name is page_name.
+    if page_name = "ASCENT 1 / 2" { set strip_name to "ASCENT 1". }
+    if page_name = "ASCENT 2 / 2" { set strip_name to "ASCENT 2". }
+    pos_page_strip_select(ascent_page_strip,strip_name).
+    set ascent_display_heading:text to page_name.
+    pos_page_hide_all(ascent_page).
+    set ascent_display_bar_fill:visible to false.
+    for field_label in list(ascent_display_speed,ascent_display_v1_label,ascent_display_vr_label,ascent_takeoff_margin,
+        ascent_display_field_note,ascent_display_hero_title,ascent_display_hero_value,ascent_display_hero_detail,
+        ascent_display_hero_note) { set field_label:text to "". }
+    local captions is ascent_row_captions[page_name].
+    for line_index in range(0,7) { set ascent_display_rows[line_index]["caption"]:text to captions[line_index]. }
+}
+
+// Centre a symbol on a pixel of the chart field, or hide it.
 function ascent_display_place {
-    parameter marker_widget, chart_point, previous_widget is "none", previous_y is 0, x_scale is 1.
-    set marker_widget:visible to chart_point["visible"].
-    local marker_top is chart_point["y"]-6.
-    local margin_delta is marker_top.
-    if previous_widget <> "none" {
-        set margin_delta to marker_top-(previous_y-6)-12.
-        // Unity collapses adjacent vertical margins with MAX. Pair negative
-        // margins on both widgets so the target remains at its chart Y.
-        set previous_widget:style:margin:bottom to min(0,margin_delta).
-    }
-    set marker_widget:style:margin:left to chart_point["x"]*x_scale-6.
-    set marker_widget:style:margin:top to margin_delta.
-    set marker_widget:style:margin:bottom to 0.
+    parameter symbol, chart_point.
+    if chart_point["visible"] { pos_page_move(symbol,ascent_field_x+chart_point["x"],ascent_field_y+chart_point["y"]). }
+    else { pos_page_hide(symbol). }
 }
 
-function ascent_display_value {
-    parameter field_name, current_value, target_value is "--".
-    // All flight readout rows live in the Readouts panel. Skip hidden-panel
-    // property writes; the next normal sample repaints them after a view switch.
-    if not ascent_display_readouts:visible { return. }
-    if ascent_display_rows[field_name]["now"]:text <> current_value {
-        set ascent_display_rows[field_name]["now"]:text to current_value.
-    }
-    if ascent_display_rows[field_name]["goal"]:text <> target_value {
-        set ascent_display_rows[field_name]["goal"]:text to target_value.
-    }
+// A label that follows its tick. 150 px wide, kept inside the field.
+function ascent_display_follow {
+    parameter tick_label, tick_x.
+    set tick_label:style:margin:left to ascent_field_x+max(0,min(296,round(tick_x)-75)).
 }
 
-function ascent_display_update_hero {
+function ascent_render_takeoff {
     parameter sample.
-    local is_circ is sample["page"] = "CIRC".
-    local is_takeoff is sample["page"] = "TAKEOFF".
-    set ascent_display_speed_ticks:visible to is_takeoff.
-    ascent_takeoff_strip:hide(). ascent_takeoff_margin:hide().
-    set ascent_display_speed_legend:visible to is_takeoff.
-    set ascent_display_bar_fill:style:margin:bottom to 0.
-    if is_takeoff { ascent_display_update_takeoff(sample). return. }
-    set ascent_display_bar:visible to not is_circ.
-    set ascent_display_hero_detail:style:textcolor to pos_gui_colour("command").
-    if not is_circ {
-        local active_cutoff is sample["cutoff_ap"].
-        local cutoff_title is "APOAPSIS / ASCENT CUTOFF".
-        local cutoff_note is "Orbit target "+round(sample["target_ap"]/1000,1)+" km + ascent margin "+
-            round((sample["cutoff_ap"]-sample["target_ap"])/1000,1)+" km".
-        if sample["phase"] = "closed_cycle_climb" {
-            set active_cutoff to AVES["Ascent"]["rapier_cutoff_apoapsis"].
-            set cutoff_title to "APOAPSIS / RAPIER CUTOFF".
-            set cutoff_note to "RAPIER cutoff, then NERV apoapsis build toward "+round(sample["cutoff_ap"]/1000,1)+" km".
-        }
-        set ascent_display_hero_title:text to cutoff_title.
-        set ascent_display_hero_value:text to round(sample["apoapsis"]/1000,1)+" / "+round(active_cutoff/1000,1)+" km".
-        set ascent_display_hero_detail:text to round(max(0,active_cutoff-sample["apoapsis"])/1000,1)+" km TO CUTOFF".
-        set ascent_display_hero_note:text to cutoff_note.
-        local progress_fraction is ascent_display_fraction(sample["apoapsis"],active_cutoff).
-        set ascent_display_bar_fill:visible to progress_fraction > 0.
-        set ascent_display_bar_fill:style:width to max(1,round(600*progress_fraction)).
-        if sample["recovery"] {
-            set ascent_display_hero_title:text to "RECOVERY GUIDANCE".
-            set ascent_display_hero_value:text to "RECOVERY ACTIVE".
-            set ascent_display_hero_detail:text to sample["phase"].
-            set ascent_display_hero_note:text to "Follow the recovery status; nominal cutoff target is suspended.".
-            ascent_display_bar:hide().
-        }
-    } else {
-        set ascent_display_hero_title:text to "TIME TO BURN WINDOW (EST.)".
-        set ascent_display_hero_value:text to "--:--".
-        set ascent_display_hero_detail:style:textcolor to pos_gui_colour("live").
-        set ascent_display_hero_detail:text to "Remaining dV -- | alignment --".
-        set ascent_display_hero_note:text to "Waiting for live insertion estimate".
-        if sample["insertion_valid"] {
-            set ascent_display_hero_value:text to ascent_display_clock(sample["burn_window_seconds"]).
-            set ascent_display_hero_detail:text to "Remaining dV "+round(sample["remaining_dv"])+
-                " m/s | alignment error "+round(sample["alignment"],1)+" deg".
-            set ascent_display_hero_note:text to "Burn estimate "+round(sample["burn_seconds"],1)+
-                " s | ETA apoapsis "+round(sample["eta_apoapsis"],1)+" s".
-            if sample["burn_window_seconds"] <= 0 and not sample["insertion_altitude_ready"] {
-                set ascent_display_hero_value:text to "ALTITUDE HOLD".
-                set ascent_display_hero_note:text to "Time window reached; waiting for safe insertion altitude".
-            }
-            if sample["phase"] = "insert" {
-                set ascent_display_hero_title:text to "INSERTION BURN".
-                set ascent_display_hero_value:text to "ALIGN / HOLD".
-                if sample["throttle"] > 0 { set ascent_display_hero_value:text to "BURN COMMANDED". }
-            }
-        }
-        if sample["finished"] {
-            set ascent_display_hero_title:text to "INSERTION RESULT".
-            set ascent_display_hero_value:text to "FINISHED".
-            set ascent_display_hero_detail:text to sample["outcome"].
-            set ascent_display_hero_note:text to "Compare the final orbit with the requested target below".
-        }
-    }
-    if not sample["orbit_valid"] {
-        set ascent_display_hero_value:text to "OPEN TRAJECTORY".
-        set ascent_display_hero_detail:text to "Apsis / timing data unavailable".
-        ascent_display_bar:hide().
-    }
-}
-
-// Available pavement measured from the roll start. The stop tick uses the
-// same surface-speed reference as the readout and disappears beyond the strip.
-function ascent_display_takeoff_strip {
-    parameter sample.
-    if not sample:haskey("roll_start_remaining_m") { return. }
-    local run_span is sample["roll_start_remaining_m"].
-    local run_remaining is sample["v1_prediction"]["remaining_m"].
-    if run_span <= 0 or run_remaining < 0 or run_remaining > run_span { return. }
-    ascent_takeoff_strip:show(). ascent_takeoff_margin:show().
-    local vehicle_x is 28+544*(run_span-run_remaining)/run_span.
-    local vehicle_point is lex("x",vehicle_x,"y",16,"visible",true).
-    ascent_display_place(ascent_takeoff_vehicle,vehicle_point).
-    ascent_takeoff_stop:hide().
-    set ascent_takeoff_margin:style:textcolor to pos_gui_colour("caption").
-    local run_text is round(run_remaining)+" m LEFT".
-    set ascent_takeoff_margin:text to run_text+" / STOP REF --".
-    if sample["stop_reference_valid"] {
-        local stop_margin is run_remaining-sample["stop_reference_m"].
-        local margin_sign is "".
-        if stop_margin > 0 { set margin_sign to "+". }
-        set ascent_takeoff_margin:text to run_text+" / "+margin_sign+round(stop_margin)+" m STOP REF MARGIN".
-        set ascent_takeoff_margin:style:textcolor to pos_gui_colour("command").
-        local stop_point is lex("x",572-544*stop_margin/run_span,"y",16,"visible",stop_margin >= 0).
-        ascent_display_place(ascent_takeoff_stop,stop_point,ascent_takeoff_vehicle,16).
-    }
-}
-
-function ascent_display_update_takeoff {
-    parameter sample.
-    ascent_display_takeoff_strip(sample).
-    // The supplied stopping measurements are surface speeds. Keep the bar
-    // in that frame; convert the airspeed-based VR to its current equivalent.
+    local prediction is sample["v1_prediction"].
+    set ascent_display_speed:text to round(sample["surface_speed"],1)+" m/s".
+    // The measured stopping distances are surface speeds. Keep the scale in
+    // that frame and convert the airspeed-based VR to its present equivalent.
     local vr_surface_speed is max(0,sample["vr_speed"]+sample["surface_speed"]-sample["airspeed"]).
-    local bar_max_speed is 1.5*max(1,max(sample["vr_speed"],sample["v1_estimate"])).
-    local displayed_v1 is sample["v1_estimate"].
+    local fill_width is floor(373*max(0,min(1,sample["surface_speed"]/160))).
+    set ascent_display_bar_fill:visible to fill_width > 0.
+    if fill_width > 0 { set ascent_display_bar_fill:style:width to fill_width. }
+
     local v1_caption is "V1 EST ".
+    local v1_speed is sample["v1_estimate"].
+    local v1_goal is "ESTIMATE".
+    local v1_shown is prediction["valid"].
+    local note_text is "".
     if sample["v1_called"] {
-        set displayed_v1 to sample["v1_actual_speed"].
         set v1_caption to "V1 CALLED ".
+        set v1_speed to sample["v1_actual_speed"].
+        set v1_goal to "CALLED".
+        set v1_shown to true.
+        set note_text to "V1 CALLED / RTLS PREFERRED".
+    } else {
+        if prediction["limited"] { set v1_caption to "V1 >= ". }
+        if prediction["reason"]:contains("extrapolated") { set note_text to "V1 "+prediction["reason"]:replace("_"," "). }
+        if not v1_shown { set note_text to "V1 unavailable: "+prediction["reason"]:replace("_"," "). }
     }
-    local uncapped_v1 is displayed_v1.
-    set displayed_v1 to max(0,min(displayed_v1,vr_surface_speed)).
-    set sample["v1_marker_speed"] to displayed_v1.
-    set ascent_display_bar:visible to true.
-    local speed_fraction is ascent_display_fraction(sample["surface_speed"],bar_max_speed).
-    set ascent_display_bar_fill:visible to speed_fraction > 0.
-    set ascent_display_bar_fill:style:width to max(1,round(600*speed_fraction)).
-    // Both margins are needed because Unity collapses adjacent margins.
-    set ascent_display_speed_ticks:style:margin:top to 0.
-    if speed_fraction > 0 {
-        set ascent_display_bar_fill:style:margin:bottom to -8.
-        set ascent_display_speed_ticks:style:margin:top to -8.
-    }
-    set ascent_display_hero_title:text to "TAKEOFF SURFACE SPEED".
-    set ascent_display_hero_value:text to round(sample["surface_speed"],1)+" m/s".
-    set ascent_display_hero_detail:text to "V1 accelerate-stop estimate | runway left "+round(sample["v1_prediction"]["remaining_m"])+" m".
-    set ascent_display_hero_detail:style:textcolor to pos_gui_colour("caption").
-    if sample["v1_called"] { set ascent_display_hero_detail:text to "V1 CALLED - RTLS preferred". }
-    if sample["phase"] = "rotate" { set ascent_display_hero_title:text to "ROTATION IN PROGRESS / SURFACE SPEED". }
-    set ascent_display_v1_label:text to v1_caption+round(displayed_v1,1)+" m/s surface".
-    if sample["v1_called"] {
-        set ascent_display_v1_label:text to v1_caption+round(uncapped_v1,1)+" m/s surface".
-    }
-    set ascent_display_vr_label:text to "VR "+round(sample["vr_speed"],1)+" m/s air".
-    set ascent_display_hero_note:text to "Surface-speed scale 0-"+round(bar_max_speed,1)+" m/s | VR tick is airspeed-equivalent".
-    local v1_point is ascent_display_speed_marker(displayed_v1,bar_max_speed).
-    local vr_point is ascent_display_speed_marker(vr_surface_speed,bar_max_speed).
-    if not sample["v1_called"] {
-        if sample["v1_prediction"]["limited"] {
-            set ascent_display_v1_label:text to "V1 >= "+round(displayed_v1,1)+" m/s surface".
-            set ascent_display_hero_note:text to "Runway permits stop at tick; VR / measured speed limit".
-        }
-        if sample["v1_prediction"]["reason"] = "mass_extrapolated" or
-           sample["v1_prediction"]["reason"] = "mass_and_atmosphere_extrapolated" {
-            set ascent_display_hero_detail:text to ascent_display_hero_detail:text+" | mass extrapolated".
-        }
-        if sample["v1_prediction"]["reason"] = "atmosphere_extrapolated" or
-           sample["v1_prediction"]["reason"] = "mass_and_atmosphere_extrapolated" {
-            set ascent_display_hero_detail:text to ascent_display_hero_detail:text+" | atmosphere extrapolated".
-        }
-        if not sample["v1_prediction"]["valid"] {
-            set v1_point["visible"] to false.
-            set ascent_display_v1_label:text to "V1 EST unavailable".
-            set ascent_display_hero_detail:text to "V1: "+sample["v1_prediction"]["reason"].
-        }
-    }
-    // Coincident thresholds share a single tick rather than hiding each other.
-    if abs(v1_point["x"]-vr_point["x"]) < 3 and v1_point["visible"] and vr_point["visible"] {
+    // The tick never passes VR; the number keeps the measured callout.
+    local v1_marker is max(0,min(v1_speed,vr_surface_speed)).
+    set sample["v1_marker_speed"] to v1_marker.
+    local v1_point is ascent_display_speed_marker(v1_marker,95).
+    local vr_point is ascent_display_speed_marker(vr_surface_speed,119).
+    if v1_shown {
+        if not sample["v1_called"] { set v1_speed to v1_marker. }
+        set ascent_display_v1_label:text to v1_caption+round(v1_speed,1).
+        ascent_display_follow(ascent_display_v1_label,v1_point["x"]).
+        ascent_page_row(5,round(v1_speed,1)+" m/s",v1_goal).
+    } else {
         set v1_point["visible"] to false.
-        set ascent_display_hero_note:text to "Shared V1 / VR tick | surface-speed scale 0-"+round(bar_max_speed,1)+" m/s".
+        set ascent_display_v1_label:text to "".
+        ascent_page_row(5,"--","UNAVAILABLE").
     }
     ascent_display_place(ascent_display_v1_tick,v1_point).
-    if v1_point["visible"] {
-        ascent_display_place(ascent_display_vr_tick,vr_point,ascent_display_v1_tick,v1_point["y"]).
-    } else { ascent_display_place(ascent_display_vr_tick,vr_point). }
-    if not v1_point["visible"] and displayed_v1 > bar_max_speed {
-        set ascent_display_hero_note:text to "V1 marker outside scale - use the recorded numeric callout".
+    ascent_display_place(ascent_display_vr_tick,vr_point).
+    set ascent_display_vr_label:text to "VR "+round(sample["vr_speed"],1).
+    ascent_display_follow(ascent_display_vr_label,vr_point["x"]).
+    set ascent_display_field_note:text to note_text.
+
+    if sample["stop_reference_valid"] { ascent_page_row(6,round(sample["stop_reference_m"])+" m","LOGGED STOPS"). }
+    else { ascent_page_row(6,"--","OUT OF RANGE"). }
+    ascent_display_takeoff_strip(sample).
+}
+
+// Available pavement measured from the roll start. The stop mark uses the same
+// surface-speed reference as the readout and disappears beyond the strip.
+function ascent_display_takeoff_strip {
+    parameter sample.
+    local run_span is -1.
+    if sample:haskey("roll_start_remaining_m") { set run_span to sample["roll_start_remaining_m"]. }
+    local run_remaining is sample["v1_prediction"]["remaining_m"].
+    if run_span <= 0 or run_remaining < 0 or run_remaining > run_span {
+        pos_page_hide(ascent_takeoff_vehicle). pos_page_hide(ascent_takeoff_stop).
+        set ascent_takeoff_margin:text to "RUNWAY NOT KNOWN".
+        return.
     }
-    if uncapped_v1 > vr_surface_speed {
-        set ascent_display_hero_note:text to "V1 estimate capped at VR".
-        if sample["v1_called"] {
-            set ascent_display_hero_note:text to "V1 tick capped at VR; measured callout speed is retained".
+    pos_page_move(ascent_takeoff_vehicle,ascent_field_x+36+374*(run_span-run_remaining)/run_span,ascent_field_y+216).
+    local margin_text is round(run_remaining)+" m LEFT".
+    local stop_margin is -1.
+    if sample["stop_reference_valid"] {
+        set stop_margin to run_remaining-sample["stop_reference_m"].
+        local margin_sign is "". if stop_margin > 0 { set margin_sign to "+". }
+        set margin_text to margin_text+" / "+margin_sign+round(stop_margin)+" m AFTER STOP".
+    }
+    set ascent_takeoff_margin:text to margin_text.
+    if stop_margin >= 0 { pos_page_move(ascent_takeoff_stop,ascent_field_x+410-374*stop_margin/run_span,ascent_field_y+216). }
+    else { pos_page_hide(ascent_takeoff_stop). }
+}
+
+// Percent-of-target gauge: 0 to 125 % between y 262 and 40.
+function ascent_gauge_y {
+    parameter current_value, target_value.
+    return ascent_field_y+262-177.6*max(0,min(1.25,current_value/max(1,target_value))).
+}
+
+function ascent_render_insertion {
+    parameter sample.
+    local title_text is "TIME TO BURN WINDOW (EST.)".
+    local value_text is "--:--".
+    local detail_text is "dV LEFT --"+char(10)+"ALIGN ERROR --".
+    local note_text is "Waiting for live insertion estimate".
+    if sample["insertion_valid"] {
+        set value_text to ascent_display_clock(sample["burn_window_seconds"]).
+        set detail_text to "dV LEFT "+round(sample["remaining_dv"])+" m/s"+char(10)+
+            "ALIGN ERROR "+round(sample["alignment"],1)+" deg".
+        set note_text to "Burn estimate "+round(sample["burn_seconds"],1)+" s".
+        if sample["burn_window_seconds"] <= 0 and not sample["insertion_altitude_ready"] {
+            set value_text to "ALTITUDE HOLD".
+            set note_text to "Waiting for safe insertion altitude".
+        }
+        if sample["phase"] = "insert" {
+            set title_text to "INSERTION BURN".
+            set value_text to "ALIGN / HOLD".
+            if sample["throttle"] > 0 { set value_text to "BURN COMMANDED". }
         }
     }
+    if sample["finished"] {
+        set title_text to "INSERTION RESULT". set value_text to "FINISHED".
+        set detail_text to sample["outcome"]. set note_text to "Compare the orbit with its target".
+    }
+    if not sample["orbit_valid"] {
+        set value_text to "OPEN TRAJECTORY". set detail_text to "Apsis / timing data unavailable".
+        pos_page_hide(ascent_gauge_ap). pos_page_hide(ascent_gauge_pe).
+    } else {
+        pos_page_move(ascent_gauge_ap,ascent_field_x+46,ascent_gauge_y(sample["apoapsis"],sample["target_ap"])).
+        pos_page_move(ascent_gauge_pe,ascent_field_x+116,ascent_gauge_y(sample["periapsis"],sample["target_pe"])).
+    }
+    set ascent_display_hero_title:text to title_text.
+    set ascent_display_hero_value:text to value_text.
+    set ascent_display_hero_detail:text to detail_text.
+    set ascent_display_hero_note:text to note_text.
 }
 
 function ascent_display_close {
@@ -851,189 +711,135 @@ function update_assent_gui {
         set inputs to ascent_display_collect().
     }
     global ascent_display_data is inputs.
-    local page_indicator is inputs["page"].
-    if page_indicator = "ASCENT 1 / 2" { set page_indicator to "ASCENT 1". }
-    if page_indicator = "ASCENT 2 / 2" { set page_indicator to "ASCENT 2". }
-    if page_indicator <> ascent_marked_page {
-        pos_gui_select_page(ascent_page_strip,page_indicator).
-        set ascent_marked_page to page_indicator.
-    }
     set inputs["v1_marker_speed"] to -1.
-    set ascent_display_heading:text to "<b>"+inputs["page"]+"</b>".
+    local menu_index is 2.
+    if inputs["dap_mode"] = "auto" { set menu_index to 0. }
+    if inputs["dap_mode"] = "css" { set menu_index to 1. }
+    if assent_dap_mode_menu:index <> menu_index { set assent_dap_mode_menu:index to menu_index. }
+    if inputs:haskey("abort_display") { ascent_recovery_render(inputs). return. }
+    if ascent_recovery_panel:visible { ascent_recovery_panel:hide(). ascent_display_flight:show(). }
+
+    local page_name is inputs["page"].
+    if page_name <> ascent_marked_page { ascent_page_select(page_name). }
     set ascent_display_elapsed:text to "T+ "+ascent_display_clock(inputs["elapsed"]).
-    pos_gui_update_annunciators(ascent_display_annunciators).
-    set ascent_display_status:text to inputs["health"].
-    set ascent_display_status:style:textcolor to pos_gui_colour("live").
-    if inputs["health"] = "TRACKING - steering within 5 deg / progress observed" or
-       inputs["health"] = "COAST / ALIGN - waiting for insertion window" {
-        set ascent_display_status:style:textcolor to pos_gui_colour("caption").
-    }
-    local phase_names is lex("launch","TAKEOFF","rotate","ROTATE","ascent_alignment","ALIGN ASCENT HEADING",
-        "speed_build","SPEED BUILD","high_altitude_climb","HIGH-ALTITUDE CLIMB","nerv_assist","NERV ASSIST",
-        "closed_cycle_climb","CLOSED-CYCLE CLIMB","apoapsis_build","NERV APOAPSIS BUILD",
-        "coast_align","COAST / ALIGN","insert","INSERTION BURN","complete","INSERTION COMPLETE").
-    local phase_text is inputs["phase"].
-    if phase_names:haskey(inputs["phase"]) { set phase_text to phase_names[inputs["phase"]]. }
-    set ascent_display_phase:text to "<b>"+phase_text+"</b>".
-    local rapier_text is "OFF".
-    local nerv_text is "OFF".
-    if inputs["rapiers"] { set rapier_text to inputs["rapier_mode"]. }
-    if inputs["nervs"] { set nerv_text to "ON". }
-    set ascent_display_engines:text to "RAPIER: "+rapier_text+" / NERV: "+nerv_text.
-    set ascent_display_target:text to "Target: "+round(inputs["target_ap"]/1000,1)+" x "+
+    set ascent_display_target:text to round(inputs["target_ap"]/1000,1)+" x "+
         round(inputs["target_pe"]/1000,1)+" km / "+round(inputs["target_inc"],1)+" deg".
-    local menu_mode is "OFF".
-    if inputs["dap_mode"] = "auto" or inputs["dap_mode"] = "AUTO" { set menu_mode to "AUTO". }
-    if inputs["dap_mode"] = "css" or inputs["dap_mode"] = "CSS" { set menu_mode to "CSS". }
-    if menu_mode = "AUTO" { set assent_dap_mode_menu:index to 0. }
-    if menu_mode = "CSS" { set assent_dap_mode_menu:index to 1. }
-    if menu_mode = "OFF" { set assent_dap_mode_menu:index to 2. }
-    set ascent_display_view_row:visible to not inputs:haskey("abort_display").
-    set ascent_display_pages:visible to not inputs:haskey("abort_display").
-    if inputs:haskey("abort_display") {
-        ascent_display_overview:hide(). ascent_display_readouts:hide().
-        // Recovery has its own longer footer; retain its natural wrapping.
-        set ascent_display_footer:style:height to 0.
-        set ascent_display_footer:style:wordwrap to true.
-        ascent_recovery_render(inputs). return.
+    pos_gui_update_annunciators(ascent_display_annunciators).
+    if ascent_display_status:text <> inputs["health"] {
+        set ascent_display_status:text to inputs["health"].
+        local health_colour is "live".
+        if inputs["health"]:startswith("CHECK") or inputs["health"]:startswith("PROTECTION") { set health_colour to "command". }
+        set ascent_display_status:style:textcolor to pos_gui_colour(health_colour).
     }
-    ascent_display_select_view().
-    set ascent_recovery_panel:visible to false.
-    set ascent_display_columns["box"]:visible to true.
-    local air_page is inputs["page"] = "ASCENT 1 / 2".
-    local orbit_page is inputs["page"] = "ASCENT 2 / 2".
-    local plot_page is air_page or orbit_page.
-    local circ_page is inputs["page"] = "CIRC".
-    local takeoff_page is inputs["page"] = "TAKEOFF".
-    // The takeoff overview includes the runway strip below the speed bar.
-    // Reserve enough room for it and the data lines before the footer.
-    set ascent_display_pages:style:height to 264.
-    if takeoff_page { set ascent_display_pages:style:height to 330. }
-    set ascent_display_chart:visible to plot_page.
-    set ascent_display_overview_data:visible to true.
-    set ascent_display_overview_data:style:width to 640.
-    if plot_page { set ascent_display_overview_data:style:width to 210. }
-    set ascent_display_hero:visible to not plot_page.
-    set ascent_display_summary:visible to plot_page.
-    local chart_kind is "air". if orbit_page { set chart_kind to "orbit". }
-    if chart_kind <> ascent_display_chart_kind {
-        if chart_kind = "orbit" { set ascent_display_chart:style:bg to "Libraries/gui_images/ascent_orbit_compact.png". }
-        else { set ascent_display_chart:style:bg to "Libraries/gui_images/ascent_climb_compact.png". }
-        set ascent_display_chart_kind to chart_kind.
+    local phase_text is inputs["phase"].
+    if ascent_phase_names:haskey(phase_text) { set phase_text to ascent_phase_names[phase_text]. }
+    set ascent_display_phase:text to phase_text.
+    local rapier_text is "OFF". if inputs["rapiers"] { set rapier_text to inputs["rapier_mode"]. }
+    local nerv_text is "OFF". if inputs["nervs"] { set nerv_text to "ON". }
+    set ascent_display_engines:text to "RAPIER "+rapier_text+" / NERV "+nerv_text+char(10)+
+        "THROTTLE "+round(inputs["throttle"]*100)+" %".
+    local steering_text is "STEER ERROR --".
+    if inputs["command_valid"] { set steering_text to "STEER ERROR "+round(inputs["attitude_error"],1)+" deg". }
+    set ascent_display_steering:text to steering_text.
+    set ascent_display_footer:text to "DAP "+inputs["dap_mode"].
+
+    local altitude_goal is "--".
+    local speed_goal is "--".
+    if inputs["phase"] = "high_altitude_climb" {
+        set altitude_goal to round(inputs["climb_alt"]/1000,1)+" km".
+        set speed_goal to round(inputs["climb_speed"])+" m/s".
     }
-    for orbit_field in list("Apoapsis","Periapsis","Inclination") {
-        set ascent_display_rows[orbit_field]["box"]:visible to circ_page.
+    if page_name = "TAKEOFF" { ascent_page_row(0,round(inputs["altitude"])+" m"). }
+    else { ascent_page_row(0,round(inputs["altitude"]/1000,1)+" km",altitude_goal). }
+    ascent_page_row(2,round(inputs["vertical_speed"],1)+" m/s").
+    local ap_text is "OPEN".
+    local pe_text is "OPEN".
+    if inputs["orbit_valid"] {
+        set ap_text to round(inputs["apoapsis"]/1000,1)+" km".
+        set pe_text to round(inputs["periapsis"]/1000,1)+" km".
     }
-    for flight_field in list("Altitude / ASL","Speed","Vertical speed","Pitch","Heading") {
-        set ascent_display_rows[flight_field]["box"]:visible to not circ_page.
-    }
-    set ascent_display_rows["Est. stop distance"]["box"]:visible to takeoff_page.
-    ascent_display_value("Est. stop distance","-- (outside calibration)").
-    if inputs["stop_reference_valid"] {
-        ascent_display_value("Est. stop distance",round(inputs["stop_reference_m"])+" m","Surface-speed reference").
-    }
-    set ascent_display_columns["now"]:text to "NOW".
-    set ascent_display_columns["caption"]:text to "FLIGHT".
-    set ascent_display_columns["goal"]:text to "COMMAND".
-    if air_page { set ascent_display_columns["goal"]:text to "PLAN / COMMAND". }
-    if circ_page {
-        set ascent_display_columns["caption"]:text to "ORBIT".
-        set ascent_display_columns["goal"]:text to "TARGET".
-    }
-    local vehicle_point is ascent_display_point(inputs["altitude"],inputs["airspeed"]).
-    if orbit_page {
-        set vehicle_point to ascent_display_orbit_point(inputs["altitude"],0).
-        if inputs:haskey("orbit_speed") { set vehicle_point to ascent_display_orbit_point(inputs["altitude"],inputs["orbit_speed"]). }
-    }
-    local goal_point is ascent_display_point(inputs["climb_alt"],inputs["climb_speed"]).
-    ascent_display_place(ascent_display_vehicle,vehicle_point,"none",0,420/640).
-    // The climb aimpoint does not apply during takeoff or NERV assist.
-    set goal_point["visible"] to goal_point["visible"] and air_page and inputs["phase"] = "high_altitude_climb".
-    ascent_display_place(ascent_display_goal,goal_point,ascent_display_vehicle,vehicle_point["y"],420/640).
-    if ascent_display_overview:visible {
-        local overview_apoapsis is "OPEN".
-        if inputs["orbit_valid"] { set overview_apoapsis to round(inputs["apoapsis"]/1000,1)+" km". }
-        local overview_separator is "  |  ".
-        if plot_page { set overview_separator to char(10). }
-        local overview_speed is "SPD  "+round(inputs["airspeed"])+" m/s".
-        if orbit_page {
-            set overview_speed to "ORB  --".
-            if inputs:haskey("orbit_speed") { set overview_speed to "ORB  "+round(inputs["orbit_speed"])+" m/s". }
-        }
-        set ascent_display_overview_data:text to "ALT  "+round(inputs["altitude"]/1000,1)+" km"+overview_separator+
-            overview_speed+overview_separator+
-            "V/S  "+round(inputs["vertical_speed"],1)+" m/s"+char(10)+
-            "PITCH  "+round(inputs["pitch"],1)+" deg"+overview_separator+
-            "HDG  "+round(inputs["heading"],1)+" deg"+overview_separator+
-            "AP  "+overview_apoapsis.
-    }
-    ascent_display_value("Altitude / ASL",round(inputs["altitude"]/1000,1)+" km").
-    set ascent_display_rows["Speed"]["caption"]:text to "Surface speed".
-    ascent_display_value("Speed",round(inputs["surface_speed"])+" m/s").
-    if air_page or takeoff_page {
-        set ascent_display_rows["Speed"]["caption"]:text to "Airspeed".
-        ascent_display_value("Speed",round(inputs["airspeed"])+" m/s").
-    }
-    ascent_display_value("Vertical speed",round(inputs["vertical_speed"],1)+" m/s").
-    ascent_display_value("Pitch",round(inputs["pitch"],1)+" deg").
-    ascent_display_value("Heading",round(inputs["heading"],1)+" deg").
-    if inputs["command_kind"] = "angles" {
-        ascent_display_value("Pitch",round(inputs["pitch"],1)+" deg",round(inputs["pitch_command"],1)+" deg").
-        ascent_display_value("Heading",round(inputs["heading"],1)+" deg",round(inputs["heading_command"],1)+" deg").
-    }
-    ascent_display_value("Apoapsis",round(inputs["apoapsis"]/1000,1)+" km",round(inputs["target_ap"]/1000,1)+" km").
-    ascent_display_value("Periapsis",round(inputs["periapsis"]/1000,1)+" km",round(inputs["target_pe"]/1000,1)+" km").
-    ascent_display_value("Inclination",round(inputs["inclination"],1)+" deg",round(inputs["target_inc"],1)+" deg").
-    local next_text is "Next: follow active recovery guidance".
-    local summary_text is "Apoapsis cutoff: "+round(inputs["cutoff_ap"]/1000,1)+" km | remaining "+
-        round(max(0,inputs["cutoff_ap"]-inputs["apoapsis"])/1000,1)+" km".
-    if air_page or takeoff_page {
-        set summary_text to "Amber triangle: vehicle / green square: climb aimpoint".
-        if not vehicle_point["visible"] { set summary_text to "Vehicle outside chart - use numeric readouts". }
-        if inputs["phase"] = "launch" { set next_text to "Next: rotate at "+AVES["Speed"]["Rotate"]+" m/s airspeed". }
-        if inputs["phase"] = "rotate" { set next_text to "Next: clear runway, then align / build speed". }
-        if inputs["phase"] = "ascent_alignment" { set next_text to "Next: align ascent heading, then build speed". }
-        if inputs["phase"] = "speed_build" { set next_text to "Next: climb at "+AVES["Ascent"]["speed_build_target"]+" m/s OR "+round(inputs["climb_alt"]/1000,1)+" km". }
-        if inputs["phase"] = "high_altitude_climb" {
-            set next_text to "Next: NERV on at "+round(inputs["climb_alt"]/1000,1)+" km ("+
-                round(max(0,inputs["climb_alt"]-inputs["altitude"])/1000,1)+" km remaining)".
-            ascent_display_value("Altitude / ASL",round(inputs["altitude"]/1000,1)+" km","PLAN: "+round(inputs["climb_alt"]/1000,1)+" km").
-            ascent_display_value("Speed",round(inputs["airspeed"])+" m/s air","PLAN: "+round(inputs["climb_speed"])+" m/s").
-        }
-        if inputs["phase"] = "nerv_assist" { set next_text to "Next: closed cycle above "+round(AVES["Ascent"]["closed_cycle_min_altitude"]/1000,1)+" km when speed gain falls". }
-        if inputs["phase"] = "rendezvous_window" { set next_text to "Next: wait for rendezvous launch window". }
+    local summary_text is "".
+    local next_text is "NEXT: ".
+    if page_name = "CIRC" {
+        ascent_page_row(1,ascent_orbit_speed_text(inputs)).
+        ascent_page_row(3,ap_text,round(inputs["target_ap"]/1000,1)+" km").
+        ascent_page_row(4,pe_text,round(inputs["target_pe"]/1000,1)+" km").
+        ascent_page_row(5,round(inputs["inclination"],2)+" deg",round(inputs["target_inc"],2)+" deg").
+        local eta_text is "--". if inputs["orbit_valid"] { set eta_text to round(inputs["eta_apoapsis"])+" s". }
+        ascent_page_row(6,eta_text).
+        ascent_render_insertion(inputs).
+        set summary_text to "Amber pointer now / green square target / gauges in percent of the target".
+        if inputs["phase"] = "insert" { set next_text to next_text+"Raise periapsis to the target". }
+        else { set next_text to next_text+"Align and coast to the insertion window". }
     } else {
-        if orbit_page and not vehicle_point["visible"] { set summary_text to "Vehicle outside chart - use numeric readouts". }
-        if inputs["phase"] = "closed_cycle_climb" {
-            set next_text to "Next: RAPIER cutoff above "+round(AVES["Ascent"]["rapier_cutoff_apoapsis"]/1000,1)+" km apoapsis".
+        local pitch_goal is "--".
+        local heading_goal is "--".
+        if inputs["command_kind"] = "angles" {
+            set pitch_goal to round(inputs["pitch_command"],1)+" deg".
+            set heading_goal to round(inputs["heading_command"],1)+" deg".
         }
-        if inputs["phase"] = "apoapsis_build" { set next_text to "Next: cutoff above "+round(inputs["cutoff_ap"]/1000,1)+" km apoapsis, then insertion". }
-    }
-    if circ_page {
-        set summary_text to "ETA apoapsis: "+round(inputs["eta_apoapsis"],1)+" s | burn estimate: --".
-        if inputs["burn_seconds"] >= 0 {
-            set summary_text to "ETA apoapsis: "+round(inputs["eta_apoapsis"],1)+" s | burn estimate: "+round(inputs["burn_seconds"],1)+" s".
+        ascent_page_row(3,round(inputs["pitch"],1)+" deg",pitch_goal).
+        ascent_page_row(4,round(inputs["heading"],1)+" deg",heading_goal).
+        if page_name = "TAKEOFF" {
+            ascent_page_row(1,round(inputs["airspeed"],1)+" m/s",round(inputs["vr_speed"])+" m/s").
+            ascent_render_takeoff(inputs).
+            set summary_text to "Bar surface speed / strip from the start of the roll / light mark predicted stop".
+            if inputs["phase"] = "launch" { set next_text to next_text+"Rotate at "+round(inputs["vr_speed"])+" m/s airspeed". }
+            if inputs["phase"] = "rotate" { set next_text to next_text+"Clear the runway, then align and build speed". }
+            if inputs["phase"] = "rendezvous_window" { set next_text to next_text+"Wait for the rendezvous launch window". }
+        } else {
+            local vehicle_point is 0.
+            local ap_goal is "--".
+            if page_name = "ASCENT 1 / 2" {
+                ascent_page_row(1,round(inputs["airspeed"])+" m/s",speed_goal).
+                ascent_page_row(6,round(inputs["downrange"]/1000,1)+" km").
+                set vehicle_point to ascent_display_point(inputs["altitude"],inputs["airspeed"]).
+                // The climb aimpoint applies to one phase only.
+                local goal_point is ascent_display_point(inputs["climb_alt"],inputs["climb_speed"]).
+                set goal_point["visible"] to goal_point["visible"] and inputs["phase"] = "high_altitude_climb".
+                ascent_display_place(ascent_display_goal,goal_point).
+                set summary_text to "Green line logged climbs from KSC 09 / square climb aimpoint".
+                if inputs["phase"] = "ascent_alignment" { set next_text to next_text+"Align the ascent heading, then build speed". }
+                if inputs["phase"] = "speed_build" {
+                    set next_text to next_text+"Climb at "+AVES["Ascent"]["speed_build_target"]+" m/s or "+round(inputs["climb_alt"]/1000,1)+" km".
+                }
+                if inputs["phase"] = "high_altitude_climb" {
+                    set next_text to next_text+"NERV on at "+round(inputs["climb_alt"]/1000,1)+" km / "+
+                        round(max(0,inputs["climb_alt"]-inputs["altitude"])/1000,1)+" km to go".
+                }
+                if inputs["phase"] = "nerv_assist" {
+                    set next_text to next_text+"Closed cycle above "+round(AVES["Ascent"]["closed_cycle_min_altitude"]/1000,1)+
+                        " km when speed gain falls".
+                }
+            } else {
+                ascent_page_row(1,ascent_orbit_speed_text(inputs)).
+                ascent_page_row(6,pe_text,round(inputs["target_pe"]/1000,1)+" km").
+                local orbit_speed is -1. if inputs:haskey("orbit_speed") { set orbit_speed to inputs["orbit_speed"]. }
+                set vehicle_point to ascent_display_orbit_point(inputs["altitude"],orbit_speed).
+                set summary_text to "Green line logged climbs from KSC 09, due east".
+                local cutoff_apoapsis is inputs["cutoff_ap"].
+                if inputs["phase"] = "closed_cycle_climb" {
+                    set cutoff_apoapsis to AVES["Ascent"]["rapier_cutoff_apoapsis"].
+                    set next_text to next_text+"RAPIER cutoff".
+                } else { set next_text to next_text+"Engine cutoff, then insertion". }
+                set ap_goal to round(cutoff_apoapsis/1000,1)+" km".
+                if inputs["orbit_valid"] {
+                    set next_text to next_text+" / apoapsis "+round(max(0,cutoff_apoapsis-inputs["apoapsis"])/1000,1)+" km to go".
+                }
+            }
+            ascent_page_row(5,ap_text,ap_goal).
+            ascent_display_place(ascent_display_vehicle,vehicle_point).
+            if not vehicle_point["visible"] { set summary_text to "Vehicle outside chart / use the numbers". }
         }
-        set next_text to "Next: align and coast to the insertion window".
-        if inputs["phase"] = "insert" { set next_text to "Next: raise periapsis; monitor actual versus requested orbit". }
     }
-    if not inputs["orbit_valid"] {
-        set summary_text to "Open trajectory - apoapsis, periapsis and ETA unavailable".
-        ascent_display_value("Apoapsis","OPEN","GOAL: "+round(inputs["target_ap"]/1000,1)+" km").
-        ascent_display_value("Periapsis","OPEN","GOAL: "+round(inputs["target_pe"]/1000,1)+" km").
-    }
-    if inputs["recovery"] { set next_text to "Recovery: "+inputs["phase"]+" | "+Lastest_status. }
-    if inputs["finished"] { set next_text to "Outcome: "+inputs["outcome"]+" | inspect final orbit errors above". }
-    ascent_display_update_hero(inputs).
+    if inputs["recovery"] { set next_text to "RECOVERY: "+inputs["phase"]+" / "+Lastest_status. }
+    if inputs["finished"] { set next_text to "OUTCOME: "+inputs["outcome"]. }
     set ascent_display_summary:text to summary_text.
     set ascent_display_next:text to next_text.
-    // Reserve two explicit lines rather than relying on Unity's auto-height.
-    set ascent_display_footer:style:height to 34.
-    set ascent_display_footer:style:wordwrap to false.
-    local error_text is "--".
-    if inputs["command_valid"] { set error_text to round(inputs["attitude_error"],1)+" deg ("+inputs["command_kind"]+")". }
-    set ascent_display_footer:text to "THR "+round(inputs["throttle"]*100)+"% | RAPIER "+inputs["rapier_mode"]+
-        " "+ascent_display_onoff(inputs["rapiers"])+" | NERV "+ascent_display_onoff(inputs["nervs"])+
-        " | downrange "+round(inputs["downrange"]/1000,1)+" km"+char(10)+"steering error "+error_text+
-        " | sample UT "+round(inputs["ut"],1).
+}
+
+function ascent_orbit_speed_text {
+    parameter sample.
+    if sample:haskey("orbit_speed") { return round(sample["orbit_speed"])+" m/s". }
+    return "--".
 }

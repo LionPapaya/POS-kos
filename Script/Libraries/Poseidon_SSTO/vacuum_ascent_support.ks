@@ -9,18 +9,19 @@ RUNONCEPATH("0:/Libraries/Poseidon_SSTO/node_executor.ks").
 function vacuum_ascent_target_input {
     parameter ascent_config.
     local result is lex("valid",false,"altitude",0,"inclination",0,"heading",0,"node",-1,"use_target",false).
-    local dialog is pos_gui_new(460).
+    local dialog is pos_gui_new(520).
     pos_gui_title(dialog,"Vacuum ascent target orbit").
-    local altitude_row is pos_gui_row(dialog,"Circular orbit altitude (m)",260).
+    local altitude_row is pos_gui_row(dialog,"Circular orbit altitude (m)",310).
     local altitude_field is altitude_row["row"]:addtextfield(ascent_config["default_orbit_altitude"]:tostring).
-    local inclination_row is pos_gui_row(dialog,"Inclination (degrees, 0..180)",260).
+    local inclination_row is pos_gui_row(dialog,"Inclination (degrees, 0..180)",310).
     local inclination_field is inclination_row["row"]:addtextfield(ascent_config["default_inclination"]:tostring).
     // The orbital plane is flown in a closed loop, so it can be any plane: an inclination, an
     // inclination with a node (the launch waits for the site to pass under it) or the plane of
     // the current target.
-    local node_row is pos_gui_row(dialog,"Ascending node (deg, blank = launch now)",260).
+    local node_row is pos_gui_row(dialog,"Ascending node (deg, blank = launch now)",310).
     local node_field is node_row["row"]:addtextfield("").
     local target_box is pos_gui_checkbox(dialog,"Match the plane of the current target",false).
+    set target_box:style:width to 340.
     if not hastarget { set target_box:enabled to false. }
     pos_gui_note(dialog,"A node or a target plane makes the craft wait on the ground for the launch window.").
     local message is pos_gui_message(dialog).

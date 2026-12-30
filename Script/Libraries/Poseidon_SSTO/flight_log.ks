@@ -855,6 +855,10 @@ function flight_log_entry_solver_result {
         set detail to detail + "|best_endpoint_miss_m=" + round(result["best_endpoint_miss"],1) +
             "|best_endpoint_bank=" + round(result["best_endpoint_bank"],2).
     }
+    if result:haskey("final_state") {
+        set detail to detail + "|end_altitude=" + round(result["final_state"]["altitude"]) +
+            "|end_speed=" + round(result["final_state"]["surfvel"]:mag).
+    }
     flight_log_event("entry_solver",detail).
 }
 
@@ -920,6 +924,14 @@ function flight_log_entry_display_path {
             "|energy_max="+round(path_result["energy_max"],1).
     }
     flight_log_event("entry_display_path",detail).
+}
+
+// The heat behind the coloured dots: once per finished forecast, to compare with the heat model on the same flight.
+function flight_log_entry_heat_path {
+    parameter forecast.
+    if POS_LOG_LEVEL < 1 { return. }
+    flight_log_event("entry_heat_path","peak="+round(forecast["peak"],3)+"|part="+forecast["part"]+
+        "|height="+round(forecast["height"])+"|seconds="+round(forecast["seconds"])+"|now="+round(heat_state["level"],3)).
 }
 
 // Capture values produced by the live entry controller.  For medium this runs

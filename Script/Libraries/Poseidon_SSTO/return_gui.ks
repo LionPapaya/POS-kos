@@ -118,7 +118,7 @@ function create_reentry_gui {
     }
 
     // Symbols, back to front.
-    global return_entry_dots is return_symbols("entry_path_dot",2,16).
+    global return_entry_dots is return_symbols("entry_dot_ok",4,16).
     global traj_disp_prediction_path is list().
     for prediction_dot in return_entry_dots { traj_disp_prediction_path:add(prediction_dot["label"]). }
     global return_track_dots is return_symbols("page_dot_trail",2,12).
@@ -148,7 +148,7 @@ function create_reentry_gui {
     global return_stop_marker is return_symbol("return_stop_marker",3,44).
     global return_side_bug is return_symbol("poseidon_side",24,6).
     global traj_disp_ssto is return_side_bug["label"].
-    global return_dart_bug is return_symbol("ascent_vehicle",12,12).
+    global return_runway_bug is return_symbol("ssto_plan/90",32,32).
     global return_plan_bug is return_symbol("ssto_plan/0",32,32).
 
     global return_display_state is lex("next_update",-1,"mode","","track",list(),
@@ -157,9 +157,15 @@ function create_reentry_gui {
         "stop_model_valid",false,"stop_model_distance",0,
         "stop_shown_source","none","stop_shown_distance",0,"stop_shown_margin",0,
         "guidance_state","SETUP","cross_track",0,"glideslope_error",0,"runway_remaining",0,
-        "angular_valid",false,"gl_angle",0,"gs_angle",0,"row_group","","alert",false,"field","").
+        "angular_valid",false,"gl_angle",0,"gs_angle",0,"row_group","","alert",false,"field","","chart_follow_at",-1).
     // Kept between redraws. "energies" belongs to the entry dots now drawn.
     global return_entry_cache is lex("key","","energies",list(),"passed",0).
+    for prediction_dot in return_entry_dots { prediction_dot:add("heat","ok"). }
+    // "points" and "levels" are the last finished heat forecast, "trace" is the path being worked on.
+    global return_entry_heat is lex("points",list(),"levels",list(),"trace",list(),"trace_key",0,"index",0,
+        "new_levels",list(),"forecast",lex()).
+    // Bank lines of the charts shown before a plan has picked its own.
+    global return_entry_suffix is entry_chart_lines().
     global return_team_map is lex("ring",-1,"metres",1,"slot",0,"oldest",0).
     global return_team_path is lex("stage","idle","key","","next_start",-1,"next_step",-1,
         "fixes",list(),"leg",0,"dot",0,"along",0,"cross",0,"heading",0,"flown",0,
@@ -340,6 +346,7 @@ function return_show_field {
     if not same_page {
         pos_page_hide_all(return_page).
         set return_entry_cache["key"] to "".
+        set return_entry_heat["trace"] to list().
         set return_team_map["ring"] to -1.
         set return_team_path["stage"] to "idle". set return_team_path["key"] to "".
         set return_vertical_frame["key"] to "".
@@ -398,12 +405,75 @@ function return_entry_path {
         for dot_index in range(energies:length,16) { pos_page_hide(return_entry_dots[dot_index]). }
         set return_entry_cache["energies"] to energies.
         set return_entry_cache["passed"] to 0.
+        if path_valid { return_entry_heat_start(return_get(inputs,"prediction_trace",list())). }
+        else { set return_entry_heat["levels"] to list(). set return_entry_heat["trace"] to list(). }
+        return_entry_heat_paint().
     }
     local energies is return_entry_cache["energies"].
     until return_entry_cache["passed"] >= energies:length or
         energies[return_entry_cache["passed"]] <= energy_height {
         pos_page_hide(return_entry_dots[return_entry_cache["passed"]]).
         set return_entry_cache["passed"] to return_entry_cache["passed"]+1.
+    }
+}
+
+// The heat of the dots. One sample of the predicted path at a time, between the paints: the 16 steps of a forecast
+// take a fifth of a second of the processor. Until it is done, the dots keep the colours of the last one.
+function return_entry_heat_start {
+    parameter trace.
+    if trace:length < 2 { return. }
+    local trace_key is trace[0]["energy"]+trace[trace:length-1]["range"].
+    if trace_key = return_entry_heat["trace_key"] and return_entry_heat["trace"]:length > 0 { return. }
+    set return_entry_heat["trace_key"] to trace_key.
+    set return_entry_heat["trace"] to trace.
+    set return_entry_heat["index"] to 0.
+}
+
+function return_entry_heat_step {
+    local trace is return_entry_heat["trace"].
+    local sample_index is return_entry_heat["index"].
+    set return_entry_heat["index"] to sample_index+1.
+    if sample_index = 0 {
+        // From the temperatures of this moment. Shut airbrakes never lead: leave them out.
+        local forecast is heat_forecast_new().
+        if forecast["temps"]:haskey("airbrake") { forecast["temps"]:remove("airbrake"). }
+        set return_entry_heat["forecast"] to forecast.
+        set return_entry_heat["new_levels"] to list(heat_state["level"]).
+        return.
+    }
+    local sample is trace[sample_index].
+    heat_forecast_add(return_entry_heat["forecast"],sample["height"],sample["speed"],AVES["EGAOA"](sample["height"]),
+        max(0.1,sample["time"]-trace[sample_index-1]["time"])).
+    return_entry_heat["new_levels"]:add(return_entry_heat["forecast"]["level"]).
+    if sample_index < trace:length-1 { return. }
+    set return_entry_heat["points"] to trace.
+    set return_entry_heat["levels"] to return_entry_heat["new_levels"].
+    return_entry_heat_paint().
+    flight_log_entry_heat_path(return_entry_heat["forecast"]).
+}
+
+// Colour the dots still ahead. Both lists run down in energy, so one pass is enough.
+function return_entry_heat_paint {
+    local points is return_entry_heat["points"].
+    local levels is return_entry_heat["levels"].
+    local energies is return_entry_cache["energies"].
+    local cursor is 1.
+    for dot_index in range(return_entry_cache["passed"],energies:length) {
+        local heat_name is "ok".
+        if levels:length > 1 {
+            local dot_energy is energies[dot_index].
+            until cursor >= levels:length-1 or points[cursor]["energy"] <= dot_energy { set cursor to cursor+1. }
+            local energy_above is points[cursor-1]["energy"].
+            local fraction is max(0,min(1,(energy_above-dot_energy)/max(1,energy_above-points[cursor]["energy"]))).
+            local level is levels[cursor-1]+(levels[cursor]-levels[cursor-1])*fraction.
+            if level >= heat_config["warn"] { set heat_name to "hot". }
+            else if level >= heat_config["watch"] { set heat_name to "warm". }
+        }
+        local prediction_dot is return_entry_dots[dot_index].
+        if prediction_dot["heat"] <> heat_name {
+            set prediction_dot["heat"] to heat_name.
+            set prediction_dot["label"]:image to "Libraries/gui_images/entry_dot_"+heat_name+".png".
+        }
     }
 }
 
@@ -430,7 +500,7 @@ function return_render_entry {
         return.
     }
     if page:haskey("image") { return_show_field(page["image"]). }
-    else { return_show_field("return_entry_"+page["number"]). }
+    else { return_show_field("return_entry_"+page["number"]+return_entry_suffix). }
     set return_title:text to "ENTRY GUIDANCE".
     set return_state_label:text to "PLANNING / WAITING".
     set return_detail:text to "Waiting for a converged entry plan".
@@ -466,10 +536,22 @@ function return_render_entry {
         // The bug is 24 px wide; the plot leaves room for half of it at either end.
         pos_page_move(return_side_bug,vehicle_xy["x"],vehicle_xy["y"]).
     } else { pos_page_hide(return_side_bug). }
-    set return_legend:text to "Historical reference and bounds / prediction dots / amber vehicle".
+    local lines_name is "Eastbound".
+    if return_display_state["field"]:contains("_polar") { set lines_name to "Polar". }
+    else if return_display_state["field"]:contains("_west") { set lines_name to "Westbound". }
+    if return_display_state["field"]:contains("_high") { set lines_name to lines_name+" high-orbit". }
+    set lines_name to lines_name+" bank lines".
+    if page["energy_min"] < 210000 and lines_name:contains("high-orbit") { set lines_name to "High orbit, no bank lines". }
+    set return_legend:text to lines_name+" / dots amber above 80 %, red above 90 % of a heat limit".
     if off_scale {
         set return_legend:text to "Vehicle off-scale / "+round(energy_height/1000,1)+" km energy height / "+
             round(inputs["range_remaining"]/1000,1)+" km to TEAM".
+        if defined entry_chart_selection and time:seconds >= return_display_state["chart_follow_at"] {
+            set return_display_state["chart_follow_at"] to time:seconds+10.
+            if entry_chart_follow(entry_chart_selection,page["number"]-1,energy_height,inputs["range_remaining"]) {
+                flight_log_entry_charts(entry_chart_selection["pages"]).
+            }
+        }
     } else if page:haskey("fits") and not page["fits"] {
         set return_legend:text to "Chart catalog exceeded / vehicle or prediction may be off-scale".
     }
@@ -653,6 +735,9 @@ function return_display_work {
     } else if return_display_state["field"] = "page_team_vertical" and return_vertical_frame["next_dot"] < 25 {
         set return_team_path["next_step"] to time:seconds+0.2.
         return_vertical_reference(5).
+    } else if return_entry_heat["index"] < return_entry_heat["trace"]:length {
+        set return_team_path["next_step"] to time:seconds+0.2.
+        return_entry_heat_step().
     }
 }
 
@@ -902,7 +987,7 @@ function return_render_rollout {
     local runway_scale is max(1,runway_length).
     // The strip runs from 36 to 410 px in the field.
     local vehicle_x is 36+min(1.05,max(-0.05,-geometry["along_track"]/runway_scale))*374.
-    pos_page_move(return_dart_bug,return_field_x+vehicle_x,return_field_y+146).
+    pos_page_move(return_runway_bug,return_field_x+vehicle_x,return_field_y+146).
     local stop_drawn is false.
     if return_display_state["stop_shown_source"] <> "none" {
         set return_state_label:text to round(return_display_state["stop_shown_margin"])+" m".
@@ -936,7 +1021,7 @@ function return_render_rollout {
     if return_display_state["stop_shown_source"] = "log_model" {
         return_value("Est. stop distance",round(return_display_state["stop_shown_distance"])+" m","LOGGED STOPS").
     }
-    set return_legend:text to "Amber vehicle / light green stop marker / full strip = "+round(runway_length)+" m".
+    set return_legend:text to "Aircraft on the runway / light green stop marker / full strip = "+round(runway_length)+" m".
     set return_next:text to "NEXT: Full stop".
 }
 

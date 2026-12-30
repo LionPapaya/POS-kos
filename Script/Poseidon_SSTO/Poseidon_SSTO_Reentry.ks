@@ -522,7 +522,7 @@ until running = false{
                     local prediction_start_time is time:seconds.
                     local prediction_deadline is prediction_start_time+2.
                     flight_log_event("entry_prediction_started","altitude="+round(ship:altitude,1)+
-                        "|bank="+entry_predictive_bank+"|budget_s=2").
+                        "|bank="+entry_predictive_bank+"|budget_s=2|arrival_speed="+AVES["EntryHandoff"]["arrival_airspeed"]).
                     // Apply the converged command before any yielding calculation.
                     if entry_turnside = "right" {
                         set dap["aoa"]["target_bank"] to -entry_predictive_bank.
@@ -538,6 +538,8 @@ until running = false{
                     local prediction_radius is BODY:radius.
                     local prediction_angularvel is BODY:angularvel.
                     local prediction_mass is SHIP:MASS.
+                    // Range at the target altitude alone let fast entries over the gate at 1580 m/s (flight 1128).
+                    local prediction_arrival_speed is entry_arrival_speed().
                     local prediction_authority is AVES["EG_am_range"].
                     local prediction_minimum_bank is max(0,entry_predictive_plan_bank-prediction_authority).
                     local prediction_maximum_bank is min(90,entry_predictive_plan_bank+prediction_authority).
@@ -549,14 +551,14 @@ until running = false{
                         Team_interface["target_altitude"],Team_interface["target_latlng"],AVES["simulation"]["timestep"],
                         prediction_mu,prediction_radius,prediction_angularvel,prediction_mass,
                         SHIP:FACING:FOREVECTOR:NORMALIZED,SHIP:FACING:TOPVECTOR:NORMALIZED,
-                        VCRS(SHIP:FACING:TOPVECTOR:NORMALIZED,SHIP:FACING:FOREVECTOR:NORMALIZED):NORMALIZED,true,prediction_deadline
+                        VCRS(SHIP:FACING:TOPVECTOR:NORMALIZED,SHIP:FACING:FOREVECTOR:NORMALIZED):NORMALIZED,true,prediction_deadline,prediction_arrival_speed
                     ).
                     local prediction_high is sim_with_bank(
                         clone_simstate(prediction_start),entry_predictive_upper_bank,
                         Team_interface["target_altitude"],Team_interface["target_latlng"],AVES["simulation"]["timestep"],
                         prediction_mu,prediction_radius,prediction_angularvel,prediction_mass,
                         SHIP:FACING:FOREVECTOR:NORMALIZED,SHIP:FACING:TOPVECTOR:NORMALIZED,
-                        VCRS(SHIP:FACING:TOPVECTOR:NORMALIZED,SHIP:FACING:FOREVECTOR:NORMALIZED):NORMALIZED,true,prediction_deadline
+                        VCRS(SHIP:FACING:TOPVECTOR:NORMALIZED,SHIP:FACING:FOREVECTOR:NORMALIZED):NORMALIZED,true,prediction_deadline,prediction_arrival_speed
                     ).
                     set entry_predictive_lower_miss to entry_team_box_miss(
                         prediction_low["final_state"],Team_interface["target_latlng"],Team_interface["team_interface_box"]
@@ -564,11 +566,13 @@ until running = false{
                     set entry_predictive_upper_miss to entry_team_box_miss(
                         prediction_high["final_state"],Team_interface["target_latlng"],Team_interface["team_interface_box"]
                     ).
-                    set entry_predictive_lower_range_error to entry_predictive_range_error(
-                        prediction_start["latlong"],prediction_low["final_state"]["latlong"],Team_interface["target_latlng"]
+                    set entry_predictive_lower_range_error to entry_arrival_range_error(
+                        prediction_start["latlong"],prediction_low,Team_interface["target_latlng"],
+                        Team_interface["target_altitude"],prediction_arrival_speed
                     ).
-                    set entry_predictive_upper_range_error to entry_predictive_range_error(
-                        prediction_start["latlong"],prediction_high["final_state"]["latlong"],Team_interface["target_latlng"]
+                    set entry_predictive_upper_range_error to entry_arrival_range_error(
+                        prediction_start["latlong"],prediction_high,Team_interface["target_latlng"],
+                        Team_interface["target_altitude"],prediction_arrival_speed
                     ).
                     local prediction_command is entry_predictive_bank_command(
                         entry_predictive_bank,entry_predictive_lower_bank,entry_predictive_lower_range_error,
@@ -580,6 +584,8 @@ until running = false{
                     set entry_predictive_next_update to time:seconds+10.
                     flight_log_event("entry_prediction_completed","valid="+entry_predictive_valid+
                         "|low_reason="+prediction_low["reason"]+"|high_reason="+prediction_high["reason"]+
+                        "|end_altitude="+round(prediction_low["final_state"]["altitude"])+
+                        "|end_speed="+round(prediction_low["final_state"]["surfvel"]:mag)+
                         "|elapsed_s="+round(time:seconds-prediction_start_time,3)).
                     set entry_predictive_sensitivity to prediction_command["sensitivity"].
                     local prediction_was_frozen is entry_predictive_frozen.
@@ -621,6 +627,8 @@ until running = false{
                             entry_predictive_lower_bank,entry_predictive_upper_bank,
                             entry_predictive_bank,16
                         ).
+                        // The flatter of the two paths, the hotter one: heat for the dots.
+                        set display_path_result["trace"] to display_low_samples.
                         if entry_predictive_frozen and display_path_result["valid"] {
                             // The existing display-path logger records this
                             // reason alongside the guidance freeze event.
@@ -1341,6 +1349,7 @@ until running = false{
             "alt", ship:altitude,
             "spd", ship:airspeed,
             "prediction_path", entry_display_prediction_path["points"],
+            "prediction_trace", entry_display_prediction_path["trace"],
             "prediction_path_valid", entry_display_prediction_path["valid"] and
                 not basice_reentry_guidance,
             "range_remaining", entry_display_range_remaining,

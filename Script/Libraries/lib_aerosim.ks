@@ -89,7 +89,11 @@ function update_simstate_total_accel {
 
 // One aerodynamic plus gravitational integration step for the entry
 // simulators. Same result as sim_aeroaccel_load + gravitacc handed to
-// update_simstate_total_accel, without the calls between them.
+// update_simstate_total_accel, without the calls between them, but for the
+// place: the body turns below the flight. "position" stays in the axes of the
+// start (simtime 0), "latlong" is where that is over the ground at simtime.
+// Until flight 1164 it was taken as if the ground stood still: 174 m/s times
+// the time left, 30 to 100 km too far for eastbound entries at Kerbin.
 function sim_aero_step {
     parameter simstate, aoa, signed_bank_angle, timestep.
     parameter sim_context_mu, sim_context_radius, sim_context_angularvel.
@@ -100,15 +104,23 @@ function sim_aero_step {
         - old_position*(sim_context_mu/old_position:mag^3)) * timestep.
     local new_velocity is old_velocity + velocity_change.
     local new_position is old_position + (old_velocity + velocity_change*0.5) * timestep.
+    local new_time is simstate["simtime"] + timestep.
 
     return lexicon(
-        "simtime", simstate["simtime"] + timestep,
+        "simtime", new_time,
         "position", new_position,
         "velocity", new_velocity,
         "surfvel", new_velocity - vcrs(sim_context_angularvel, new_position),
         "altitude", new_position:mag - sim_context_radius,
-        "latlong", vec2pos(new_position)
+        "latlong", sim_ground_position(new_position,new_time,sim_context_angularvel)
     ).
+}
+
+// Ground position below a simulated position after sim_time seconds. Stock bodies all turn eastward.
+function sim_ground_position {
+    parameter sim_position, sim_time, sim_context_angularvel.
+    local start_place is vec2pos(sim_position).
+    return latlng(start_place:lat,start_place:lng - sim_context_angularvel:mag*constant:radtodeg*sim_time).
 }
 
 function simulate_trajectory {

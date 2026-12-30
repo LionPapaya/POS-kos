@@ -41,7 +41,11 @@ create_main_gui().
 // Showing a window every tick costs opcodes; only change visibility on a change.
 global main_gui_visible is true.
 function main_gui_show {
-    if not main_gui_visible { poseidon_gui_main:show(). set main_gui_visible to true. }
+    if main_gui_visible { return. }
+    // Back from a program: its name must be free to be chosen a second time.
+    set pos_program_menu_state["popup"]:index to 0.
+    poseidon_gui_main:show().
+    set main_gui_visible to true.
 }
 function main_gui_hide {
     poseidon_gui_main:hide().

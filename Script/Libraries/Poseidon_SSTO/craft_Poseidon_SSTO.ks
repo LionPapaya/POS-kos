@@ -131,7 +131,8 @@ function goto_target{
         set t_bank to basic_entry_bank_magnitude(percentage_diff).
 
         // Calculate brake state based on percentage difference
-        if percentage_diff <= -10 {
+        // Not while they are too hot: at 70 degrees of bank flights 1137 and 1138 had them 30% past their limit.
+        if heat_airbrake(percentage_diff <= -10) {
             brakes on.
         } else {
             brakes off.
@@ -1838,12 +1839,14 @@ Poseidon_SSTO:add("TerminalRoute",lex(
     )
 )).
 Poseidon_SSTO:add("EG_reversal_degrees",5).
-Poseidon_SSTO:add("EG_am_range",10).
+// Bank either side of the plan. With 10 the usual eastbound entry sat at the limit for 200 s and came 13 km short.
+Poseidon_SSTO:add("EG_am_range",20).
 Poseidon_SSTO:add("EntryHandoff",lex(
     "distance_tolerance",5000,
     "minimum_altitude_offset",-1000,
     "maximum_altitude_offset",1500,
     "maximum_airspeed",1500,
+    "arrival_airspeed",1480,
     "maximum_climb_rate",10,
     "stable_time",0.25,
     "passed_distance_growth",1000,
@@ -1878,7 +1881,7 @@ parameter alt_ is ship:altitude.
 
     return 14.348383 + 0.00010098967 * alt_.
     }).
-Poseidon_SSTO:add("simulation",lex("timestep",5,"entry_ref_alt",60000,"max_iterations",10,"dist_tolerance",5000)).
+Poseidon_SSTO:add("simulation",lex("timestep",5,"entry_ref_alt",60000,"max_iterations",10,"dist_tolerance",5000,"best_effort_miss",40000)).
 local abort_modes is lex().
 //abort_modes:add().
 

@@ -12,6 +12,7 @@ global heat_parts_config is lex(
 // Shares of the limit. The model was at most 0.08 below KSP in 21 flights it was not fitted to, usually within 0.02.
 global heat_config is lex(
     "period",1,             // s between two updates of one part
+    "watch",0.8,            // the entry display colours its dots amber from here, red from "warn"
     "warn",0.9,"alarm",0.97,"clear",0.85,
     "open",0.93,            // airbrakes stay shut if opening them would pass this within "ahead" seconds
     "retract",0.96,         // and are shut if they will pass this within "retract_ahead" seconds
@@ -278,7 +279,7 @@ function heat_warn {
 }
 
 // ---- Forecast along a predicted path. Nothing here is logged or changes the live temperatures.
-// Feed heat_forecast_add the path in order, at any step up to about 10 s. "peak" is then the highest share of a limit,
+// Feed heat_forecast_add the path in order, at any step up to about 10 s; at 30 s an entry reads up to 0.03 wrong. "peak" is then the highest share of a limit,
 // "part" and "height" say what and where. The airbrakes are taken as shut.
 function heat_forecast_new {
     if not heat_state["ready"] { heat_start(). }
