@@ -620,6 +620,7 @@ function flat_descent_choose_target {
 // Places on this body to land beside: craft on the ground, then the landing sites of POS.
 function flat_descent_places {
     local places is list(lex("name","Any flat ground","place",0)).
+    local others is list().
     list targets in others.
     for other in others {
         if other:body = ship:body and other:type <> "Debris" and (other:status = "LANDED" or other:status = "PRELAUNCH") {

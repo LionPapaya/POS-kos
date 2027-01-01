@@ -160,9 +160,9 @@ function rendezvous_phasing_nodes {
     local target_normal is vcrs(target_vessel:position-ship:body:position,target_vessel:velocity:orbit):normalized.
     local plane_angle is vang(ship_normal,target_normal).
     local semi_major_gap is abs(ship:orbit:semimajoraxis-target_vessel:orbit:semimajoraxis).
+    local floor_radius is ship:body:radius+ship:body:atm:height+10000.
     if plane_angle <= 3 and semi_major_gap <= 30000 {
         local burn_ut is time:seconds+180.
-        local floor_radius is ship:body:radius+ship:body:atm:height+10000.
         set plan to rendezvous_phasing_plan(target_vessel,burn_ut,floor_radius,6,30000,80).
         if plan["valid"] {
             local prograde_dv is plan["burn_dv"]:mag.
