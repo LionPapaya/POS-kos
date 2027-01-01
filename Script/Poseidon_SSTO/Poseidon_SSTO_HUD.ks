@@ -26,7 +26,7 @@ if pos_hud_repaint {
     for rule_row in list(0,7,15,22,29) { pos_hud_write(rule_row,hud_rule). }
     for blank_row in list(1,4,6,9,14,17,21,24,27,28) { pos_hud_full(blank_row,""). }
     pos_hud_full(2,"                          POSEIDON OPERATING SYSTEM").
-    pos_hud_full(3,"                               VERSION 1.19.5.5").
+    pos_hud_full(3,"                               VERSION 2.9.5.5").
     pos_hud_full(5,"VEHICLE "+ship:shipName).
     pos_hud_full(8,"VEHICLE DATA").
     pos_hud_full(16,"ORBIT DATA").
